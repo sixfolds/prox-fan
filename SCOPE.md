@@ -407,7 +407,8 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   before reporting. The verdict line is written last, after every check; the helper reports only the numerical
   criteria.
 - **After a T6 FAIL or INCOMPLETE** (review 18, condition 6): T8 and T7 are skipped. `t6r11.sh` has already stopped
-  control and verified every recovery; the guard and the watcher are still running. The supervised close is then
+  control and verified every recovery; the guard and the watcher are not disarmed or retired by it (a failed
+  final `running_ok` can itself be the FAIL), so T9 must establish their continued health. The supervised close is then
   `t9r11.sh` alone: it takes the last controller invocation as recorded, requires it settled and no inhibit, holds
   5 min at the 30/30 W caps and full speed, disarms the guard (its acknowledged retirement), restores the
   pre-session configuration and the recorded power limits as verified above, observes stock power and retires the

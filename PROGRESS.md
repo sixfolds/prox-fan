@@ -8,11 +8,12 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   full speed (about 5,600 RPM); nothing of this project is running.
 - **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
   telemetry, and a rebuilt supervised test session.
-- **Last review:** review 18, CHANGES REQUIRED, no P0 (findings 187-194, five of them in the preflight
-  script). Fixes made; review 19 next.
-- **Offline results (review 16 fixes):** 159 controller tests, 21 session helper tests, 102 script fixture
-  checks, all passing on the workstation. One fixture check (the 5-minute capped period) failed once on the
-  workstation and passed in eight later runs; CI on Linux is the record.
+- **Last review:** review 19, CHANGES REQUIRED, no P0 (findings 195-198); it approved the close procedure after a
+  failed T6. Fixes made; review 20 next.
+- **Offline results (review 19 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
+  checks, all passing on the workstation and in CI on Linux with no skips. T0 on the host requires exactly these
+  totals. The earlier intermittent workstation failures were the fake guard record ageing in real time; fixed in
+  the fixture.
 
 ## Hardware test history
 
@@ -53,6 +54,7 @@ is a real qualification attempt that may fail.
 | 16 | CHANGES REQUIRED | fixture setup errors, staging manifest, T7 journal format and delayed recovery, CI failure propagation, inhibit during the locked read, T9 transition and full-speed checks; defined the watcher preflight |
 | 17 | CHANGES REQUIRED | approved putting the watcher preflight to the operator; T9 decision points, full-speed deadline, carried cooling loss, fixture hygiene |
 | 18 | CHANGES REQUIRED | handback carried loss, cooling vs other reading failures, test hardening; preflight script cleanup, state, quiescence and termination evidence |
+| 19 | CHANGES REQUIRED | approved the T6 close procedure; preflight interruption and quiescence, PL1 sample at injection |
 
 ## Decisions
 
@@ -62,7 +64,7 @@ is a real qualification attempt that may fail.
 
 ## Next
 
-1. Review 19 of the review-18 fixes (187-194) and the revised preflight script.
+1. Review 20 of the review-19 fixes (195-198) and the revised preflight script.
 2. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
    operator's yes).
 3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.

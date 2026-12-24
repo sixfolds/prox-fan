@@ -164,7 +164,7 @@ check "caps.sh refusal exits 1" [ $r2 = 1 ]
 env R11_ROOT=$U2 bash $HERE/watch-post.sh > $FX/out 2>&1; r3=$?
 check "watch-post refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
 check "watch-post refusal exits 1" [ $r3 = 1 ]
-checkno "no fake command ran against the unmarked root" [ -e $U2/fake/calls ]
+checkno "no logged fake command ran against the unmarked root" [ -e $U2/fake/calls ]  # abort, rapl, systemctl changes
 after=$(snap) || setup_fail "unmarked snapshot after"
 check "the unmarked root is unchanged" [ "$after" = "$before" ]
 teardown
@@ -373,14 +373,16 @@ setup; touch $FX/fake/hb.live
 cat > $FX/fake/on_systemctl <<EOF
 #!/bin/bash
 Z=$FX/sys/class/powercap/intel-rapl:0
-echo "\$(cat \$Z/constraint_0_power_limit_uw)" >> $FX/fake/pl1.log
-[ "\$(cat \$Z/constraint_1_power_limit_uw)" = 175000000 ] && echo "T operator" > $FX/var/lib/prox-fan/inhibit
+a=\$(cat \$Z/constraint_0_power_limit_uw) && b=\$(cat \$Z/constraint_1_power_limit_uw) || { echo "read failed" >> $FX/fake/pl1.log; exit 0; }
+echo "\$a" >> $FX/fake/pl1.log
+[ "\$b" = 175000000 ] && { echo "inject \$a/\$b" >> $FX/fake/pl1.log; echo "T operator" > $FX/var/lib/prox-fan/inhibit; }
 exit 0
 EOF
 chmod +x $FX/fake/on_systemctl
 T9 restore_power  # an operator abort right after the PL2 write
 check "inhibit after the first write stops the raise" grep -q "T9 STOP: inhibit present" $FX/out
-check "PL1 sampled at 30 W after the PL2 write" grep -qx 30000000 $FX/fake/pl1.log
+check "the sample at the injection is 30 W / 175 W" grep -qx "inject 30000000/175000000" $FX/fake/pl1.log
+checkno "no failed limit read in the hook" grep -q "read failed" $FX/fake/pl1.log
 rc=0; grep -qx 65000000 $FX/fake/pl1.log || rc=$?
 check "PL1 was never raised" [ $rc = 1 ]
 check "both limits back at 30 W" lim_is 30000000 30000000
