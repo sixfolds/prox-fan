@@ -6,11 +6,14 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 
 - **Installed on the host:** revision 11, stopped and blocked. The BIOS override holds the fan at full speed (about
   5,600 RPM); nothing of this project is running.
-- **In progress:** revision 12: control rebuilt on the fan's real behaviour (a state is a direction, not a speed).
-  Needs its own review and the operator's yes before another session.
-- **Last approval:** review 21 (revision 11), APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
-  5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
-  correction round is required. The supervised session still needs its own approval and entry conditions.
+- **Revision 12** (control rebuilt on the fan's real behaviour: a state is a direction, not a speed) is approved for one
+  supervised session: review 28, APPROVE WITH CONDITIONS, commit b76cdcf18c05c6b6a9eb827ac93776f7b87a7af6, session manifest sha256
+  d762ca62c01248e94a5ced2decb18265bea67d98aaf4bcc50e06b95b5db9c5d7. It has not run on the hardware and waits for the operator's yes.
+- **After the session, before unattended use** (review 28): the deadline check at the end of every cycle, startup included
+  (219); the wave and exact-orbit cases in the simulation (217, 218); a stricter check of the exploratory cases (220).
+- **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
+  5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
+  unchanged and its result still stands for this boot.
 - **`fan` command (operator request, 2026-12-24):** `bin/fan` shows the status and changes curve settings. It is
   separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
   passing with revisions 10 and 11. Installed on the host 2026-12-24 with the
@@ -91,6 +94,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 25 | CHANGES REQUIRED | close script after the T6 fault: two defects, fixed as given; the close then passed |
 | 26 | CHANGES REQUIRED | revision 12's first draft: its speed estimate mistimed the fan and could swing for ever; shortfall ratio, combined reading deadline, tests, session records |
 | 27 | CHANGES REQUIRED | estimate confirmed; the fan sinks near the top and would be stepped up for ever; deadline, late writes, T8d record, slow-SMM check |
+| 28 | APPROVE WITH CONDITIONS | supervised revision 12 session may be put to the operator; three P2 and two P3, none blocking |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

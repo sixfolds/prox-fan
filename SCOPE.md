@@ -34,7 +34,7 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   held. Nothing is accumulated, so nothing has to be unwound.
 - **High band:** from a target of `ramp_high_rpm` 3,650 up, the top state is held until the target is under 3,550. Review 27
   showed why: over 3,500 RPM the fan sinks 20-30 RPM/s while the states alternate, so a target of 3,730-3,950 needed a 345
-  RPM step about every 11 s for ever. The fan then runs at most 13 % over the target.
+  RPM step about every 11 s for ever. The fan then runs about 13.2 % over the target at most (calibrated high).
 - **Review 26** (CHANGES REQUIRED, no P0). Its P1: the first draft's estimate (a ramp with a 3 s lag, corrected by 0.4 of
   the error) could repeat a 400 RPM swing for ever at a constant target, because it mistimed the real response. Its
   suggested lag of 1.5 s still swung in some simulated cases, so the lag model was dropped for the estimate above. A search over
@@ -62,7 +62,11 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   exploratory case, 60 C with 5 s at 70 C every 2 min, mostly exceeds them (medians up to 470 RPM): thermal priority must surge
   the fan each time. If the host does that at 30 W, T6 fails. The heat loops are
   illustrations only: assumed time constant, no power input, one noise seed; they do not predict the host's temperature.
-  One extra step is 345-415 RPM peak to peak, so 30 s windows with a step exceed 300; T6 fails if half of them have one.
+  One extra step is 345-415 RPM peak to peak, so 30 s windows with a step exceed 300; T6 fails if 26 of the 50 have one (at 25 the two middle values decide).
+- **Known smoothness limits** (review 28, simulated, not blocking): a temperature swinging 62-68 C with a period of 105-115 s
+  crosses the high band often enough to fail the 300 RPM median; a target just under the band can repeat a 400 RPM step for
+  one exact drift and rate. If the hardware shows either, `ema_tau_s` 40 and `ramp_hold_rpm` 230 are the candidates to test
+  offline first.
 
 **Revision 11 (2026-12-24, superseded control law).** Review 10 approved revision 10; the 2026-12-24 session (`RESULTS-20261224.md`) and
 review 12 (`-r12.md`, CHANGES REQUIRED, no P0) showed the curve hunting (median 30 s swing about 714 RPM; worst
