@@ -15,6 +15,7 @@ G=$X/run/prox-fan/guard.json; S=$X/run/prox-fan/status.json; I=$X/var/lib/prox-f
 C=$X/run/prox-fan/cycles.jsonl; HB=$X/run/r11-watch.hb; MSR=$X/dev/cpu/0/msr; P=$X/proc
 RETIRE=$X/run/r11-watch.retire; RETIRED=$X/run/r11-watch.retired
 T2B=$E/T2b-rapl-pre-write.json; CFG=$X/etc/prox-fan.json
+T2B_REF=$R/fixtures/T2b-rapl-pre-write.json  # the reviewed copy (start and T9 require it equal to T2B): caps_ok needs no evidence storage
 CAP_W=30; CAP_UW=30000000; GUARD_W=35; FULL_RPM=4500
 STEP=${STEP:-r11}; DONE=0
 nap() { sleep $1; }
@@ -22,7 +23,7 @@ py() { python3 $R/r11.py "$@"; }
 
 hwdir() { local f; for f in $X/sys/class/hwmon/hwmon*/name; do [ "$(cat $f 2>/dev/null)" = "$1" ] && { dirname $f; return 0; }; done; return 1; }
 num() { [[ ${1:-} =~ ^[0-9]+$ ]] && [ ${#1} -le 18 ]; }
-fan() { local d v; d=$(hwdir dell_smm) && v=$(cat $d/fan1_input 2>/dev/null) && num "$v" && echo $((10#$v)); }
+fan() { local d v; d=$(hwdir dell_smm) && v=$(cat $d/fan1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -le 20000 ] && echo $((10#$v)); }  # 20,000: the controller's plausibility ceiling
 pkg() { local d v; d=$(hwdir coretemp) && v=$(cat $d/temp1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -gt 0 ] && echo $((10#$v / 1000)); }
 uptime_cs() { local u r; read u r < $P/uptime || return 1; [[ $u =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 1; u=${u/./}; echo $((10#$u)); }
 inv_ok() { [[ ${1:-} =~ ^[0-9a-f]{32}$ ]]; }
@@ -41,19 +42,20 @@ die() {
 _on_exit() { local rc=$?; [ $DONE = 1 ] && return; die "unexpected exit (status $rc)"; }
 arm() { trap _on_exit EXIT; trap 'die "signal"' INT TERM HUP; }
 
-fullspeed() {  # FanCtrlOvrd Enabled and the fan at full speed within 30 s
-  local i f
+fullspeed() {  # FanCtrlOvrd Enabled and 3 consecutive plausible readings at full speed, 1 s apart, within 30 s
+  local i f n=0
   for i in $(seq 30); do
     [ "$(cat $O 2>/dev/null)" = Enabled ] || return 1
-    f=$(fan) && [ $f -ge $FULL_RPM ] && return 0
+    if f=$(fan) && [ $f -ge $FULL_RPM ]; then n=$((n + 1)); [ $n -ge 3 ] && return 0; else n=0; fi
     nap 1
   done
   return 1
 }
+fullspeed_now() { local f; [ "$(cat $O 2>/dev/null)" = Enabled ] && f=$(fan) && [ $f -ge $FULL_RPM ]; }  # one reading
 caps_ok() {  # every RAPL field as T2b recorded it except the package limits, which are exactly 30/30 W
   local f rc
   f=$(mktemp) || return 1
-  prox-fan rapl > $f 2>/dev/null && py rapl-cmp $T2B $f $CAP_W > /dev/null && prox-fan rapl-check $CAP_W $CAP_W > /dev/null 2>&1
+  prox-fan rapl > $f 2>/dev/null && py rapl-cmp $T2B_REF $f $CAP_W > /dev/null && prox-fan rapl-check $CAP_W $CAP_W > /dev/null 2>&1
   rc=$?; rm -f $f; return $rc
 }
 guard_ok() {  # the recorded guard invocation, its live MainPID in the guard's cgroup, monotonic-fresh, healthy, 35 W

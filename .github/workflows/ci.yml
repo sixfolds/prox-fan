@@ -4,6 +4,9 @@ on:
   pull_request:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash  # explicit: bash --noprofile --norc -eo pipefail, so a failing command before a pipe fails the step
 
 jobs:
   tests:
@@ -23,26 +26,35 @@ jobs:
           python3 -m py_compile session-r11/r11.py session-r11/slewsim2.py research/amlfields.py
       - name: Controller unit tests (no skips)
         run: |
+          set -o pipefail
           python3 -m unittest -v tests/test_prox_fan.py 2>&1 | tee unit.txt
-          if grep -q skipped unit.txt; then echo "tests were skipped"; exit 1; fi
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' unit.txt
+          [ "$(tail -n 1 unit.txt)" = OK ]
+          rc=0; grep -q skipped unit.txt || rc=$?
+          [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
       - name: Session helper tests (no skips)
         working-directory: session-r11
         run: |
+          set -o pipefail
           python3 -m unittest -v test_r11.py 2>&1 | tee ../helper.txt
-          if grep -q skipped ../helper.txt; then echo "tests were skipped"; exit 1; fi
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' ../helper.txt
+          [ "$(tail -n 1 ../helper.txt)" = OK ]
+          rc=0; grep -q skipped ../helper.txt || rc=$?
+          [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
       - name: Script fixture tests
         run: |
+          set -o pipefail
           bash session-r11/test_lib.sh | tee fixture.txt
-          grep -Eqx '([0-9]+) of \1 script fixture checks passed' fixture.txt
+          grep -Eqx '([1-9][0-9]*) of \1 script fixture checks passed' fixture.txt
       - name: Reviewed hash manifest matches the files
         run: |
           bash session-r11/make-sums.sh
           git diff --exit-code session-r11/SHA256SUMS.session
       - name: No private host details (LAN addresses, local paths, tokens, keys)
         run: |
-          if git grep -nIiE '192\.168\.|100\.9[0-9]\.[0-9]|[A-Za-z]:\\[A-Za-z]|glrt-|ghp_|github_pat_|BEGIN [A-Z ]*PRIVATE' -- . ':!.github'; then
-            echo "private details found"; exit 1
-          fi
+          # file names only: a matching line is never printed into the public log
+          rc=0; git grep -lIiE '192\.168\.|100\.9[0-9]\.[0-9]|[A-Za-z]:\\[A-Za-z]|glrt-|ghp_|github_pat_|BEGIN [A-Z ]*PRIVATE' -- . ':!.github' || rc=$?
+          [ $rc = 1 ] || { echo "private details found, or git grep failed ($rc)"; exit 1; }
 
   simulation:
     runs-on: ubuntu-24.04
@@ -53,7 +65,10 @@ jobs:
         with:
           python-version: "3.13"
       - name: Fan-model simulation
-        run: python3 session-r11/slewsim2.py | grep -v '^{' | tee slewsim2-ci.txt
+        run: |
+          set -o pipefail
+          python3 session-r11/slewsim2.py | grep -v '^{' | tee slewsim2-ci.txt
+          [ -s slewsim2-ci.txt ]
       - uses: actions/upload-artifact@v4
         with:
           name: slewsim2-results

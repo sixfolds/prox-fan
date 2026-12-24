@@ -9,8 +9,9 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 - **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
   telemetry, and a rebuilt supervised test session.
 - **Last review:** review 15, CHANGES REQUIRED, no P0 (findings 160-170). Fixes made; review 16 next.
-- **Offline results:** 158 controller tests, 21 session helper tests, 72 script fixture checks; all pass in
-  CI on Linux with no test skipped (first run 2026-12-24).
+- **Offline results (review 16 fixes):** 159 controller tests, 21 session helper tests, 102 script fixture
+  checks, all passing on the workstation. One fixture check (the 5-minute capped period) failed once on the
+  workstation and passed in eight later runs; CI on Linux is the record.
 
 ## Hardware test history
 
@@ -48,6 +49,7 @@ is a real qualification attempt that may fail.
 | 13 | CHANGES REQUIRED | thermal state, reassertion checks, cycle log, anti-windup |
 | 14 | CHANGES REQUIRED | start freshness, release timing, session scripts |
 | 15 | CHANGES REQUIRED | guard identity at start, ownership-write stall, watcher close, T7 admission, T9 cap handling, fixture isolation |
+| 16 | CHANGES REQUIRED | fixture setup errors, staging manifest, T7 journal format and delayed recovery, CI failure propagation, inhibit during the locked read, T9 transition and full-speed checks; defined the watcher preflight |
 
 ## Decisions
 
@@ -57,7 +59,8 @@ is a real qualification attempt that may fail.
 
 ## Next
 
-1. Review 16 of the review-15 fixes.
-2. A protected preflight on the host proving the watcher's systemd watchdog and stop hook (review 15).
+1. Review 17 of the review-16 fixes (171-179).
+2. A protected preflight on the host proving the watcher's systemd watchdog and stop hook, as review 16
+   defined it (needs the operator's yes).
 3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
 4. Results recorded here.

@@ -6,13 +6,17 @@
 # requested time, so every timing rule runs on controlled simulated time. Nothing outside the fixture root is
 # written. Usage: bash test_lib.sh   (exit 0 = all pass; the last line is "N of N script fixture checks passed")
 HERE=$(cd "$(dirname "$0")" && pwd) || exit 2
-FAILS=0; N=0; ORIG_PATH=$PATH
+FAILS=0; N=0; ORIG_PATH=$PATH; ORIG_TMP=${TMPDIR:-/tmp}
 unset NOTIFY_SOCKET INVOCATION_ID R11_ROOT
 ok() { N=$((N + 1)); echo "ok   $1"; }
 bad() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL $1"; }
 check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 checkno() { local name=$1; shift; if "$@"; then bad "$name"; else ok "$name"; fi; }
-setup_fail() { echo "SETUP FAILED: $*"; echo "0 of 1 script fixture checks passed"; exit 2; }
+setup_fail() {  # ends the whole run (or the subshell a setup self-test runs in)
+  echo "SETUP FAILED: $*"
+  if [ -n "${FX:-}" ] && [ "$FX" != / ] && [ -f "$FX/.r11-fixture" ] && [ -O "$FX" ]; then rm -rf -- "$FX"; fi
+  echo "0 of 1 script fixture checks passed"; exit 2
+}
 GINV=gggggggggggggggggggggggggggggggg; CINV=cccccccccccccccccccccccccccccccc; WINV=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 unit() { local d=$FX/fake/units/$1; mkdir -p $d && echo $2 > $d/ActiveState && echo $3 > $d/InvocationID && echo $4 > $d/MainPID; }
@@ -26,10 +30,12 @@ calls() { grep -q -- "$1" $FX/fake/calls 2>/dev/null; }
 
 setup() {  # a fresh fixture: capped RAPL, full speed, a fresh guard, running controller and watcher records
   FX=$(mktemp -d) || setup_fail "mktemp"
-  { [ -n "$FX" ] && [ "$FX" != / ] && [ -d "$FX" ] && [ -O "$FX" ] && [ -z "$(ls -A "$FX")" ]; } || setup_fail "fixture dir '$FX'"
+  local ls; ls=$(ls -A "$FX") || setup_fail "fixture dir '$FX' unreadable"
+  { [ -n "$FX" ] && [ "$FX" != / ] && [ -d "$FX" ] && [ -O "$FX" ] && [ -z "$ls" ]; } || setup_fail "fixture dir '$FX'"
   touch "$FX/.r11-fixture" || setup_fail "marker"
   local F=$FX/fake
   ( set -e
+    [ -z "${FX_BREAK:-}" ] || false  # setup self-test: an intermediate failure must end the run
     mkdir -p $F/bin $F/units $FX/sys/class/hwmon/hwmon0 $FX/sys/class/hwmon/hwmon1 $FX/sys/class/powercap/intel-rapl:0 \
       $FX/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd $FX/sys/devices/system/cpu/intel_pstate \
       $FX/run/prox-fan $FX/var/lib/prox-fan $FX/root/prox-fan-evidence $FX/proc/$$ $FX/dev/cpu/0 $FX/etc
@@ -54,6 +60,7 @@ setup() {  # a fresh fixture: capped RAPL, full speed, a fresh guard, running co
 #!/bin/bash
 # fake systemctl; failure switches: fake/fail.show.<unit> (every show of that unit), fake/fail.state.<unit>
 D=$R11_ROOT/fake/units; F=$R11_ROOT/fake
+[ -x $F/on_systemctl ] && $F/on_systemctl "$@"
 case $1 in
 show) shift; unit=""; props=(); value=0
   while [ $# -gt 0 ]; do case $1 in -p) props+=("$2"); shift 2;; --value) value=1; shift;; --no-pager) shift;; *) unit=$1; shift;; esac; done
@@ -73,9 +80,11 @@ EOF
 # fake prox-fan; `rapl` reports the record matching the fixture's limit files (T2b, the 30 W record, or neither)
 F=$R11_ROOT/fake; Z=$R11_ROOT/sys/class/powercap/intel-rapl:0; echo "prox-fan $*" >> $F/calls
 case $1 in
-abort) echo Enabled > $R11_ROOT/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value
+abort) echo "abort-limits $(cat $Z/constraint_0_power_limit_uw 2>/dev/null)/$(cat $Z/constraint_1_power_limit_uw 2>/dev/null)" >> $F/calls
+       echo Enabled > $R11_ROOT/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value
        [ -e $F/abort.fail ] && exit 1; exit 0 ;;
-rapl) l=$(cat $Z/constraint_0_power_limit_uw 2>/dev/null)/$(cat $Z/constraint_1_power_limit_uw 2>/dev/null)
+rapl) [ -e $F/rapl.stopwatch ] && { rm $F/rapl.stopwatch; echo failed > $F/units/r11-watch/ActiveState; }
+      l=$(cat $Z/constraint_0_power_limit_uw 2>/dev/null)/$(cat $Z/constraint_1_power_limit_uw 2>/dev/null)
       case $l in 30000000/30000000) cat $F/caps.json;; 65000000/175000000) cat $F/t2b.json;;
       *) python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));r["zones"]["intel-rapl:0"]["long_term"]["power_limit_uw"]=-1;print(json.dumps(r))' $F/caps.json;; esac ;;
 rapl-check) [ "$(cat $Z/constraint_0_power_limit_uw 2>/dev/null)" = $(($2 * 1000000)) ] && [ "$(cat $Z/constraint_1_power_limit_uw 2>/dev/null)" = $(($3 * 1000000)) ] ;;
@@ -87,9 +96,11 @@ EOF
     cat > $F/bin/journalctl <<'EOF'
 #!/bin/bash
 # fake journalctl; failure switches: fake/fail.journal.unit (-u), fake/fail.journal.kernel (-k), fake/fail.journal.inv
-F=$R11_ROOT/fake; k=inv
-for a in "$@"; do case $a in -u) k=unit;; -k) k=kernel;; esac; done
-[ -e $F/fail.journal.$k ] && exit 1; cat $F/journal.$k 2>/dev/null; exit 0
+# journal.<kind> for text, journal.<kind>.json for -o json; an invocation query reads journal.inv.<id>[.json] first
+F=$R11_ROOT/fake; k=inv; j=""; id=""
+for a in "$@"; do case $a in -u) k=unit;; -k) k=kernel;; json) j=.json;; _SYSTEMD_INVOCATION_ID=*) id=${a#*=};; esac; done
+[ -e $F/fail.journal.$k ] && exit 1
+if [ -n "$id" ] && [ -e $F/journal.inv.$id$j ]; then cat $F/journal.inv.$id$j; else cat $F/journal.$k$j 2>/dev/null; fi; exit 0
 EOF
     cat > $F/bin/sleep <<'EOF'
 #!/bin/bash
@@ -108,7 +119,8 @@ exec /usr/bin/sleep $(cat $F/realsleep)
 EOF
     cp $HERE/fixtures/caps-30-rapl.json $F/caps.json; cp $HERE/fixtures/T2b-rapl-pre-write.json $F/t2b.json
     chmod +x $F/bin/systemctl $F/bin/prox-fan $F/bin/journalctl $F/bin/sleep
-  ) || setup_fail "fixture writes"
+  )
+  local rc=$?; [ $rc = 0 ] || setup_fail "fixture writes (status $rc)"
   export R11_ROOT=$FX R11_DIR=$HERE PATH=$F/bin:$ORIG_PATH
   local c; for c in prox-fan systemctl journalctl sleep; do
     [ "$(command -v $c)" = "$F/bin/$c" ] && [ -x "$F/bin/$c" ] || setup_fail "$c resolves to $(command -v $c)"
@@ -124,10 +136,20 @@ L() { bash -c ". $HERE/lib.sh; $1"; }  # a lib.sh expression in a fresh shell
 W() { INVOCATION_ID=$WINV timeout $1 bash $HERE/watch-r11.sh > $FX/watch.log 2>&1; }
 
 echo "== fixture isolation"
+( FX_BREAK=1 setup; echo "TESTS STARTED" ) > $ORIG_TMP/r11-setup-selftest.txt 2>&1; sr=$?
+check "an intermediate setup failure ends the run" [ $sr = 2 ]
+checkno "no test starts after a setup failure" grep -q "TESTS STARTED" $ORIG_TMP/r11-setup-selftest.txt
+rm -f $ORIG_TMP/r11-setup-selftest.txt
 setup
-checkno "lib refuses an unmarked root" bash -c "R11_ROOT=$FX/etc; . $HERE/lib.sh" > /dev/null
-checkno "caps.sh refuses an unmarked root" env R11_ROOT=$FX/etc bash $HERE/caps.sh 30 > /dev/null
-checkno "watch-post refuses an unmarked root" env R11_ROOT=$FX/etc bash $HERE/watch-post.sh > /dev/null
+U2=$FX/unmarked; mkdir -p $U2; cp -r $FX/sys $FX/root $FX/run $U2/  # a complete root, only the marker missing
+bash -c "R11_ROOT=$U2; . $HERE/lib.sh; echo SOURCED" > $FX/out 2>&1
+check "lib refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
+checkno "lib never sourced into an unmarked root" grep -q SOURCED $FX/out
+env R11_ROOT=$U2 bash $HERE/caps.sh 30 > $FX/out 2>&1
+check "caps.sh refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
+env R11_ROOT=$U2 bash $HERE/watch-post.sh > $FX/out 2>&1
+check "watch-post refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
+checkno "nothing written into the unmarked root" calls "abort"
 teardown
 
 echo "== caps_ok"
@@ -164,6 +186,7 @@ teardown
 setup
 fresh_guard -10; W 12  # only the guard lost: power is available on the advancing clock
 check "guard loss alone aborts after 6 s" calls "abort watcher: lost for 6 s: guard$"
+check "first guard-loss abort on the 4th loop (6 s)" [ "$(awk '/WATCHER ABORT/ { print n; exit } /pkg=/ { n++ }' $FX/watch.log)" = 4 ]
 checkno "guard loss not reported as caps or power" calls "caps not\|lost for 6 s:.*power"
 check "power was measured" grep -q 'mw=20000 ' $FX/watch.log
 teardown
@@ -174,6 +197,7 @@ teardown
 setup; touch $FX/fake/guard.live
 : > $FX/sys/class/powercap/intel-rapl:0/energy_uj; W 12  # the energy reading lost
 check "lost power reading aborts after 6 s" calls "abort watcher: lost for 6 s: power$"
+check "first power-loss abort on the 4th loop (6 s)" [ "$(awk '/WATCHER ABORT/ { print n; exit } /pkg=/ { n++ }' $FX/watch.log)" = 4 ]
 teardown
 setup; touch $FX/fake/guard.live
 echo inactive > $FX/fake/units/prox-fan/ActiveState; limits 65000000 175000000; W 3
@@ -218,6 +242,40 @@ touch $FX/fake/fail.state.prox-fan
 check "unknown controller state in the monitor stops" grep -q "STOP: controller state unknown" $FX/out
 teardown
 
+setup; touch $FX/fake/hb.live $FX/fake/guard.live
+unit prox-fan-load@8 inactive dddddddddddddddddddddddddddddddd 0; echo 123456789 > $FX/fake/units/prox-fan-load@8/ExecMainStartTimestampMonotonic
+echo signal > $FX/fake/units/prox-fan-load@8/Result
+printf '{"MESSAGE": "workers started 8", "__MONOTONIC_TIMESTAMP": "123500000"}\n' > $FX/fake/journal.inv.dddddddddddddddddddddddddddddddd.json
+printf 'workers started 8\nprotection lost; ending load\n' > $FX/fake/journal.inv.dddddddddddddddddddddddddddddddd
+printf '{"MESSAGE": "ending: 71C >= hot_c: full speed", "__MONOTONIC_TIMESTAMP": "200000000"}\n' > $FX/fake/journal.inv.$CINV.json
+echo "recover: full speed verified (5600 RPM); release ok; FanCtrlOvrd True; OK" > $FX/fake/journal.inv.$CINV
+cat > $FX/fake/on_systemctl <<EOF
+#!/bin/bash
+D=$FX/fake/units
+[ "\$1" = start ] && echo active > \$D/prox-fan-load@8/ActiveState
+EOF
+cat > $FX/fake/on_sleep <<EOF
+#!/bin/bash
+D=$FX/fake/units; u=\$1
+if [ \$u -ge 501000 ] && [ "\$(cat \$D/prox-fan-load@8/ActiveState)" = active ]; then
+  echo failed > \$D/prox-fan-load@8/ActiveState; echo deactivating > \$D/prox-fan/ActiveState
+  echo 1 > $FX/fake/trip-at
+fi
+if [ -e $FX/fake/trip-at ] && [ \$u -ge 501800 ]; then
+  rm $FX/fake/trip-at; echo failed > \$D/prox-fan/ActiveState
+  echo '{"mode": "stopped", "recovered": true, "by": "$CINV"}' > $FX/run/prox-fan/status.json
+  echo "T 71C >= hot_c: full speed" > $FX/var/lib/prox-fan/inhibit
+  echo 50000 > $FX/sys/class/hwmon/hwmon0/temp1_input
+fi
+exit 0
+EOF
+chmod +x $FX/fake/on_systemctl $FX/fake/on_sleep
+echo 50000 > $FX/sys/class/hwmon/hwmon0/temp1_input
+( R11_SOURCE_ONLY=1; . $HERE/t7.sh; arm; stage 8 ) > $FX/out 2>&1
+check "T7 hot trip with the controller terminal 8 s after the load: outcome (b)" grep -q "PASS outcome (b); resumed" $FX/out
+check "T7 outcome (b) checked admission" grep -q "workers .* trip" $FX/out
+teardown
+
 echo "== settled: two recoveries in turn"
 setup
 echo failed > $FX/fake/units/prox-fan/ActiveState
@@ -243,6 +301,8 @@ PY
 status() { python3 -c 'import json,sys,time;json.dump(dict(invocation=sys.argv[2],mode="curve",valid=True,pid=int(sys.argv[3]),mono=time.monotonic(),cycle_seq=int(sys.argv[4]),cycle_dropped=0,cycle_errors=0),open(sys.argv[1],"w"))' $FX/run/prox-fan/status.json $CINV $$ $1; }
 J() { ( R11_SOURCE_ONLY=1 R11_T6_DUR=400; . $HERE/t6r11.sh; SINCE=now; judge $CINV ) > $FX/out 2>&1; }
 status 430; check "judge passes complete evidence" J
+check "numerical summary reports the criteria only" grep -qx "NUMERICAL CRITERIA PASS" $FX/root/prox-fan-evidence/T6r11-summary.txt
+checkno "numerical summary names no verdict" grep -q "ACCEPTANCE\|VERDICT" $FX/root/prox-fan-evidence/T6r11-summary.txt
 touch $FX/fake/fail.journal.unit; status 430; checkno "failed unit journal read fails" J
 check "unit journal failure reported" grep -qx "journal read failed" $FX/out
 rm $FX/fake/fail.journal.unit; touch $FX/fake/fail.journal.kernel; status 430; checkno "failed kernel journal read fails" J
@@ -251,7 +311,6 @@ rm $FX/fake/fail.journal.kernel; echo "x: SMM call took 600 ms" > $FX/fake/journ
 checkno "slow SMM call fails" J
 rm $FX/fake/journal.kernel; status 440; J; jr=$?
 check "log short of the boundary is incomplete (4)" [ $jr = 4 ]
-checkno "numerical summary names no verdict" grep -q "ACCEPTANCE" $FX/root/prox-fan-evidence/T6r11-summary.txt
 teardown
 
 echo "== T9 power restoration"
@@ -261,9 +320,12 @@ check "restore passes with the record" T9 restore_power
 check "stock limits written" lim_is 65000000 175000000
 teardown
 setup; touch $FX/fake/hb.live
-mkdir $FX/root/prox-fan-evidence/T9r11-rapl-after.json  # the evidence write fails after the raise
+# the evidence directory becomes a file once PL2 is raised: no evidence or log file can be written from then on
+printf '#!/bin/bash\nE=%s/root/prox-fan-evidence\n[ -d $E ] && [ "$(cat %s/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw)" = 175000000 ] && { mv $E $E.gone; echo x > $E; }\nexit 0\n' $FX $FX > $FX/fake/on_systemctl
+chmod +x $FX/fake/on_systemctl
 T9 restore_power
-check "evidence failure after raising stops" grep -q "T9 STOP: rapl read" $FX/out
+check "evidence loss after raising stops" grep -q "T9 STOP: " $FX/out
+check "no evidence destination was left" [ -f $FX/root/prox-fan-evidence ]
 check "caps back despite the evidence failure" lim_is 30000000 30000000
 check "caps verified" grep -q "30/30 W caps reapplied and verified" $FX/out
 teardown
@@ -290,6 +352,21 @@ check "inhibit stops before raising" grep -q "T9 STOP: inhibit present" $FX/out
 check "no raise with an inhibit" lim_is 30000000 30000000
 teardown
 
+setup; touch $FX/fake/hb.live
+printf '#!/bin/bash\n[ "$(cat %s/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw)" = 175000000 ] && echo "T operator" > %s/var/lib/prox-fan/inhibit; exit 0\n' $FX $FX > $FX/fake/on_systemctl
+chmod +x $FX/fake/on_systemctl
+T9 restore_power  # an operator abort right after the PL2 write
+check "inhibit after the first write stops the raise" grep -q "T9 STOP: inhibit present" $FX/out
+check "PL1 never raised, both limits back at 30 W" lim_is 30000000 30000000
+check "caps written before the abort" calls "abort-limits 30000000/30000000"
+teardown
+setup; touch $FX/fake/hb.live $FX/fake/rapl.stopwatch  # the watcher ends during the comparison
+T9 restore_power
+check "watcher loss during the comparison stops" grep -q "T9 STOP: watcher heartbeat lost" $FX/out
+check "watcher loss in the transition puts the caps back" lim_is 30000000 30000000
+check "caps written before that abort" calls "abort-limits 30000000/30000000"
+teardown
+
 echo "== T9 stock observation (power kept on heat)"
 stock() { ( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; PHASE=stock; "$@" && { DONE=1; echo "END=$STOCK_END"; } ) > $FX/out 2>&1; }
 hot_for() {  # package 93 C from uptime 5010 s for $1 s, then 80 C
@@ -306,6 +383,23 @@ stock stock_observation
 check "93 C over 10 s of samples: observation ends early" grep -q "END=ended early: 93C for 10 s; fan full, stock power kept" $FX/out
 check "heat keeps stock power" lim_is 65000000 175000000
 checkno "heat runs no abort" calls "prox-fan abort"
+teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000
+printf '#!/bin/bash\nT=%s/sys/class/hwmon/hwmon0/temp1_input\nif [ $1 -ge 501000 ]; then echo 92000 > $T; else echo 80000 > $T; fi\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+stock stock_observation
+check "exactly 92 C for 10 s ends the observation" grep -q "END=ended early: 92C for 10 s" $FX/out
+teardown
+setup; touch $FX/fake/hb.live; hot_for 60
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; restore_power && stock_observation && { DONE=1; echo "PHASE=$PHASE END=$STOCK_END"; } ) > $FX/out 2>&1
+check "the restore itself enters the stock phase" grep -q "PHASE=stock END=ended early: 93C for 10 s" $FX/out
+check "heat after the real restore keeps stock power" lim_is 65000000 175000000
+teardown
+setup; touch $FX/fake/hb.live
+printf '#!/bin/bash\n[ $1 -ge 501000 ] && echo 2000 > %s/sys/class/hwmon/hwmon1/fan1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; restore_power && stock_observation ) > $FX/out 2>&1
+check "fan loss after the real restore stops" grep -q "T9 STOP: cooling or a reading lost at stock power" $FX/out
+check "fan loss after the real restore puts the caps back" lim_is 30000000 30000000
+check "caps written before that abort (cooling lost)" calls "abort-limits 30000000/30000000"
 teardown
 setup; touch $FX/fake/hb.live; limits 65000000 175000000
 printf '#!/bin/bash\n[ $1 -ge 501000 ] && echo 2000 > %s/sys/class/hwmon/hwmon1/fan1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
@@ -329,6 +423,21 @@ sp=$!; /usr/bin/sleep 1; kill -TERM $sp; wait $sp
 check "signal at stock power stops" grep -q "T9 STOP: signal" $FX/out
 check "signal with full speed verified keeps stock power" lim_is 65000000 175000000
 teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000; echo "T operator" > $FX/var/lib/prox-fan/inhibit
+printf '#!/bin/bash\nF=%s/sys/class/hwmon/hwmon1/fan1_input; if [ "$(cat $F)" = 5600 ]; then echo 1500 > $F; else echo 5600 > $F; fi\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+stock stock_observation  # a stop with an intermittent fan: 5600, 1500, 5600, ...
+check "intermittent fan speed is not full speed: caps back" lim_is 30000000 30000000
+teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000; echo 30000 > $FX/sys/class/hwmon/hwmon1/fan1_input
+stock stock_observation  # an implausible reading at stock power
+check "implausible fan reading stops at stock power" grep -q "T9 STOP: cooling or a reading lost" $FX/out
+check "implausible fan reading puts the caps back at once" calls "abort-limits 30000000/30000000"
+teardown
+setup; touch $FX/fake/hb.live $FX/fake/abort.fail; limits 65000000 175000000; echo "T operator" > $FX/var/lib/prox-fan/inhibit
+stock stock_observation  # the abort itself fails for an unrelated reason; cooling verified on its own
+check "abort failure with cooling verified keeps stock power" lim_is 65000000 175000000
+check "cooling verified independently" grep -q "full speed verified (3 readings); stock power kept" $FX/out
+teardown
 setup
 ( R11_SOURCE_ONLY=1 STOCK_STOP_C=92C; . $HERE/t9r11.sh; main ) > $FX/out 2>&1
 check "malformed stop temperature refused first" grep -q "STOCK_STOP_C '92C' not 80-99" $FX/out
@@ -336,8 +445,15 @@ teardown
 
 echo "== T9 capped period (monotonic)"
 setup; touch $FX/fake/hb.live $FX/fake/guard.live
-( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; capped_stability && DONE=1 ) > $FX/out 2>&1
-check "capped period passes" grep -q "last-minute mean 500 dC, 30[0-9] s" $FX/out
+T9 capped_stability; cr=$?
+check "capped period passes (exit 0)" [ $cr = 0 ]
+check "capped period ran 300 s" grep -q "last-minute mean 500 dC, 30[0-9] s" $FX/out
+teardown
+setup; touch $FX/fake/hb.live $FX/fake/guard.live
+printf '#!/bin/bash\n[ $1 -ge 524000 ] && echo 53000 > %s/sys/class/hwmon/hwmon0/temp1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+T9 capped_stability; cr=$?
+check "capped period drifting 3 C fails" [ $cr = 1 ]
+check "drift reported" grep -q "not stable at the test caps" $FX/out
 teardown
 
 echo "== review_inhibit"

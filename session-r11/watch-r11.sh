@@ -1,7 +1,7 @@
 #!/bin/bash
 # Independent session watcher. Started by start-r11.sh as a transient unit:
 #   systemd-run --unit=r11-watch -p NotifyAccess=all -p WatchdogSec=90 \
-#     -p "ExecStopPost=/bin/bash /root/r11/watch-post.sh" /root/r11/watch-r11.sh
+#     -p "ExecStopPost=/bin/bash /root/r11/watch-post.sh" /bin/bash /root/r11/watch-r11.sh
 # so a hung watcher is killed by its watchdog (90 s: longer than one prox-fan abort; steps check the 6 s heartbeat)
 # and any end of it (exit, kill, watchdog) runs prox-fan abort, except the acknowledged close (watch_retire).
 # Every 2 s: one log line, the heartbeat (invocation, monotonic cs) that watch_ok checks, a watchdog ping; a failed

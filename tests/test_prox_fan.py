@@ -676,6 +676,36 @@ class TestRevision11(Base):
             self.tick(c)
         self.assertEqual(self.hw.writes(), [("set_manual",)])
 
+    def test_inhibit_during_the_locked_override_read_stops_the_write(self):
+        import contextlib
+        c, _ = TestCurve.run_steady(self, 60, 100)
+        real, real_lock, locked = self.hw.get_ovr, pf.hw_lock, {"in": False}
+
+        @contextlib.contextmanager
+        def lock(*a, **kw):
+            with real_lock(*a, **kw):
+                locked["in"] = True
+                try:
+                    yield
+                finally:
+                    locked["in"] = False
+        pf.hw_lock = lock
+        self.addCleanup(setattr, pf, "hw_lock", real_lock)
+
+        def read_then_inhibit():  # only the read inside the locked operating write
+            v = real()
+            if locked["in"]:
+                pf.set_inhibit("test: published while the override read was blocked")
+            return v
+        self.hw.get_ovr = read_then_inhibit
+        self.hw.events.clear()
+        self.hw.temp_c = 52  # a lower target: the next operating write would lower the fan
+        with self.assertRaises(pf.Fault) as cm:
+            for _ in range(10):
+                self.tick(c)
+        self.assertIn("inhibit", str(cm.exception))
+        self.assertEqual(self.hw.writes(), [])
+
     def acquisition_stall(self, op, call, action):
         """Start with hardware operation `op` doing `action` on its `call`-th use; returns the Refuse."""
         real, n = getattr(self.hw, op), {"i": 0}
@@ -708,20 +738,16 @@ class TestRevision11(Base):
         self.assertIn("inhibited", str(e))
 
     def test_acquisition_refuses_a_stale_guard_record(self):
-        pf.write_json_atomic(pf.GUARD_STATUS, {"pid": os.getpid(), "invocation": "GUARDINV", "healthy": True,
-                                               "emergency": None, "mono": time.monotonic(), "wall": time.time()})
-        real = pf.guard_healthy
-        pf.guard_healthy = lambda inv=None: True  # healthy when asked before the lock
-        self.addCleanup(setattr, pf, "guard_healthy", real)
-        self.hw.ovr = True
+        real_inv = pf.unit_invocation
+        pf.unit_invocation = lambda unit, timeout=None: "GUARDINV"
+        self.addCleanup(setattr, pf, "unit_invocation", real_inv)
+        c = self.guarded_start()  # healthy and fresh before the lock and at the first locked check
 
         def old():
             pf.write_json_atomic(pf.GUARD_STATUS, {"pid": os.getpid(), "invocation": "GUARDINV", "healthy": True,
                                                    "emergency": None, "mono": time.monotonic() - 10, "wall": 0})
         real_get = self.hw.get_ovr
         self.hw.get_ovr = lambda: (old(), real_get())[1]
-        c = self.ctl(require_guard=True)
-        self.authorise()
         with self.assertRaises(pf.Refuse) as cm:
             c.start()
         self.assertIn("guard record", str(cm.exception))

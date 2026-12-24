@@ -511,6 +511,8 @@ def guarded_write(hw, fn, skip_unreadable=False, pre=None):
             raise
         if on:
             raise Fault("FanCtrlOvrd turned on outside prox-fan")
+        if os.path.exists(INHIBIT):  # again: an abort may have published it while the override read was blocked
+            raise Fault("inhibit file present")
         if pre is not None:
             pre()  # under the lock, immediately before the write; raises to stop it
         fn()

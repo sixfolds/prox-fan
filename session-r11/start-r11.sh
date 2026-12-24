@@ -6,7 +6,7 @@
 STEP=START; . /root/r11/lib.sh; arm
 PF=/root/prox-fan
 cd $PF || die "no $PF"
-FILES="/root/prox-fan/bin/prox-fan /root/prox-fan/tests/test_prox_fan.py /root/prox-fan/install.sh
+FILES="/root/prox-fan/bin/prox-fan /root/prox-fan/tests/test_prox_fan.py /root/prox-fan/install.sh /root/prox-fan/SHA256SUMS
 /root/prox-fan/systemd/prox-fan.service /root/prox-fan/systemd/prox-fan-guard.service
 /root/prox-fan/systemd/prox-fan-load@.service /root/prox-fan/systemd/prox-fan-probe.service
 /root/prox-fan/systemd/prox-fan-calibrate.service /root/r11/watch-post.sh /root/r11/caps.sh /root/r11/lib.sh
@@ -61,7 +61,7 @@ for i in $(seq 20); do guard_ok && break; nap 1; done
 guard_ok || die "guard not fresh and healthy"
 python3 -c 'import json,sys;g=json.load(open(sys.argv[1]));print(json.dumps(g));sys.exit(0 if (g["power_window_s"] or 0)>=5 else 1)' $G || die "guard power window"
 systemd-run --unit=r11-watch -p NotifyAccess=all -p WatchdogSec=90 \
-  -p "ExecStopPost=/bin/bash /root/r11/watch-post.sh" /root/r11/watch-r11.sh || die "watcher start"
+  -p "ExecStopPost=/bin/bash /root/r11/watch-post.sh" /bin/bash /root/r11/watch-r11.sh || die "watcher start"
 winv=$(systemctl show -p InvocationID --value r11-watch) && inv_ok "$winv" || die "no watcher invocation"
 echo "$winv" > $E/watch-invocation.txt || die "record watcher invocation"; echo "watcher $winv"
 for i in $(seq 10); do watch_ok && break; nap 1; done

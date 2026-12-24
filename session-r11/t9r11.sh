@@ -7,18 +7,28 @@
 # Operator's decision (2026-12-24): heat never lowers power; the fan answers it. The observation ends early, power
 # kept, if the package holds STOCK_STOP_C (default 92) for 10 s. The 30 W caps go back only when the power state is
 # not verified (from the first limit write until the RAPL comparison passes) or, at stock power, when full speed is
-# not verified after a stop. The watcher and the inhibit are checked to the end; then the watcher is closed.
+# not verified after a stop (a reading below full speed at the stop: at once; otherwise 3 consecutive plausible
+# readings within 30 s). The watcher and the inhibit are checked before each limit write and before stock power is
+# taken as verified, and to the end; then the watcher is closed and full speed checked once more.
 STEP=T9; . ${R11_DIR:-/root/r11}/lib.sh
 STOCK_STOP_C=${STOCK_STOP_C:-92}
 PHASE=capped  # capped -> raising (power state unverified) -> stock (verified stock power)
 caps_write() { { echo $CAP_UW > $Z/constraint_0_power_limit_uw; } 2>/dev/null; { echo $CAP_UW > $Z/constraint_1_power_limit_uw; } 2>/dev/null; }
-die_first() { [ $PHASE = raising ] && caps_write; return 0; }  # at once, no logging: both writes always attempted
+CAPPED=0
+die_first() {  # at once, before the abort, no logging; both writes always attempted
+  case $PHASE in
+  raising) caps_write; CAPPED=1 ;;
+  stock) fullspeed_now || { caps_write; CAPPED=1; } ;;
+  esac
+  return 0
+}
 die_hook() {
   case $PHASE in
   raising) ;;
-  stock) local f; f=$(fan) || f=0
-    if [ "$(cat $O 2>/dev/null)" = Enabled ] && [ $f -ge $FULL_RPM ]; then echo "full speed verified (${f} RPM); stock power kept"; return 0; fi
-    caps_write ;;
+  stock) if [ $CAPPED = 0 ]; then
+      if fullspeed; then echo "full speed verified (3 readings); stock power kept"; return 0; fi
+      caps_write
+    fi ;;
   *) return 0 ;;
   esac
   if caps_ok; then echo "30/30 W caps reapplied and verified"
@@ -75,16 +85,18 @@ restore_power() {  # sets L S W1B2
   now1b2=$(py msr-1b2 $MSR) || die "0x1B2 read"
   [ "$now1b2" = "$W1B2" ] || die "0x1B2 $now1b2 differs from the record $W1B2 before raising power"
   fullspeed || die "full speed not verified before raising power"
-  supervised
   echo "restoring long_term $L short_term $S"
-  PHASE=raising
+  PHASE=raising  # from here any stop puts the caps back before anything else
+  supervised
   echo $S > $Z/constraint_1_power_limit_uw || die "PL2 write (partial restore)"
+  supervised
   echo $L > $Z/constraint_0_power_limit_uw || die "PL1 write (partial restore)"
   prox-fan rapl > $E/T9r11-rapl-after.json || die "rapl read"
   py rapl-cmp $T2B $E/T9r11-rapl-after.json > $E/T9r11-rapl-compare.txt; rc=$?
   cat $E/T9r11-rapl-compare.txt; [ $rc = 0 ] || die "RAPL differs from the T2b record"
   now1b2=$(py msr-1b2 $MSR) || die "0x1B2 read"
   [ "$now1b2" = "$W1B2" ] || die "0x1B2 $now1b2 differs from the record"
+  supervised; fullspeed_now || die "full speed lost while raising power"
   PHASE=stock
   echo "0x1B2=$now1b2 recorded $W1B2" | tee $E/T9r11-1b2.txt || die "evidence write"
 }
@@ -127,6 +139,7 @@ main() {
   supervised
   watch_retire || die "watcher close"
   [ ! -e $I ] || die "inhibit after the watcher close"
+  fullspeed || die "full speed not verified at the handback"
   pass "(stock power restored and kept; $STOCK_END; no stock-power qualification claimed)"
 }
 [ -n "${R11_SOURCE_ONLY:-}" ] || main "$@"

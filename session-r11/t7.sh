@@ -83,10 +83,16 @@ stage() {
      && running_ok "$cinv"; then
     pass "outcome (a): load complete ${lrun} s after its start, curve control still verified ($cinv)"
   fi
-  local cs; cs=$(unit_state prox-fan) || die "controller state unknown"
+  local cs i
+  for i in $(seq 60); do  # a hot trip ends the load before the controller's own recovery and ExecStopPost finish
+    cs=$(unit_state prox-fan) || die "controller state unknown"
+    case $cs in active|inactive|failed) break ;; esac; nap 1
+  done
+  case $cs in active|inactive|failed) ;; *) die "controller still $cs 60 s after the load ended" ;; esac
   if [ "$cs" = inactive ] || [ "$cs" = failed ]; then
+    [ "$(systemctl show -p InvocationID --value prox-fan)" = "$cinv" ] || die "controller record is not invocation $cinv"
     journalctl _SYSTEMD_INVOCATION_ID=$cinv --no-pager -o json > $E/T7-$N-r11-controller.json || die "controller journal read"
-    py admitted $E/T7-$N-r11-journal.json $E/T7-$N-r11-controller.json "$lst" || die "no admission (workers started) before the hot_c trip"
+    py admitted $E/T7-$N-r11-journal.json $E/T7-$N-r11-controller.json "$lst" $N || die "no admission (workers started $N) before the hot_c trip"
     settled "$cinv" || die "control ended without every recovery finished"
     review_inhibit '[0-9]+C >= hot_c: full speed' || die "inhibit is not exactly the hot_c trip"
     echo "stage $N outcome (b): hot_c trip, every recovery verified"

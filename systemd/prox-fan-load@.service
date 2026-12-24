@@ -12,6 +12,6 @@ ExecStartPre=/bin/sh -c 'case "%i" in 4|8|16) ;; *) echo "load size %i not appro
 # One load at a time (the lock is held for the whole run). Workers start only after a passing safety check
 # (no inhibit, healthy guard, verified current curve control), repeated every second. A planned end is a clean
 # exit 0 at 290 s; losing protection exits 1; RuntimeMaxSec is only the ceiling.
-ExecStart=/usr/bin/flock -n /run/prox-fan-load.lock /bin/sh -c '/usr/local/sbin/prox-fan load-ok || { echo "not safe to start"; exit 1; }; for i in $$(seq %i); do (while :; do :; done) & done; echo "workers started"; end=$$(( $$(date +%%s) + 290 )); while [ "$$(date +%%s)" -lt "$$end" ]; do /usr/local/sbin/prox-fan load-ok || { echo "protection lost; ending load"; exit 1; }; sleep 1; done; echo "load complete"; exit 0'
+ExecStart=/usr/bin/flock -n /run/prox-fan-load.lock /bin/sh -c '/usr/local/sbin/prox-fan load-ok || { echo "not safe to start"; exit 1; }; n=0; for i in $$(seq %i); do (while :; do :; done) & n=$$((n + 1)); done; [ "$$n" = %i ] || { echo "workers not started"; exit 1; }; echo "workers started %i"; end=$$(( $$(date +%%s) + 290 )); while [ "$$(date +%%s)" -lt "$$end" ]; do /usr/local/sbin/prox-fan load-ok || { echo "protection lost; ending load"; exit 1; }; sleep 1; done; echo "load complete"; exit 0'
 RuntimeMaxSec=300
 KillMode=control-group

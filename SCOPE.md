@@ -15,7 +15,8 @@ works on Proxmox/Debian. No test runs until gpt-6.3-astra approves.
 review 12 (`-r12.md`, CHANGES REQUIRED, no P0) showed the curve hunting (median 30 s swing about 714 RPM; worst
 rolling 5-min tracking 15.24 %). The T6 record shows why: between the levels the fan follows the duty of the
 last 15-20 s (correlation 0.7), answers a command 1-2 s late, and slews about 220 RPM/s, so it partly integrates
-any duty error. Revision 11, controller only (`bin/prox-fan`; driver, units, probe, calibration unchanged):
+any duty error. Revision 11 (`bin/prox-fan`; driver, probe and calibration unchanged; of the units only the test load changed,
+to log `workers started <n>` once every worker exists):
 - **Measured-speed feedback** (r12 spec 1-3): demand = target + correction, the correction being
   `fb_gain` 0.5 times the error between target and the 5 s measured-RPM EMA beyond a +/-`fb_deadband_rpm` 100
   deadband, plus an integral of that term over `fb_int_s` 30 s, together limited to +/-`fb_limit_rpm` 500
@@ -388,8 +389,8 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   45 -> 1,200, 60 -> 2,000, 65 -> 2,600, 70 -> 4,017; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
   `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, sigma-delta, feedback 0.5/100/500/30 s,
   thermal 70/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
-  policy, current energy; the watcher started and its invocation recorded. The 23 files (controller, tests,
-  install.sh, the five units, the session scripts and fixtures) are checked against the manifest exactly (no
+  policy, current energy; the watcher started and its invocation recorded. The 24 files (controller, tests,
+  install.sh and its DKMS input manifest, the five units, the session scripts and fixtures) are checked against the manifest exactly (no
   extra, no missing, `--strict`); the three test sets run with no skip (the helper tests from their own folder,
   a failed skip check is a failure); the T2b and 0x1B2 records equal their reviewed copies; every unit is
   positively inactive or failed.

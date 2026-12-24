@@ -152,20 +152,20 @@ def load_done(path, start_us):
     return False
 
 
-def admitted(load_json, ctl_json, start_us):
-    """T7 outcome (b): the load invocation (started at start_us > 0) logged "workers started" after its start, and
-    the controller invocation logged its hot_c trip after that."""
+def admitted(load_json, ctl_json, start_us, n):
+    """T7 outcome (b): the load invocation (started at start_us > 0) logged "workers started <n>" after its start,
+    and the controller invocation then logged its end on the hot_c trip ("ending: <T>C >= hot_c: full speed")."""
     start = int(start_us)
     w = h = None
     for line in open(load_json):
         e = json.loads(line)
-        if e.get("MESSAGE") == "workers started" and int(e["__MONOTONIC_TIMESTAMP"]) > start:
+        if e.get("MESSAGE") == f"workers started {int(n)}" and int(e["__MONOTONIC_TIMESTAMP"]) > start:
             w = int(e["__MONOTONIC_TIMESTAMP"])
             break
     if w is not None:
         for line in open(ctl_json):
             e = json.loads(line)
-            if re.fullmatch(r"\d+C >= hot_c: full speed.*", str(e.get("MESSAGE"))) and int(e["__MONOTONIC_TIMESTAMP"]) > w:
+            if re.fullmatch(r"ending: \d+C >= hot_c: full speed", str(e.get("MESSAGE"))) and int(e["__MONOTONIC_TIMESTAMP"]) > w:
                 h = int(e["__MONOTONIC_TIMESTAMP"])
                 break
     print(f"start {start} workers {w} trip {h}")
@@ -280,7 +280,7 @@ def main(a):
         if cmd == "load-done":
             return 0 if load_done(*a[2:4]) else 1
         if cmd == "admitted":
-            return 0 if admitted(*a[2:5]) else 1
+            return 0 if admitted(*a[2:6]) else 1
         if cmd == "t6":
             return t6(a[2], a[3], float(a[4]), int(a[5]))
     except (OSError, ValueError, KeyError, TypeError, IndexError) as e:

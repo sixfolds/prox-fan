@@ -124,18 +124,24 @@ class TestAdmitted(Base):
         return self.path(name, text="".join(json.dumps({"MESSAGE": m, "__MONOTONIC_TIMESTAMP": str(t)}) + "\n"
                                             for m, t in recs))
 
-    def test_admission_then_trip(self):
-        load = self.journal("l", ("x", 1500), ("workers started", 2000))
-        ctl = self.journal("c", ("71C >= hot_c: full speed", 1800), ("72C >= hot_c: full speed (10 s)", 3000))
-        self.assertTrue(r11.admitted(load, ctl, "1000"))
+    def test_admission_then_trip(self):  # the controller's real end message: log(f"ending: {reason}")
+        load = self.journal("l", ("x", 1500), ("workers started 8", 2000))
+        ctl = self.journal("c", ("ending: 71C >= hot_c: full speed", 1800), ("hot_c reached", 2500),
+                           ("ending: 72C >= hot_c: full speed", 3000))
+        self.assertTrue(r11.admitted(load, ctl, "1000", "8"))
 
     def test_no_admission_or_trip_before_it_fails(self):
-        trip = self.journal("c", ("71C >= hot_c: full speed", 3000))
-        self.assertFalse(r11.admitted(self.journal("l", ("not safe to start", 2000)), trip, "1000"))
-        self.assertFalse(r11.admitted(self.journal("l", ("workers started", 900)), trip, "1000"))  # before start
-        self.assertFalse(r11.admitted(self.journal("l", ("workers started", 2000)), trip, "0"))   # no start time
-        early = self.journal("e", ("71C >= hot_c: full speed", 1500))
-        self.assertFalse(r11.admitted(self.journal("l", ("workers started", 2000)), early, "1000"))
+        trip = self.journal("c", ("ending: 71C >= hot_c: full speed", 3000))
+        ok = self.journal("l", ("workers started 8", 2000))
+        self.assertFalse(r11.admitted(self.journal("l", ("not safe to start", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l", ("workers not started", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l", ("workers started 4", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l", ("workers started 8", 900)), trip, "1000", "8"))  # before start
+        self.assertFalse(r11.admitted(ok, trip, "0", "8"))  # no start time
+        self.assertFalse(r11.admitted(ok, self.journal("e", ("ending: 71C >= hot_c: full speed", 1500)), "1000", "8"))
+        for msg in ("71C >= hot_c: full speed", "ending: stopped", "ending: 71C >= hot_c: full speed (x)"):
+            with self.subTest(msg=msg):
+                self.assertFalse(r11.admitted(ok, self.journal("c", (msg, 3000)), "1000", "8"))
 
 
 def cycles(n, inv="c" * 32, verify=10, rpm=lambda i: 2000, target=2000, mono=lambda i: 1000.0 + i, edits=None):
