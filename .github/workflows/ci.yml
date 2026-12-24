@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"  # test prints stay in order with the unittest summary
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,7 +30,7 @@ jobs:
           set -o pipefail
           python3 -m unittest -v tests/test_prox_fan.py 2>&1 | tee unit.txt
           grep -Eq '^Ran [1-9][0-9]* tests? in ' unit.txt
-          [ "$(tail -n 1 unit.txt)" = OK ]
+          grep -qx OK unit.txt  # the unittest summary line; "OK (skipped=n)" does not match
           rc=0; grep -q skipped unit.txt || rc=$?
           [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
       - name: Session helper tests (no skips)
@@ -38,7 +39,7 @@ jobs:
           set -o pipefail
           python3 -m unittest -v test_r11.py 2>&1 | tee ../helper.txt
           grep -Eq '^Ran [1-9][0-9]* tests? in ' ../helper.txt
-          [ "$(tail -n 1 ../helper.txt)" = OK ]
+          grep -qx OK ../helper.txt
           rc=0; grep -q skipped ../helper.txt || rc=$?
           [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
       - name: Script fixture tests
