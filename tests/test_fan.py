@@ -135,6 +135,18 @@ class FanTest(unittest.TestCase):
         self.answers = False
         self.refused("systemd did not answer", "set", "ema_tau_s", "15")
 
+    def test_a_queued_start_becoming_active_is_seen(self):
+        self.jobs, call = ["prox-fan.service"], self.systemctl
+
+        def moves(*args, **kw):  # the job turns into an active unit right after systemd's first answer
+            r = call(*args, **kw)
+            self.units, self.jobs = ["prox-fan.service"], []
+            return r
+        pf.systemctl = moves
+        self.assertTrue(fan.running())
+        self.jobs, self.units = ["prox-fan.service"], []
+        self.refused("running: prox-fan.service", "set", "ema_tau_s", "15")
+
     def test_a_unit_starting_during_the_change_stops_it(self):
         real = pf.write_json_atomic
 
@@ -183,7 +195,7 @@ class FanTest(unittest.TestCase):
     def test_status_during_calibration(self):
         self.units = ["prox-fan-calibrate.service"]
         out = self.status()
-        self.assertIn("prox-fan-calibrate.service is driving the fan", out)
+        self.assertIn("prox-fan-calibrate.service is running a fan test", out)
         self.assertNotIn("BIOS", out)
 
     def test_status_age_is_judged_after_the_systemd_calls(self):

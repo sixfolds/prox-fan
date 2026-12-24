@@ -56,9 +56,10 @@ def attempt(fn):
 
 def running():
     """prox-fan and test-session units that are active or queued, or None if systemd did not answer."""
+    # jobs first: a queued start that leaves the queue in between is then seen as an active unit
+    j = pf.systemctl("list-jobs", "--no-legend", "--plain")
     r = pf.systemctl("list-units", "--all", "--no-legend", "--plain",
                      "--state=active,activating,deactivating,reloading", "prox-fan*", "r11-watch*")
-    j = pf.systemctl("list-jobs", "--no-legend", "--plain")
     if r is None or r.returncode != 0 or j is None or j.returncode != 0:
         return None
     jobs = [line.split()[1] for line in j.stdout.splitlines() if len(line.split()) > 1]
@@ -102,7 +103,7 @@ def status(hw=None):
         control = guard = "unknown (systemd did not answer)"
     else:
         if test:
-            control = f"off; {test[0]} is driving the fan"
+            control = f"off; {test[0]} is running a fan test"
         elif "prox-fan.service" not in units:
             control = "off; " + {True: "the BIOS override holds the fan at full speed",
                                  False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]

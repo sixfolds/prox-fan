@@ -12,9 +12,9 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
   correction round is required. The supervised session still needs its own approval and entry conditions.
 - **`fan` command (operator request, 2026-12-24):** `bin/fan` shows the status and changes curve settings. It is
-  separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 17 tests,
-  passing with revisions 10 and 11. Not installed on the host yet. Review 22 allowed installing it for status;
-  its findings are fixed. No `fan set` until the supervised session is complete.
+  separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
+  passing with revisions 10 and 11. Not installed on the host yet. Reviews 22-23 allowed installing it for
+  status; their findings are fixed. No `fan set` until the supervised session is complete.
 - **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
@@ -64,6 +64,7 @@ is a real qualification attempt that may fail.
 | 20 | CHANGES REQUIRED | preflight cleanup must keep the stop hook on any contradictory manager evidence; heartbeat record; grep status |
 | 21 | APPROVE WITH CONDITIONS | preflight may go to the operator; supervised session after its own approval and entry checks |
 | 22 | APPROVE WITH CONDITIONS | `fan` command only: status may be used once installed; concurrent and racing changes, status age, uninstall ownership |
+| 23 | APPROVE WITH CONDITIONS | `fan` fixes confirmed; queued-start race and one status wording left |
 
 ## Decisions
 
