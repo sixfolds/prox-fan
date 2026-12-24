@@ -1,0 +1,55 @@
+{
+ "msr_0x610": "0x4280f0006180f0",
+ "pl1": {
+  "watts": 30.0,
+  "raw": 240,
+  "unit_w": 0.125,
+  "enabled": true,
+  "clamp": true,
+  "window_s": 80.0
+ },
+ "pl2": {
+  "watts": 30.0,
+  "raw": 240,
+  "unit_w": 0.125,
+  "enabled": true,
+  "clamp": false,
+  "window_s": 0.0024
+ },
+ "locked": false,
+ "zones": {
+  "intel-rapl-mmio:0": {
+   "name": "package-0",
+   "enabled": "0",
+   "long_term": {
+    "power_limit_uw": 0,
+    "time_window_us": 976
+   },
+   "short_term": {
+    "power_limit_uw": 0,
+    "time_window_us": 976
+   },
+   "peak_power": {
+    "power_limit_uw": 260000000,
+    "time_window_us": "unavailable (OSError: No data available)"
+   }
+  },
+  "intel-rapl:0": {
+   "name": "package-0",
+   "enabled": "1",
+   "long_term": {
+    "power_limit_uw": 30000000,
+    "time_window_us": 79953920
+   },
+   "short_term": {
+    "power_limit_uw": 30000000,
+    "time_window_us": 2440
+   },
+   "peak_power": {
+    "power_limit_uw": 260000000,
+    "time_window_us": "unavailable (OSError: No data available)"
+   }
+  }
+ },
+ "no_turbo": "0"
+}

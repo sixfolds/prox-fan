@@ -1,0 +1,62 @@
+# Progress
+
+Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test runs until a review approves.
+
+## Where it stands (2026-12-24)
+
+- **Installed on the host:** revision 10 (first commit of this repository). The BIOS override holds the fan at
+  full speed (about 5,600 RPM); nothing of this project is running.
+- **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
+  telemetry, and a rebuilt supervised test session.
+- **Last review:** review 15, CHANGES REQUIRED, no P0 (findings 160-170). Fixes made; review 16 next.
+- **Offline results:** 158 controller tests, 21 session helper tests, 72 script fixture checks.
+
+## Hardware test history
+
+Revision 10, supervised session 2026-12-24 (30 W power caps, the host's workstation VM running):
+
+| Step | Result |
+|---|---|
+| T2d firmware fan baseline | PASS: 1,910 RPM |
+| T4a probe, T4b calibration | PASS: state 1 = 1,188 RPM, state 2 = 4,017 RPM, handback to the firmware in 10-11 s |
+| T5 configuration | PASS |
+| T6 curve, 30 min | FAIL: the fan hunted (median 30 s swing about 714 RPM; worst 5-min tracking 15.2 %, limit 15 %) |
+| T8a-d failure tests | PASS: SIGKILL, SIGSTOP (watchdog), clean stop, broken config; recovery verified every time |
+| T7 load 4/8/16 threads | PASS (functional): peak 70 C at about 30 W |
+| T9 restore stock power | FAIL (thermal): at stock 65/175 W and full fan the host ran 71-90 C and the guard tripped; recovery PASS |
+
+Findings: the fan follows the duty of the last 15-20 s, answers 1-2 s late and slews about 220 RPM/s, so
+open-loop switching between its two levels hunts. Revision 11 adds measured-speed feedback with an integral.
+
+## Fan-model simulation (revision 11, session settings)
+
+Worst rolling 5-min tracking error, feedback P + I 30 s vs none: 52 C 11.5 % vs 12.3; 60 C 10.0 vs 16.2;
+63 C 7.5 vs 13.4; 67 C 4.1 vs 11.6; 69 C 2.3 vs 4.8; 58-66 C wander 4.4 vs 9.2. A 64-71 C wander trips the
+70 C hot limit in every variant. Review 15: the 30 s swing median may still exceed 300 RPM at 60-63 C, so T6
+is a real qualification attempt that may fail.
+
+## Review rounds
+
+| Review | Verdict | Main points |
+|---|---|---|
+| 1-7 | CHANGES REQUIRED | design, recovery, guard, calibration safety |
+| 8 | APPROVED (revision 8) | T0-T2a ran |
+| 9 | CHANGES REQUIRED | power-limit zone handling, test criteria |
+| 10 | APPROVED (revision 10) | 2026-12-24 session ran |
+| 12 | CHANGES REQUIRED | session results corrected; curve hunting; feedback spec |
+| 13 | CHANGES REQUIRED | thermal state, reassertion checks, cycle log, anti-windup |
+| 14 | CHANGES REQUIRED | start freshness, release timing, session scripts |
+| 15 | CHANGES REQUIRED | guard identity at start, ownership-write stall, watcher close, T7 admission, T9 cap handling, fixture isolation |
+
+## Decisions
+
+- 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.
+  The test caps go back only when full fan speed (or the power state itself) cannot be verified.
+- Unattended operation stays out of scope until a supervised session passes.
+
+## Next
+
+1. Review 16 of the review-15 fixes.
+2. A protected preflight on the host proving the watcher's systemd watchdog and stop hook (review 15).
+3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
+4. Results recorded here.

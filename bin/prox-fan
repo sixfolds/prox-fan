@@ -3,7 +3,8 @@
 
 Dell SMM offers fixed fan states only (1 and 2 are used; 0 may stop the fan). The controller computes a smooth
 target RPM from a curve and realises it by sigma-delta modulation between the two calibrated states (or stepped,
-with hysteresis). It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
+with hysteresis). Revision 11: the modulation demand is corrected by the measured fan speed, and at or above
+thermal_high_c the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
 on by anyone, or any fault, goes to the one safe state: highest state and EC automatic control (only if prox-fan
 may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
 `prox-fan resume` (an operator) starts curve control again, through the service.
@@ -27,8 +28,10 @@ import math
 import os
 import signal
 import socket
+import queue
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -50,7 +53,7 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     """All state paths in one place (tests point them at a temporary folder)."""
     global STATE_DIR, RUN_DIR, INHIBIT, OWNER, HB_FAILED, PROBE, CALIB, OVR_STAMP
     global STATUS, GUARD_STATUS, DISARM, DISARM_USED, DISARM_ACK, RESUME_AUTH, LOCK, HW_LOCK, INHIBIT_LOCK
-    global OVR_STAMP_RUN, BLIND_LOCK
+    global OVR_STAMP_RUN, BLIND_LOCK, CYCLES
     STATE_DIR, RUN_DIR = state_dir, run_dir
     INHIBIT = state_dir + "/inhibit"
     OWNER = state_dir + "/manual-owner"
@@ -59,6 +62,7 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     CALIB = state_dir + "/calibration.json"
     OVR_STAMP = state_dir + "/ovr-blind-write"
     STATUS = run_dir + "/status.json"
+    CYCLES = run_dir + "/cycles.jsonl"  # one controller record per cycle (revision 11)
     GUARD_STATUS = run_dir + "/guard.json"
     DISARM = run_dir + "/guard-disarm"
     DISARM_USED = run_dir + "/guard-disarm-used"
@@ -116,6 +120,15 @@ DEFAULTS = {
     "guard_min_rpm": 700,
     "guard_min_rpm_s": 5,
     "guard_max_w": None,            # package power limit for the guard (test T7), null = off
+    # revision 11: measured-speed feedback on the modulation demand, and thermal priority
+    "fb_gain": 0.5,                 # demand = target + gain * (target - measured EMA beyond the deadband)
+    "fb_deadband_rpm": 100,
+    "fb_limit_rpm": 500,            # the correction never exceeds this, either way
+    "fb_int_s": 30,                 # integral time of the correction (0 = proportional only)
+    "thermal_high_c": 70,           # at or above: state 2 at once, modulation error cleared
+    "thermal_release_c": 67,        # high is held until at or under this for thermal_release_s
+    "thermal_release_s": 5,
+    "cycle_log": True,              # append every controller record to CYCLES
 }
 
 LIMITS = {  # numeric keys: (min, max, integer?)
@@ -130,7 +143,11 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "calib_abort_c": (60, 88, False), "calib_settle_s": (10, 30, True), "calib_min_separation_rpm": (100, 3000, False),
     "calib_high_match": (0.05, 0.3, False), "guard_abort_c": (60, 90, False), "guard_rise_c_s": (0.5, 10, False),
     "guard_rise_min_c": (40, 90, False), "guard_min_rpm": (300, 2000, False), "guard_min_rpm_s": (2, 30, False),
+    "fb_gain": (0, 2, False), "fb_deadband_rpm": (0, 1000, False), "fb_limit_rpm": (0, 3000, False),
+    "fb_int_s": (0, 600, False),
+    "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
 }
+CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
 EXPERIMENT_RUNTIME_S = 240  # RuntimeMaxSec of prox-fan-probe/-calibrate.service
 EXPERIMENT_MARGIN_S = 40
 
@@ -229,6 +246,10 @@ def validate(cfg):
         raise ValueError("modulation must be sigma_delta or step")
     if type(cfg["require_guard"]) is not bool:
         raise ValueError("require_guard must be true or false")
+    if type(cfg["cycle_log"]) is not bool:
+        raise ValueError("cycle_log must be true or false")
+    if not cfg["thermal_release_c"] < cfg["thermal_high_c"]:
+        raise ValueError("need thermal_release_c < thermal_high_c")
     for k in ("qualified_kernel", "qualified_srcversion"):
         if cfg[k] is not None and not isinstance(cfg[k], str):
             raise ValueError(f"{k} must be a string or null")
@@ -476,7 +497,7 @@ def file_lock(path, wait_s, required, what):
             os.close(fd)
 
 
-def guarded_write(hw, fn, skip_unreadable=False):
+def guarded_write(hw, fn, skip_unreadable=False, pre=None):
     """An operating SMM write: under the hardware lock, only with no inhibit file and FanCtrlOvrd read Disabled
     at that moment. Returns False (nothing written) if skip_unreadable and FanCtrlOvrd cannot be read."""
     with hw_lock(2, required=True):
@@ -490,6 +511,8 @@ def guarded_write(hw, fn, skip_unreadable=False):
             raise
         if on:
             raise Fault("FanCtrlOvrd turned on outside prox-fan")
+        if pre is not None:
+            pre()  # under the lock, immediately before the write; raises to stop it
         fn()
         return True
 
@@ -616,6 +639,38 @@ def wait_rpm(hw, minimum, within_s, need=3):
         if good >= need:
             return True, last
         sleep(1)
+
+
+
+
+class CycleLog:
+    """Telemetry only. The control loop hands each record to a bounded queue without waiting; a daemon thread
+    writes it. A full queue drops the record and counts it, a write error is counted and logged once; neither
+    can stall or end control. Records carry an invocation-local `seq`; `dropped` and `errors` let a consumer
+    reject incomplete evidence."""
+    def __init__(self, path, maxlen=600):
+        self.path, self.q, self.seq, self.dropped, self.errors = path, queue.Queue(maxlen), 0, 0, 0
+        threading.Thread(target=self._writer, name="cycle-log", daemon=True).start()
+
+    def put(self, obj):
+        self.seq += 1
+        try:
+            self.q.put_nowait(dict(obj, seq=self.seq))
+        except queue.Full:
+            self.dropped += 1
+
+    def _writer(self):
+        while True:
+            obj = self.q.get()
+            try:
+                if os.path.exists(self.path) and os.path.getsize(self.path) > CYCLE_LOG_MAX:
+                    os.replace(self.path, self.path + ".1")
+                with open(self.path, "a") as f:
+                    f.write(json.dumps(obj) + "\n")
+            except (OSError, ValueError, TypeError) as e:
+                self.errors += 1
+                if self.errors == 1:
+                    log(f"cycle log: {e}")
 
 
 def write_status(obj):
@@ -821,8 +876,10 @@ class Controller:
         self.hot_since = self.floor_since = self.short_since = self.v_since = self.obs_mono = None
         self.zero_reads = 0
         self.verified = False
-        self.target = self.prev_target = None
-        self.err, self.idx = 0.0, 1
+        self.target = self.prev_target = self.demand = self.prev_demand = None
+        self.err, self.idx, self.transitions = 0.0, 1, 0
+        self.th_high, self.th_low_since, self.th_low_last = False, None, None
+        self.fb_i = 0.0  # integral part of the correction, RPM
         self.cur_state = self.cur_level_rpm = self.exp_ema = None
         self.started_at = self.manual_at = None
 
@@ -833,17 +890,17 @@ class Controller:
         c = self.cfg
         if os.path.exists(INHIBIT):
             raise Refuse(f"inhibited: {read(INHIBIT)}")
-        if c["require_guard"] and not guard_healthy():
-            raise Refuse("prox-fan-guard is not running healthy")
-        t, r = self.hw.temp(), self.hw.rpm()
-        if t > c["start_max_c"]:
-            raise Refuse(f"CPU at {t:.0f}C, above start_max_c")
-        if r < c["min_safe_rpm"]:
-            raise Refuse(f"fan at {r} RPM before start")
+        checked_at, ginv = clock(), None
+        if c["require_guard"]:
+            ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
+            if not ginv or not guard_healthy(ginv):
+                raise Refuse("prox-fan-guard is not running healthy")
+        self._start_readings()
         top_state, top_rpm = self.levels[1]
         with hw_lock(5, required=True):
-            if os.path.exists(INHIBIT):
-                raise Refuse(f"inhibited: {read(INHIBIT)}")
+            self._acquire_check(checked_at, ginv, Refuse)
+            read_at = clock()  # the readings are as old as their start: a stalled read ages the one before it
+            self._start_readings()  # again under the lock
             try:
                 auth = read_json(RESUME_AUTH)
                 remove(RESUME_AUTH)
@@ -854,18 +911,57 @@ class Controller:
                 raise Refuse("resume authorisation is stale")
             self.nonce = auth.get("nonce")
             if self.hw.get_ovr():
+                self._acquire_check(read_at, ginv, Refuse)  # immediately before protection is turned off
                 self.hw.set_ovr(False)
                 if self.hw.get_ovr() is not False:
                     raise Fault("FanCtrlOvrd did not read back Disabled")
                 log("FanCtrlOvrd -> Disabled")
-            set_owner("held", "controller")
+            self._acquire_check(read_at, ginv, Fault)
+            set_owner("held", "controller")  # fsync'd write: may stall
+            self._acquire_check(read_at, ginv, Fault)  # immediately before manual acquisition
             self.hw.set_manual()
             self.hw.set_state(top_state)  # hold the top state until verified, then slew down
         self.cur_state, self.cur_level_rpm, self.exp_ema = top_state, top_rpm, top_rpm
-        self.target = self.prev_target = top_rpm
+        self.target = self.prev_target = self.demand = self.prev_demand = top_rpm
         now = clock()
         self.started_at = self.manual_at = self.last_t = now
         log(f"curve control started at state {top_state}; levels {self.levels}")
+
+    def _acquire_check(self, since, ginv, exc):
+        """Under the lock, with no manager call: no inhibit, the readings taken at `since` still within FRESH_S,
+        and (with require_guard) the guard record of invocation `ginv` healthy and fresh. The guard record is read
+        first, so the inhibit and age checks also cover a stalled read of it."""
+        if self.cfg["require_guard"] and not ginv:
+            raise exc("no guard invocation")
+        if ginv is not None:
+            try:
+                g = read_json(GUARD_STATUS)
+                ok = (g.get("invocation") == ginv and g.get("emergency") is None and g.get("healthy") is True
+                      and fresh(g))
+            except (OSError, ValueError, KeyError, TypeError):
+                ok = False
+            if not ok:
+                raise exc("prox-fan-guard record not healthy and fresh during acquisition")
+        if os.path.exists(INHIBIT):
+            raise exc(f"inhibited: {read(INHIBIT)}")
+        if clock() - since > FRESH_S:
+            raise exc("start readings went stale during acquisition")
+
+    def _start_readings(self):
+        c = self.cfg
+        t, r = self.hw.temp(), self.hw.rpm()
+        if t > c["start_max_c"]:
+            raise Refuse(f"CPU at {t:.0f}C, above start_max_c")
+        if r < c["min_safe_rpm"]:
+            raise Refuse(f"fan at {r} RPM before start")
+
+    def _reassert(self, st):
+        """Manual mode, then the state; observations and the inhibit re-checked between the two SMM calls."""
+        self.hw.set_manual()
+        self._check_ages(clock())
+        if os.path.exists(INHIBIT):
+            raise Fault("inhibit file present")
+        self.hw.set_state(st)
 
     def step(self):
         now = clock()
@@ -876,7 +972,8 @@ class Controller:
         self._advance(dt)  # integration uses the cycle start; every judgement below the observation's completion
         self.valid = valid = self._read(now, dt)
         now = self.obs_mono = clock()
-        self._check(now)
+        self._check(now)  # critical and sustained-hot trips first
+        self._thermal(now)
         if not valid:
             self.v_since = None
             return  # no manual write without current temperature, fan speed and FanCtrlOvrd Disabled
@@ -885,18 +982,21 @@ class Controller:
             return
         self.now = now
         if now - self.manual_at >= self.cfg["reassert_manual_s"]:
-            st = self.cur_state  # firmware may drop back to auto on its own
-            if not self._write(lambda: (self.hw.set_manual(), self.hw.set_state(st))):
+            st = self.levels[1][0] if self.th_high else self.cur_state  # firmware may drop back to auto on its own
+            if not self._write(lambda: self._reassert(st)):
                 return
             self.manual_at = now
+            if st != self.cur_state:
+                self.cur_state = st
+                self.transitions += 1
         self._modulate(dt)
-        self._check(clock())  # a blocking write must not leave stale observations behind a valid record
+        self._check_ages(clock())  # a blocking write must not leave stale observations behind a valid record
 
     def _write(self, fn):
         """An operating write after the locked re-check. If FanCtrlOvrd cannot be read at that moment the cycle
         becomes invalid (no further write; load-ok fails); sustained for ovr_timeout_s it is a fault."""
-        self._check(clock())  # observations still within their deadlines when a write (perhaps lowering) starts
-        if guarded_write(self.hw, fn, skip_unreadable=True):
+        self._check_ages(clock())  # observations still within their deadlines when a write (perhaps lowering) starts
+        if guarded_write(self.hw, fn, skip_unreadable=True, pre=lambda: self._check_ages(clock())):
             self.wfail_since = None
             return True
         self.valid = False
@@ -909,7 +1009,7 @@ class Controller:
         """Expected speed and modulation error over the interval just ended, at the state and target that held
         during it, whether or not this cycle may write."""
         self.exp_ema += (self.cur_level_rpm - self.exp_ema) * (1 - math.exp(-dt / 5.0))
-        self.err += (self.prev_target - self.cur_level_rpm) * dt
+        self.err += (self.prev_demand - self.cur_level_rpm) * dt  # the corrected demand that held (revision 11)
 
     def _read(self, now, dt):
         c, valid = self.cfg, True
@@ -936,7 +1036,8 @@ class Controller:
         self.ovr_ok_at = clock()
         return valid
 
-    def _check(self, now):
+    def _check_ages(self, now):
+        """Observation deadlines only: safe to repeat within a cycle (before and inside each write)."""
         c = self.cfg
         if now - self.temp_ok_at >= c["temp_timeout_s"]:
             raise Fault("temperature unreadable")
@@ -946,6 +1047,11 @@ class Controller:
             raise Fault("FanCtrlOvrd unreadable")
         if not self.verified and now - self.started_at >= 2 * c["manual_verify_s"]:
             raise Fault(f"top state not verified ({self.rpm} RPM)")
+
+    def _check(self, now):
+        """Once per observation: deadlines, then the heat and fan-speed timers (counters advance once)."""
+        c = self.cfg
+        self._check_ages(now)
         if self.temp is not None:
             if self.temp >= c["crit_c"]:
                 raise Fault(f"critical {self.temp:.0f}C")
@@ -994,25 +1100,66 @@ class Controller:
             self.target = max(self.target - c["slew_down_rpm_s"] * dt,
                               min(self.target + c["slew_up_rpm_s"] * dt, want))
         tgt = self.target
-        if c["modulation"] == "step":
-            h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
-            if self.idx == 1 and tgt < mid - h:
-                self.idx = 0
-            elif self.idx == 0 and tgt > mid + h:
-                self.idx = 1
-            state, rpm = self.levels[self.idx]
+        if self.th_high:  # thermal priority: the top state at once, no dwell or smoothing in the way
+            self.err, self.fb_i = 0.0, 0.0
+            self.demand = dem = hi[1]  # the effective demand, so release starts with no modulation debt
+            state, rpm = hi
         else:
-            bound = (hi[1] - lo[1]) * 2 * c["tick_s"]
-            self.err = max(-bound, min(bound, self.err))
-            e_hi = self.err + (tgt - hi[1]) * c["tick_s"]
-            e_lo = self.err + (tgt - lo[1]) * c["tick_s"]
-            state, rpm = hi if abs(e_hi) <= abs(e_lo) else lo
-        self.prev_target = tgt
+            e = tgt - self.meas_ema  # a valid cycle has a measured-speed EMA
+            p = c["fb_gain"] * math.copysign(max(0.0, abs(e) - c["fb_deadband_rpm"]), e)
+            lim = c["fb_limit_rpm"]
+            if c["fb_int_s"] > 0:
+                # conditional integration: never further into saturation of the correction or the levels;
+                # integration that unwinds it is always allowed
+                i = max(-lim, min(lim, self.fb_i + p * dt / c["fb_int_s"]))
+                d = tgt + p + i
+                if not ((p > 0 and (p + i > lim or d > hi[1])) or (p < 0 and (p + i < -lim or d < lo[1]))):
+                    self.fb_i = i
+            corr = max(-lim, min(lim, p + self.fb_i))
+            self.demand = dem = min(max(tgt + corr, lo[1]), hi[1])
+            if c["modulation"] == "step":
+                h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
+                if self.idx == 1 and tgt < mid - h:
+                    self.idx = 0
+                elif self.idx == 0 and tgt > mid + h:
+                    self.idx = 1
+                state, rpm = self.levels[self.idx]
+            else:
+                bound = (hi[1] - lo[1]) * 2 * c["tick_s"]
+                self.err = max(-bound, min(bound, self.err))
+                e_hi = self.err + (dem - hi[1]) * c["tick_s"]
+                e_lo = self.err + (dem - lo[1]) * c["tick_s"]
+                state, rpm = hi if abs(e_hi) <= abs(e_lo) else lo
+        self.prev_target, self.prev_demand = tgt, dem
         if state != self.cur_state:
             if not self._write(lambda: self.hw.set_state(state)):
                 return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what is integrated
             self.cur_state = state
+            self.transitions += 1
         self.cur_level_rpm = rpm
+
+    def _thermal(self, now=None):
+        """Raw temperature at or above thermal_high_c sets high (modulation error and integral cleared at once); it
+        clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
+        (temp_ok_at): an unreadable temperature, a higher reading or a gap over 2.5 ticks restarts it.
+        Independent of hot_c, crit_c and the guard, which all still apply."""
+        c, t, at = self.cfg, self.temp, self.temp_ok_at
+        if t is None:
+            self.th_low_since = None
+        elif t >= c["thermal_high_c"]:
+            if not self.th_high:
+                log(f"thermal priority: {t:.0f}C, top state")
+            self.th_high, self.th_low_since, self.err, self.fb_i = True, None, 0.0, 0.0
+        elif self.th_high:
+            if t <= c["thermal_release_c"]:
+                if self.th_low_since is None or at - self.th_low_last > 2.5 * c["tick_s"]:
+                    self.th_low_since = at
+                self.th_low_last = at
+                if at - self.th_low_since >= c["thermal_release_s"]:
+                    self.th_high, self.th_low_since = False, None
+                    log(f"thermal priority released at {t:.0f}C")
+            else:
+                self.th_low_since = None
 
     def status(self):
         return {
@@ -1022,6 +1169,9 @@ class Controller:
             "time": now_utc(), "wall": time.time(), "mono": time.monotonic(), "obs_mono": self.obs_mono,
             "temp_c": self.temp, "ema_c": None if self.ema is None else round(self.ema, 1), "rpm": self.rpm,
             "target_rpm": None if self.target is None else round(self.target), "state": self.cur_state,
+            "meas_ema_rpm": None if self.meas_ema is None else round(self.meas_ema),
+            "demand_rpm": None if self.demand is None else round(self.demand), "err": round(self.err, 1),
+            "transitions": self.transitions, "thermal_high": self.th_high, "fb_i": round(self.fb_i, 1),
         }
 
 
@@ -1124,6 +1274,13 @@ def run():
         reason, code = None, EXIT_STOPPED
         try:
             next_t, ready = clock(), False
+            cl, cl_failed = None, False
+            if cfg["cycle_log"]:
+                try:
+                    cl = CycleLog(CYCLES)
+                except (RuntimeError, OSError) as e:
+                    log(f"cycle log unavailable: {e!r}")
+                    cl_failed = True
             while True:
                 next_t += cfg["tick_s"]
                 delay = next_t - clock()
@@ -1132,7 +1289,14 @@ def run():
                 elif delay < -5 * cfg["tick_s"]:
                     next_t = clock()  # resynchronise after a long stall
                 ctl.step()
-                write_status(ctl.status())
+                st = ctl.status()
+                if cl is not None:
+                    st.update(cycle_seq=cl.seq + 1, cycle_dropped=cl.dropped, cycle_errors=cl.errors)
+                elif cl_failed:
+                    st.update(cycle_log_unavailable=True)
+                write_status(st)
+                if cl is not None:
+                    cl.put(st)
                 if ctl.verified and not ready:
                     notify("READY=1")
                     ready = True
@@ -1568,7 +1732,8 @@ class Guard:
                 on = None
             now = clock()  # judged when the whole observation, override read included, is complete
             if r is not None:
-                self.full_low_since = (self.full_low_since or now) if r < FULL_RPM_MIN else None
+                # from the low reading itself, not the later completion (r10 finding 133)
+                self.full_low_since = (self.full_low_since or self.rpm_ok_at) if r < FULL_RPM_MIN else None
             lost = ("FanCtrlOvrd Disabled" if on is False
                     else "fan under full speed for 5 s"
                     if self.full_low_since is not None and now - self.full_low_since >= 5 else None)

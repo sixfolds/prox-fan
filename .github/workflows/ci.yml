@@ -1,0 +1,60 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"  # the host's version
+      - name: Script syntax
+        run: |
+          for f in install.sh uninstall.sh session-r11/*.sh; do bash -n "$f"; done
+          python3 -c 'import sys; compile(open("bin/prox-fan").read(), "bin/prox-fan", "exec")'
+          python3 -m py_compile session-r11/r11.py session-r11/slewsim2.py research/amlfields.py
+      - name: Controller unit tests (no skips)
+        run: |
+          python3 -m unittest -v tests/test_prox_fan.py 2>&1 | tee unit.txt
+          if grep -q skipped unit.txt; then echo "tests were skipped"; exit 1; fi
+      - name: Session helper tests (no skips)
+        working-directory: session-r11
+        run: |
+          python3 -m unittest -v test_r11.py 2>&1 | tee ../helper.txt
+          if grep -q skipped ../helper.txt; then echo "tests were skipped"; exit 1; fi
+      - name: Script fixture tests
+        run: |
+          bash session-r11/test_lib.sh | tee fixture.txt
+          grep -Eqx '([0-9]+) of \1 script fixture checks passed' fixture.txt
+      - name: Reviewed hash manifest matches the files
+        run: |
+          bash session-r11/make-sums.sh
+          git diff --exit-code session-r11/SHA256SUMS.session
+      - name: No private host details (LAN addresses, local paths, tokens, keys)
+        run: |
+          if git grep -nIiE '192\.168\.|100\.9[0-9]\.[0-9]|[A-Za-z]:\\[A-Za-z]|glrt-|ghp_|github_pat_|BEGIN [A-Z ]*PRIVATE' -- . ':!.github'; then
+            echo "private details found"; exit 1
+          fi
+
+  simulation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Fan-model simulation
+        run: python3 session-r11/slewsim2.py | grep -v '^{' | tee slewsim2-ci.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slewsim2-results
+          path: slewsim2-ci.txt
