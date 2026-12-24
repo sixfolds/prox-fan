@@ -12,12 +12,29 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 | Path | What it is |
 |---|---|
 | `bin/prox-fan` | The controller, guard, probe, calibration and recovery (Python 3, standard library only) |
-| `tests/test_prox_fan.py` | Controller unit tests (simulated hardware) |
+| `bin/fan` | Shell command: current status, and changing curve settings |
+| `tests/` | Unit tests for the controller (simulated hardware) and the `fan` command |
 | `systemd/` | Units: controller, guard, probe, calibration, test load |
 | `dkms/`, `upstream/` | The `dell_smm_hwmon` patch (`fan_control=2`) as a DKMS module, and the upstream source it patches |
 | `install.sh`, `uninstall.sh` | Install and full removal |
 | `session-r11/` | The supervised hardware test session: step scripts, their helper (`r11.py`), offline tests, fan-model simulation |
 | `SCOPE.md` | Scope of work, design, safety rules and test plan |
+
+## The `fan` command
+
+```
+fan                      current status (temperature, fan speed, curve, guard, power, any block)
+fan settings             the settings you can change, with their allowed range
+fan set NAME VALUE       change one setting, for example: fan set ema_tau_s 15
+fan set curve T:RPM ...  change the curve, for example: fan set curve 45:1200 60:2000 75:3200 85:4000
+```
+
+`watch fan` refreshes the status every 2 seconds. A change is checked by the controller's own validation before it
+is saved, and is used from the next start of the controller. `fan set` refuses while any prox-fan unit runs, and it
+cannot change safety limits or calibration results. It never writes to the hardware.
+
+`install.sh` does not install it. As root, from this folder, once `install.sh` has run:
+`install -m0755 bin/fan /usr/local/sbin/fan`. `uninstall.sh` removes it.
 
 ## How it is safe
 
@@ -30,13 +47,13 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 
 CI runs on every push (`.github/workflows/ci.yml`):
 
-- controller unit tests, session helper tests and the script fixture tests, all on Linux with no test skipped;
+- controller and `fan` command unit tests, session helper tests and the script fixture tests, all on Linux with no test skipped;
 - syntax of every script;
 - the reviewed hash manifest still matches the files;
 - no private host details in the tree;
 - the fan-model simulation, with its results as a build artifact.
 
-Locally: `python3 -m unittest tests/test_prox_fan.py`, `(cd session-r11 && python3 -m unittest test_r11.py)`,
+Locally: `python3 -m unittest tests/test_prox_fan.py`, `python3 -m unittest tests/test_fan.py`, `(cd session-r11 && python3 -m unittest test_r11.py)`,
 `bash session-r11/test_lib.sh`.
 
 ## Licence

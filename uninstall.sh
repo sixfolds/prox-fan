@@ -135,6 +135,7 @@ $PF restore || die "stock driver bound but full speed not verified"
 for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
 systemctl daemon-reload
 rm -rf "/usr/src/$PKG-$VER"
+rm -f /usr/local/sbin/fan  # the shell command; needs $PF
 rm -f $PF  # last
 echo "removed; dell_smm_hwmon now $path ($stock_src); FanCtrlOvrd Enabled"
 echo "left in place: packages dkms build-essential proxmox-headers-*, /etc/prox-fan.json, $ST"

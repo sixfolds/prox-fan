@@ -1,0 +1,195 @@
+#!/usr/bin/python3
+"""fan: see what the fan is doing, or change a curve setting.
+
+  fan                      current status
+  fan settings             the settings you can change, with their allowed range
+  fan set NAME VALUE       change one setting            fan set ema_tau_s 15
+  fan set curve T:RPM ...  change the fan curve          fan set curve 45:1200 60:2000 75:3200 85:4000
+  fan help                 this text
+
+Settings are saved to /etc/prox-fan.json and used from the next start of the controller, so `set` refuses while
+any prox-fan unit runs. This command never writes to the fan, the BIOS override or the power limits, and it
+cannot change safety limits or calibration results. It uses the prox-fan installed beside it for every check.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import time
+
+sys.dont_write_bytecode = True  # no __pycache__ beside the installed program
+_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "prox-fan")
+_loader = importlib.machinery.SourceFileLoader("prox_fan", _path)
+pf = importlib.util.module_from_spec(importlib.util.spec_from_loader("prox_fan", _loader))
+_loader.exec_module(pf)
+
+TUNABLE = {  # everything else in the config is a safety limit, a calibration result or a test setting
+    "curve": "fan speed for each temperature, as C:RPM",
+    "modulation": "sigma_delta (smooth) or step",
+    "ema_tau_s": "temperature smoothing, seconds",
+    "slew_up_rpm_s": "how fast the fan may speed up, RPM per second",
+    "slew_down_rpm_s": "how fast the fan may slow down, RPM per second",
+    "step_hyst_rpm": "step mode: dead zone before switching, RPM",
+    "fb_gain": "speed correction strength",
+    "fb_deadband_rpm": "speed error that is ignored, RPM",
+    "fb_limit_rpm": "largest speed correction, RPM",
+    "fb_int_s": "speed correction integral time, seconds (0 = off)",
+}
+
+
+def tunable():
+    return [k for k in TUNABLE if k in pf.DEFAULTS]  # an older prox-fan has fewer settings
+
+
+def show(key, value):
+    return " ".join(f"{t}:{r}" for t, r in value) if key == "curve" else str(value)
+
+
+def attempt(fn):
+    """The value, or None if it cannot be read."""
+    try:
+        return fn()
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
+
+
+def running():
+    """Active prox-fan units, or None if systemd did not answer."""
+    r = pf.systemctl("list-units", "--all", "--no-legend", "--plain",
+                     "--state=active,activating,deactivating,reloading", "prox-fan*")
+    if r is None or r.returncode != 0:
+        return None
+    return [line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+
+
+def watts(hw):
+    e0, rng = hw.energy()
+    t0 = time.monotonic()
+    time.sleep(1)
+    e1, _ = hw.energy()
+    return ((e1 - e0) % rng) / 1e6 / (time.monotonic() - t0)
+
+
+def live(path, unit):
+    """The unit's status record, only if its current invocation wrote it within the last seconds."""
+    rec = pf.read_json(path)
+    return rec if rec["invocation"] == pf.unit_invocation(unit) and pf.fresh(rec) else None
+
+
+def status(hw=None):
+    hw = hw or pf.Hw()
+    temp, rpm, ovr, power = attempt(hw.temp), attempt(hw.rpm), attempt(hw.get_ovr), attempt(lambda: watts(hw))
+    limits = [attempt(lambda i=i: int(pf.read(hw.p(f"/sys/class/powercap/intel-rapl:0/constraint_{i}_power_limit_uw")))
+                      / 1e6) for i in (0, 1)]
+    units = running()
+    ctl = attempt(lambda: live(pf.STATUS, "prox-fan.service"))
+    grd = attempt(lambda: live(pf.GUARD_STATUS, "prox-fan-guard.service"))
+    if units is None:
+        control = guard = "unknown (systemd did not answer)"
+    else:
+        if "prox-fan.service" not in units:
+            control = "off; " + {True: "the BIOS override holds the fan at full speed",
+                                 False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]
+        elif ctl is None:
+            control = "STALE: running, but not reporting"
+        elif ctl.get("mode") != "curve":
+            control = f"starting ({ctl.get('mode')})"
+        else:
+            control = f"on, target {ctl.get('target_rpm')} RPM"
+        if "prox-fan-guard.service" not in units:
+            guard = "off"
+        elif grd is None:
+            guard = "STALE: running, but not reporting"
+        elif grd.get("emergency"):
+            guard = f"EMERGENCY: {grd['emergency']}"
+        else:
+            guard = "on, healthy" if grd.get("healthy") is True else "on, NOT healthy"
+
+    def val(v, unit):
+        return "unreadable" if v is None else f"{v:.0f} {unit}"
+    print(f"CPU temp     {val(temp, 'C')}")
+    print(f"Fan          {val(rpm, 'RPM')}")
+    print(f"Fan curve    {control}")
+    print(f"Guard        {guard}")
+    print(f"CPU power    {val(power, 'W')} (limits: {val(limits[0], 'W')} long, {val(limits[1], 'W')} short)")
+    try:
+        print(f"Curve set    {show('curve', pf.load_config(pf.CONF)['curve'])}")
+    except (OSError, ValueError) as e:
+        print(f"Curve set    CONFIG UNUSABLE: {e}")
+    if os.path.exists(pf.INHIBIT):
+        print("Start        BLOCKED until reviewed (times UTC):")
+        for line in (attempt(lambda: pf.read(pf.INHIBIT)) or "reason unreadable").splitlines():
+            print(f"             {line}")
+    return 0
+
+
+def settings():
+    cfg = pf.load_config(pf.CONF)
+    for k in tunable():
+        lim = f"  [{pf.LIMITS[k][0]} to {pf.LIMITS[k][1]}]" if k in pf.LIMITS else ""
+        print(f"{k:16} {show(k, cfg[k])}{lim}\n{'':16} {TUNABLE[k]}")
+    return 0
+
+
+def parse(key, args):
+    if key == "curve":
+        try:
+            return [[json.loads(x) for x in a.split(":")] for a in args]
+        except ValueError:
+            raise ValueError("write the curve as TEMP:RPM pairs, like 45:1200 60:2000 85:4000")
+    if len(args) != 1:
+        raise ValueError(f"{key} takes one value")
+    if key == "modulation":
+        return args[0]
+    try:
+        return json.loads(args[0])
+    except ValueError:
+        raise ValueError(f"{key} needs a number")
+
+
+def change(key, args):
+    if key not in tunable():
+        raise ValueError(f"{key} is a safety, calibration or test setting; not changed from here" if key in pf.DEFAULTS
+                         else f"no setting called {key}; see `fan settings`")
+    value = parse(key, args)
+    units = running()
+    if units is None:
+        raise ValueError("systemd did not answer, so prox-fan may be running; nothing changed")
+    if units:
+        raise ValueError(f"running: {', '.join(units)}. Settings are only read at start; stop it first. Nothing changed")
+    old = pf.load_config(pf.CONF)[key]  # an unusable config is reported, never overwritten
+    raw = pf.read_json(pf.CONF) if os.path.exists(pf.CONF) else {}
+    raw[key] = value
+    new = pf.CONF + ".new"
+    try:
+        pf.write_json_atomic(new, raw)
+        pf.load_config(new)  # the controller's own check, on exactly what it will read
+        os.replace(new, pf.CONF)
+    finally:
+        pf.remove(new)
+    print(f"{key}: {show(key, old)} -> {show(key, value)}\nSaved. Used from the next start of the controller.")
+    return 0
+
+
+def main(argv):
+    cmd, args = (argv[1] if len(argv) > 1 else "status"), argv[2:]
+    try:
+        if cmd == "status" and not args:
+            return status()
+        if cmd == "settings" and not args:
+            return settings()
+        if cmd == "set" and len(args) >= 2:
+            return change(args[0], args[1:])
+    except PermissionError as e:
+        print(f"fan: {e.strerror}: {e.filename} (run it as root)", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:
+        print(f"fan: {e}", file=sys.stderr)
+        return 1
+    print(__doc__.strip())
+    return 0 if cmd in ("help", "-h", "--help") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

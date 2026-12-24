@@ -11,6 +11,9 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 - **Last review:** review 21, APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
   correction round is required. The supervised session still needs its own approval and entry conditions.
+- **`fan` command (operator request, 2026-12-24):** `bin/fan` shows the status and changes curve settings. It is
+  separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 12 tests,
+  passing with revisions 10 and 11. Not installed on the host yet.
 - **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
@@ -70,5 +73,5 @@ is a real qualification attempt that may fail.
 
 1. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
    operator's yes; hash checked on the host first).
-3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
-4. Results recorded here.
+2. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
+3. Results recorded here.
