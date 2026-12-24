@@ -8,6 +8,7 @@ import errno
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -412,7 +413,7 @@ class TestCurve(Base):
                 self.tick(c, 20)
                 self.assertEqual(c.verified, ok)
 
-    def test_sigma_delta_average(self):
+    def test_steady_average(self):
         c, rpms = self.run_steady(60, 400)  # target 2500 between 1000 and 4000
         self.assertAlmostEqual(sum(rpms[-200:]) / 200, 2500, delta=80)
         self.assertEqual(c.target, 2500)
@@ -523,27 +524,45 @@ class TestCurve(Base):
                 self.tick(c, 3)
 
 
-class LaggedFan:
-    """A fan modelled on the T6 record: it answers a command 2 s late, then moves toward the commanded speed
-    first-order (tau 6 s) but no faster than about 220 RPM/s, so between the levels it partly integrates."""
-    def __init__(self, hw, clock, up=220.0, down=210.0, delay=2, tau=6.0, start=4000.0):
-        self.hw, self.clock, self.r, self.t = hw, clock, start, clock.t
-        self.up, self.down, self.tau, self.q = up, down, tau, [start] * delay
+# T6r11, 2026-12-24: measured RPM and commanded state each second, from the start of curve control to its fault
+T6R11 = (
+    "5529:2 5323:2 5071:2 4850:2 4676:2 4538:2 4398:2 4304:2 4231:2 4192:2 4129:2 4087:2 4051:2 4051:2 4000:2 "
+    "4000:2 3997:2 3997:2 3997:2 3997:2 3994:2 3994:1 3944:2 3843:2 3875:2 3911:2 3970:1 3970:2 3984:2 3984:1 "
+    "3934:2 3836:1 3814:2 3722:2 3780:1 3833:1 3618:2 3468:1 3468:2 3412:1 3456:2 3407:1 3452:1 3217:2 3089:1 "
+    "3126:1 2890:2 2748:1 2785:1 2553:1 2235:1 1951:2 1750:1 1816:1 1746:1 1615:2 1561:1 1650:1 1592:1 1478:1 "
+    "1388:1 1327:2 1307:1 1354:1 1334:1 1300:1 1262:1 1228:1 1195:1 1182:1 1160:1 1145:1 1134:1 1122:1 1112:2 "
+    "1112:1 1130:1 1138:1 1130:1 1121:1 1109:1 1101:1 1091:2 1091:1 1081:1 1081:1 1072:1 1072:2 1072:1 1077:1 "
+    "1100:1 1096:1 1088:2 1088:1 1078:1 1078:1 1066:2 1066:1 1061:1 1061:2 1062:1 1067:1 1089:2 1089:1 1084:1 "
+    "1084:2 1084:1 1089:1 1114:2 1121:1 1142:1 1152:2 1156:1 1177:1 1189:2 1195:1 1236:2 1244:1 1292:1 1276:2 "
+    "1266:1 "
+)
+
+
+class RampFan:
+    """The fan as identified from T6 and T6r11: a position ramps up in state 2 and down in state 1 between the
+    calibrated ends, and the speed follows it with a lag. `state` overrides the hardware model's (replay)."""
+    def __init__(self, hw=None, clock=None, up=335.0, down=335.0, lag=3.0, lo=1100.0, hi=4000.0, start=4000.0):
+        self.hw, self.clock, self.up, self.down, self.lag = hw, clock, up, down, lag
+        self.lo, self.hi, self.pos, self.r = lo, hi, start, start
+        self.t = clock.t if clock else 0.0
+
+    def run(self, dt, state):
+        for _ in range(round(dt / 0.05)):
+            step = self.up if state == 2 else -self.down
+            self.pos = max(self.lo, min(self.hi, self.pos + step * 0.05))
+            self.r += (self.pos - self.r) * (1 - math.exp(-0.05 / self.lag))
+        return int(self.r)
 
     def __call__(self):
         dt, self.t = self.clock.t - self.t, self.clock.t
-        if dt > 0:
-            self.q.append(self.hw.model_rpm())
-            goal = self.q.pop(0)
-            rate = min(self.up if goal > self.r else self.down, abs(goal - self.r) / self.tau)
-            self.r += rate * dt * (1 if goal > self.r else -1)
-        return int(self.r)
+        return self.run(dt, 2 if self.hw.ovr or self.hw.mode != "manual" else self.hw.state)
 
 
-class TestRevision11(Base):
-    def lagged_run(self, ticks=900, **kw):
-        self.hw.temp_c = 60  # target 2500 between 1000 and 4000
-        self.hw.fan = LaggedFan(self.hw, self.clock)
+class TestRevision12(Base):
+    def ramp_run(self, temp, ticks=900, fan=None, **kw):
+        self.setUp()
+        self.hw.temp_c = temp
+        self.hw.fan = RampFan(self.hw, self.clock, **(fan or {}))
         c = self.started(**kw)
         rpms = []
         for _ in range(ticks):
@@ -551,60 +570,91 @@ class TestRevision11(Base):
             rpms.append(self.hw.firmware_rpm())
         return c, rpms[-600:]
 
-    def test_feedback_corrects_a_lagged_fan(self):
-        _, plain = self.lagged_run(fb_gain=0)
-        c, fed = self.lagged_run()
-        _, prop = self.lagged_run(fb_int_s=0)
-        err = {k: abs(sum(v) / len(v) - 2500) for k, v in (("plain", plain), ("prop", prop), ("fed", fed))}
-        self.assertLess(err["prop"], err["plain"])
-        self.assertLess(err["fed"], err["prop"])
-        self.assertLess(err["fed"], 0.03 * 2500)
+    def test_ramp_model_reproduces_the_recorded_run(self):
+        rows = [tuple(map(int, x.split(":"))) for x in T6R11.split()]
+        fan = RampFan(hi=4017.0, start=float(rows[0][0]), lo=1070.0)
+        avg, sq, sq_avg = float(rows[0][0]), 0.0, 0.0
+        for (_, state), (rpm, _) in zip(rows, rows[1:]):
+            sq += (fan.run(1.0, state) - rpm) ** 2
+            goal = {1: 1188, 2: 4017}[state]  # the averaging model revision 11 was designed on, without its delay
+            avg += math.copysign(min(220.0 if goal > avg else 210.0, abs(goal - avg) / 6.0), goal - avg)
+            sq_avg += (avg - rpm) ** 2
+        rms, rms_avg = (math.sqrt(x / (len(rows) - 1)) for x in (sq, sq_avg))
+        self.assertLess(rms, 150)
+        self.assertGreater(rms_avg, 2 * rms)
+
+    def test_tracks_the_target_smoothly(self):
+        fans = ({}, {"up": 250.0, "down": 250.0}, {"up": 420.0, "down": 420.0}, {"up": 370.0, "down": 300.0},
+                {"up": 300.0, "down": 370.0}, {"lag": 2.0}, {"lag": 5.0})
+        for temp, target in ((46, 1450), (52, 1900), (60, 2500), (70, 3250)):
+            for fan in fans:
+                with self.subTest(temp=temp, fan=fan):
+                    c, rpms = self.ramp_run(temp, fan=fan, thermal_high_c=80, thermal_release_c=78)
+                    self.assertEqual(c.target, target)
+                    self.assertAlmostEqual(sum(rpms) / len(rpms), target, delta=max(0.15 * target, 260))  # the T6 limit, or at low speed the hold band plus a skewed ramp
+                    self.assertLessEqual(max(max(rpms[i:i + 30]) - min(rpms[i:i + 30]) for i in range(0, 600, 30)), 400)
+
+    def test_a_small_target_change_makes_no_step(self):
+        c, _ = self.ramp_run(60)
+        n = c.transitions
+        self.hw.temp_c = 61  # 75 RPM more
+        self.tick(c, 60)
+        self.assertEqual(c.transitions - n, 60)  # still alternating every tick: the held speed is kept
+
+    def test_holds_the_ends(self):
+        c, rpms = self.ramp_run(79.9, thermal_high_c=85, thermal_release_c=80, curve=[[40, 1000], [75, 4000]])
+        self.assertEqual((c.cur_state, set(rpms)), (2, {4000}))
+        c, rpms = self.ramp_run(30, fan={"lo": 1000.0})
+        self.assertEqual((c.cur_state, c.target), (1, 1000))
+        self.assertLess(max(rpms), 1005)
+
+    def test_fast_falling_target_then_rising_is_not_a_shortfall(self):
+        """The T6r11 fault: the target fell to about 1,500 RPM, then rose past 1,800 while the fan stayed near 1,100."""
+        self.hw.fan = RampFan(self.hw, self.clock)
+        self.hw.temp_c = 47
+        c = self.started()
+        self.tick(c, 100)
+        for t in range(47, 62):
+            self.hw.temp_c = t
+            self.tick(c, 8)
+        self.tick(c, 30)
+        self.assertGreater(c.meas_ema, 0.9 * c.target)
+
+    def test_a_fan_that_does_not_follow_is_still_a_shortfall(self):
+        self.hw.fan = RampFan(self.hw, self.clock)
+        self.hw.temp_c = 40
+        c = self.started()
+        self.tick(c, 100)  # at the low end
+        self.hw.fan = 1300
+        self.hw.temp_c = 60  # target 2,500
+        with self.assertRaises(pf.Fault) as cm:
+            self.tick(c, 90)
+        self.assertIn("expected", str(cm.exception))
+
+    def test_the_estimate_follows_the_measured_speed_only_on_a_reading(self):
+        c, _ = self.ramp_run(60)
+        self.hw.fail["rpm"] = OSError("blip")
+        pos, state = c.pos, c.cur_state
+        self.tick(c)
+        self.assertAlmostEqual(c.pos, c._within(pos + (335 if state == 2 else -335)))
+        del self.hw.fail["rpm"]
+        self.hw.fan = 3900  # far above the estimate: the estimate moves up and the fan is commanded down
+        before = c.pos
+        self.tick(c)
+        self.assertGreater(c.pos, before)
+        self.tick(c, 2)
+        self.assertEqual(c.cur_state, 1)
+
+    def test_status_reports_the_estimate(self):
+        c, _ = self.ramp_run(60)
         st = c.status()
-        self.assertEqual(st["target_rpm"], 2500)  # the published target is the original curve target
-        self.assertIsNotNone(st["demand_rpm"])
+        self.assertEqual((st["target_rpm"], st["demand_rpm"]), (2500, 2500))
+        self.assertAlmostEqual(st["exp_rpm"], 2500, delta=5)
+        self.assertAlmostEqual(st["ramp_pos_rpm"], 2500, delta=400)
         self.assertGreater(st["transitions"], 0)
 
-    def test_correction_is_bounded_and_clamped(self):
-        c, _ = TestCurve.run_steady(self, 60, 100)
-        c.ema = None  # hold the target where the test puts it
-        c.meas_ema = 0  # far below target: correction capped at fb_limit_rpm, then clamped to the top level
-        c.target = 3900
-        c._modulate(1.0)
-        self.assertEqual(c.demand, 4000)
-        c.fb_i = 0.0
-        c.meas_ema, c.target = 2550, 2500  # inside the deadband: no correction, and the integral does not move
-        c._modulate(1.0)
-        self.assertEqual((c.demand, c.fb_i), (2500, 0.0))
-        c.fb_i = 200.0
-        self.hw.temp_c = 75  # thermal priority clears the integral and the modulation error
-        self.tick(c)
-        self.assertEqual((c.th_high, c.fb_i, c.err, c.demand), (True, 0.0, 0.0, 4000))
 
-    def test_integral_stops_at_saturation_and_unwinds(self):
-        c, _ = TestCurve.run_steady(self, 60, 100)
-        c.ema, c.fb_i, c.target = None, 0.0, 2500
-        c.meas_ema = 0  # the proportional part alone saturates the correction: the integral must not move
-        for _ in range(100):
-            c._modulate(1.0)
-        self.assertEqual(c.fb_i, 0.0)
-        c.meas_ema = 2000  # p = 200: the integral grows until p + i would pass the 500 limit, then holds
-        for _ in range(200):
-            c._modulate(1.0)
-        self.assertLessEqual(200 + c.fb_i, 500)
-        self.assertGreater(200 + c.fb_i, 490)
-        held = c.fb_i
-        c.meas_ema = 3000  # error reversed: integration that unwinds the saturation is allowed at once
-        c._modulate(1.0)
-        self.assertLess(c.fb_i, held)
-        for _ in range(300):
-            c._modulate(1.0)
-        self.assertGreater(c.fb_i, -500)  # recovery is bounded the other way too
-        self.assertGreaterEqual(-200 + c.fb_i, -500)
-        c.fb_i, c.target, c.meas_ema = 0.0, 3900, 3700  # p = 50: demand would pass the top level
-        for _ in range(100):
-            c._modulate(1.0)
-        self.assertLessEqual(c.target + 50 + c.fb_i, 4000 + 50 / 30 + 1e-9)
-
+class TestRevision11(Base):
     def test_thermal_entry_during_reassertion_writes_the_top_state_directly(self):
         c, _ = TestCurve.run_steady(self, 40, 60)  # target at the low level: state 1
         self.assertEqual(c.cur_state, 1)
@@ -636,15 +686,14 @@ class TestRevision11(Base):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c = 71
         self.tick(c, 3)
-        self.assertEqual((c.demand, c.prev_demand, c.cur_level_rpm), (4000, 4000, 4000))
+        self.assertEqual((c.demand, c.cur_state), (4000, 2))
         self.hw.temp_c = 60
         self.tick(c, 5)
         self.assertTrue(c.th_high)
-        before = c.err
-        self.tick(c)  # the release cycle integrates the forced-high interval as zero error
+        self.tick(c)
         self.assertFalse(c.th_high)
-        self.assertEqual(before, 0.0)
-        self.assertLessEqual(abs(c.err), 4000 * c.cfg["tick_s"])
+        self.assertGreater(c.pos, 3000)  # the estimate followed the forced-high ramp: nothing to repay
+        self.assertEqual(c.cur_state, 1)
 
     def test_stalled_manual_write_never_reaches_the_state_write(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
@@ -831,12 +880,11 @@ class TestRevision11(Base):
         self.tick(c)
         self.assertFalse(c.th_high)
 
-    def test_thermal_entry_on_an_invalid_cycle_clears_modulation_state(self):
+    def test_thermal_entry_on_an_invalid_cycle(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
-        c.fb_i, c.err = 120.0, 55.0
         self.hw.temp_c, self.hw.fail["rpm"] = 71, OSError("blip")
         self.tick(c)
-        self.assertEqual((c.th_high, c.fb_i, c.err, c.valid), (True, 0.0, 0.0, False))
+        self.assertEqual((c.th_high, c.valid), (True, False))
 
     def test_start_rechecks_readings_under_the_lock(self):
         temps = iter([50.0, 99.0])
@@ -854,7 +902,7 @@ class TestRevision11(Base):
         self.hw.temp_c = 71
         self.tick(c)
         self.assertTrue(c.th_high)
-        self.assertEqual((c.cur_state, c.err), (2, 0.0))
+        self.assertEqual(c.cur_state, 2)
         self.hw.temp_c = 68  # under high, above release: stays high
         self.tick(c, 10)
         self.assertEqual({self.hw.firmware_rpm()}, {4000})
@@ -984,7 +1032,8 @@ class TestRevision11(Base):
         self.assertTrue(all(s.get("cycle_log_unavailable") is True for s in statuses))
 
     def test_config_checks(self):
-        for kw in ({"thermal_release_c": 70, "thermal_high_c": 70}, {"cycle_log": 1}, {"fb_gain": 3}):
+        for kw in ({"thermal_release_c": 70, "thermal_high_c": 70}, {"cycle_log": 1}, {"ramp_gain": 3},
+                   {"modulation": "sigma_delta"}):
             with self.subTest(kw=kw):
                 with self.assertRaises(ValueError):
                     cfg(**kw)

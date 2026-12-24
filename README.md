@@ -2,7 +2,7 @@
 
 A fan controller with a smooth fan curve for a Dell OptiPlex Micro Plus 7010 running Proxmox VE 9 (Debian 13).
 The firmware's own fan control runs the fan too slowly under sustained load. This project drives the fan from
-Linux through a patched `dell_smm_hwmon` driver, with a temperature curve, measured-speed feedback and an
+Linux through a patched `dell_smm_hwmon` driver, with a temperature curve, control of the fan's ramp from its measured speed and an
 independent guard that returns the fan to full speed on any fault.
 
 Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.md).

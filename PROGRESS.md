@@ -4,10 +4,10 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 
 ## Where it stands (2026-12-24)
 
-- **Installed on the host:** revision 10 (first commit of this repository). The BIOS override holds the fan at
-  full speed (about 5,600 RPM); nothing of this project is running.
-- **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
-  telemetry, and a rebuilt supervised test session.
+- **Installed on the host:** revision 11, stopped and blocked. The BIOS override holds the fan at full speed (about
+  5,600 RPM); nothing of this project is running.
+- **In progress:** revision 12: control rebuilt on the fan's real behaviour (a state is a direction, not a speed).
+  Needs its own review and the operator's yes before another session.
 - **Last review:** review 21, APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
   correction round is required. The supervised session still needs its own approval and entry conditions.
@@ -22,6 +22,18 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   the fixture.
 
 ## Hardware test history
+
+Revision 11, supervised session 2026-12-24 12:49-13:07 UTC (30 W caps, the workstation VM running):
+
+| Step | Result |
+|---|---|
+| T0 on the host, session start | PASS: 24 hashes, 159/21/128 tests, no skips; caps, guard and watcher verified |
+| T6 curve | FAIL: ended by its own fault after 105 s of curve control (fan 1,313 RPM, about 2,178 expected); full speed verified 16 s later |
+| T7, T8 | not run |
+| T9 close (review 25) | PASS: capped at 30 W, then at stock power 54-72 C over 5 min, full fan; limits and configuration restored; curve control inhibited |
+
+Finding: while the two states alternate the fan holds whatever speed it has; every extra second in one state moves it
+about 335 RPM and it stays there. Averaging the states cannot set a speed. Revision 12 controls the ramp instead.
 
 Watcher preflight, 2026-12-24 11:36 UTC, reviewed hash verified on the host: **PASS**. systemd ended the test unit
 90.1 s after its last notification (SIGABRT, result `watchdog`), the stop hook ran for the same invocation, cleanup
@@ -42,12 +54,18 @@ Revision 10, supervised session 2026-12-24 (30 W power caps, the host's workstat
 Findings: the fan follows the duty of the last 15-20 s, answers 1-2 s late and slews about 220 RPM/s, so
 open-loop switching between its two levels hunts. Revision 11 adds measured-speed feedback with an integral.
 
-## Fan-model simulation (revision 11, session settings)
+## Fan-model simulation (revision 11; its fan model was wrong, see revision 12)
 
 Worst rolling 5-min tracking error, feedback P + I 30 s vs none: 52 C 11.5 % vs 12.3; 60 C 10.0 vs 16.2;
 63 C 7.5 vs 13.4; 67 C 4.1 vs 11.6; 69 C 2.3 vs 4.8; 58-66 C wander 4.4 vs 9.2. A 64-71 C wander trips the
 70 C hot limit in every variant. Review 15: the 30 s swing median may still exceed 300 RPM at 60-63 C, so T6
 is a real qualification attempt that may fail.
+
+## Fan-model simulation (revision 12, session settings)
+
+Two heat loops closed at 30 W, nine fans (the identified one and variations): 17 of 18 within the T6 limits, worst 5-min
+tracking 9.1 % (limit 15). Over: a fan 25 % faster than identified, on the cooler loop (30 s swing median 399 RPM, limit
+300). At a fixed 47 C three variations exceed 15 % tracking (up to 18.1 %). `session-r11/rampsim.py`.
 
 ## Review rounds
 
@@ -69,6 +87,7 @@ is a real qualification attempt that may fail.
 | 21 | APPROVE WITH CONDITIONS | preflight may go to the operator; supervised session after its own approval and entry checks |
 | 22 | APPROVE WITH CONDITIONS | `fan` command only: status may be used once installed; concurrent and racing changes, status age, uninstall ownership |
 | 23 | APPROVE WITH CONDITIONS | `fan` fixes confirmed; queued-start race and one status wording left |
+| 25 | CHANGES REQUIRED | close script after the T6 fault: two defects, fixed as given; the close then passed |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

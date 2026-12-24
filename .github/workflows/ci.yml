@@ -25,7 +25,7 @@ jobs:
           for f in install.sh uninstall.sh session-r11/*.sh; do bash -n "$f"; done
           python3 -c 'import sys; compile(open("bin/prox-fan").read(), "bin/prox-fan", "exec")'
           python3 -c 'compile(open("bin/fan").read(), "bin/fan", "exec")'
-          python3 -m py_compile session-r11/r11.py session-r11/slewsim2.py research/amlfields.py
+          python3 -m py_compile session-r11/r11.py session-r11/rampsim.py research/amlfields.py
       - name: Controller unit tests (no skips)
         run: |
           set -o pipefail
@@ -77,9 +77,9 @@ jobs:
       - name: Fan-model simulation
         run: |
           set -o pipefail
-          python3 session-r11/slewsim2.py | grep -v '^{' | tee slewsim2-ci.txt
-          [ -s slewsim2-ci.txt ]
+          python3 session-r11/rampsim.py | grep '|' | tee rampsim-ci.txt
+          [ -s rampsim-ci.txt ]
       - uses: actions/upload-artifact@v4
         with:
-          name: slewsim2-results
-          path: slewsim2-ci.txt
+          name: rampsim-results
+          path: rampsim-ci.txt

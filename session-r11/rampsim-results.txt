@@ -1,0 +1,55 @@
+temperature | fan | mean target | mean fan | worst 5-min | 30 s p2p median | p95 | thermal-priority s | max C | limits
+47 | identified | 1425 | 1504 | 6.4% | 6 | 6 | 0 | 47 | PASS
+47 | 25 % slower | 1425 | 1391 | 2.4% | 5 | 5 | 0 | 47 | PASS
+47 | 25 % faster | 1425 | 1286 | 9.7% | 7 | 7 | 0 | 47 | PASS
+47 | up 23 % over down | 1425 | 1656 | 16.7% | 162 | 162 | 0 | 47 | over
+47 | down 23 % over up | 1425 | 1205 | 15.5% | 10 | 10 | 0 | 47 | over
+47 | lag 2 s | 1425 | 1504 | 6.3% | 10 | 10 | 0 | 47 | PASS
+47 | lag 5 s | 1425 | 1504 | 6.6% | 2 | 2 | 0 | 47 | PASS
+47 | rate jitter 15 % per tick | 1425 | 1399 | 4.2% | 144 | 421 | 0 | 47 | PASS
+47 | drifts up 40 RPM/s under 2,000 | 1425 | 1682 | 18.1% | 154 | 174 | 0 | 47 | over
+52 | identified | 1989 | 2174 | 9.5% | 6 | 6 | 0 | 52 | PASS
+52 | 25 % slower | 1989 | 2142 | 8.2% | 5 | 5 | 0 | 52 | PASS
+52 | 25 % faster | 1989 | 2126 | 7.1% | 7 | 7 | 0 | 52 | PASS
+52 | up 23 % over down | 1989 | 2217 | 12.0% | 162 | 162 | 0 | 52 | PASS
+52 | down 23 % over up | 1989 | 1757 | 11.7% | 162 | 162 | 0 | 52 | PASS
+52 | lag 2 s | 1989 | 2174 | 9.3% | 10 | 10 | 0 | 52 | PASS
+52 | lag 5 s | 1989 | 1839 | 7.5% | 2 | 2 | 0 | 52 | PASS
+52 | rate jitter 15 % per tick | 1989 | 1982 | 4.2% | 187 | 449 | 0 | 52 | PASS
+52 | drifts up 40 RPM/s under 2,000 | 1989 | 2174 | 9.5% | 6 | 6 | 0 | 52 | PASS
+58 | identified | 2665 | 2844 | 6.8% | 6 | 6 | 0 | 58 | PASS
+58 | 25 % slower | 2665 | 2642 | 0.9% | 5 | 5 | 0 | 58 | PASS
+58 | 25 % faster | 2665 | 2547 | 4.4% | 7 | 7 | 0 | 58 | PASS
+58 | up 23 % over down | 2665 | 2896 | 9.0% | 162 | 162 | 0 | 58 | PASS
+58 | down 23 % over up | 2665 | 2436 | 8.6% | 162 | 162 | 0 | 58 | PASS
+58 | lag 2 s | 2665 | 2844 | 6.7% | 10 | 10 | 0 | 58 | PASS
+58 | lag 5 s | 2665 | 2509 | 5.8% | 2 | 2 | 0 | 58 | PASS
+58 | rate jitter 15 % per tick | 2665 | 2655 | 3.0% | 182 | 393 | 0 | 58 | PASS
+58 | drifts up 40 RPM/s under 2,000 | 2665 | 2844 | 6.8% | 6 | 6 | 0 | 58 | PASS
+64 | identified | 3341 | 3514 | 5.2% | 6 | 6 | 0 | 64 | PASS
+64 | 25 % slower | 3341 | 3391 | 1.8% | 5 | 5 | 0 | 64 | PASS
+64 | 25 % faster | 3341 | 3387 | 1.5% | 7 | 7 | 0 | 64 | PASS
+64 | up 23 % over down | 3341 | 3576 | 7.1% | 162 | 162 | 0 | 64 | PASS
+64 | down 23 % over up | 3341 | 3106 | 7.1% | 162 | 162 | 0 | 64 | PASS
+64 | lag 2 s | 3341 | 3514 | 5.2% | 10 | 10 | 0 | 64 | PASS
+64 | lag 5 s | 3341 | 3179 | 4.8% | 2 | 2 | 0 | 64 | PASS
+64 | rate jitter 15 % per tick | 3341 | 3333 | 2.5% | 172 | 404 | 0 | 64 | PASS
+64 | drifts up 40 RPM/s under 2,000 | 3341 | 3514 | 5.2% | 6 | 6 | 0 | 64 | PASS
+loop | identified | 3033 | 3164 | 5.9% | 6 | 220 | 0 | 67 | PASS
+loop | 25 % slower | 3052 | 3142 | 3.6% | 5 | 5 | 0 | 68 | PASS
+loop | 25 % faster | 3151 | 3047 | 4.4% | 208 | 427 | 0 | 69 | PASS
+loop | up 23 % over down | 2984 | 3217 | 8.3% | 162 | 196 | 0 | 67 | PASS
+loop | down 23 % over up | 3214 | 2980 | 7.8% | 162 | 196 | 0 | 69 | PASS
+loop | lag 2 s | 3032 | 3165 | 5.9% | 10 | 273 | 0 | 67 | PASS
+loop | lag 5 s | 3037 | 3159 | 5.9% | 2 | 225 | 0 | 67 | PASS
+loop | rate jitter 15 % per tick | 3095 | 3103 | 1.6% | 164 | 449 | 0 | 68 | PASS
+loop | drifts up 40 RPM/s under 2,000 | 3033 | 3164 | 5.9% | 6 | 220 | 0 | 67 | PASS
+cool loop | identified | 2794 | 2844 | 2.4% | 6 | 6 | 0 | 65 | PASS
+cool loop | 25 % slower | 2764 | 2870 | 6.2% | 5 | 242 | 0 | 65 | PASS
+cool loop | 25 % faster | 2781 | 2862 | 4.0% | 399 | 426 | 0 | 65 | over
+cool loop | up 23 % over down | 2701 | 2932 | 9.1% | 162 | 212 | 0 | 64 | PASS
+cool loop | down 23 % over up | 2944 | 2713 | 8.6% | 162 | 192 | 0 | 67 | PASS
+cool loop | lag 2 s | 2794 | 2844 | 2.4% | 10 | 10 | 0 | 65 | PASS
+cool loop | lag 5 s | 2794 | 2844 | 2.4% | 2 | 2 | 0 | 65 | PASS
+cool loop | rate jitter 15 % per tick | 2810 | 2836 | 3.4% | 172 | 456 | 0 | 66 | PASS
+cool loop | drifts up 40 RPM/s under 2,000 | 2767 | 2869 | 4.4% | 6 | 6 | 0 | 65 | PASS

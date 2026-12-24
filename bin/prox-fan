@@ -2,9 +2,11 @@
 """prox-fan: temperature-driven fan curve for prox (Dell OptiPlex Micro Plus 7010) on Proxmox VE / Debian.
 
 Dell SMM offers fixed fan states only (1 and 2 are used; 0 may stop the fan). The controller computes a smooth
-target RPM from a curve and realises it by sigma-delta modulation between the two calibrated states (or stepped,
-with hysteresis). Revision 11: the modulation demand is corrected by the measured fan speed, and at or above
-thermal_high_c the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
+target RPM from a curve. Revision 12: on this machine a state is not a speed but a direction: the fan ramps up while
+state 2 is commanded and down while state 1 is, about 335 RPM each second, and alternating the two holds any speed
+between the calibrated ends. So each tick commands the state that brings the estimated ramp position, corrected by the
+measured fan speed, nearest the target (or, in step mode, holds one end, with hysteresis). At or above thermal_high_c
+the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
 on by anyone, or any fault, goes to the one safe state: highest state and EC automatic control (only if prox-fan
 may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
 `prox-fan resume` (an operator) starts curve control again, through the service.
@@ -87,7 +89,12 @@ DEFAULTS = {
     "qualified_fan_control": None,  # dell_smm_hwmon fan_control (command pair) of the calibration
     "ec_auto_rpm": None,            # EC-auto RPM at idle (test T2d); needed by probe and calibrate
     "require_guard": True,          # controller and experiments need a healthy prox-fan-guard
-    "modulation": "sigma_delta",    # or "step"
+    "modulation": "ramp",           # or "step"
+    # the fan's response, identified from the 2026-12-24 records of T6 and T6r11 (SCOPE.md revision 12)
+    "ramp_rpm_s": 335,              # change of the ramp position per second, up in state 2, down in state 1
+    "ramp_lag_s": 3.0,              # the measured speed follows the ramp position with this time constant
+    "ramp_hold_rpm": 220,           # a held speed this near the target is kept: no step for a small target change
+    "ramp_gain": 0.4,               # share of the measured-minus-modelled speed taken into the estimate each tick
     "step_hyst_rpm": 100,
     "min_safe_rpm": 800,
     "slew_up_rpm_s": 500,
@@ -120,12 +127,7 @@ DEFAULTS = {
     "guard_min_rpm": 700,
     "guard_min_rpm_s": 5,
     "guard_max_w": None,            # package power limit for the guard (test T7), null = off
-    # revision 11: measured-speed feedback on the modulation demand, and thermal priority
-    "fb_gain": 0.5,                 # demand = target + gain * (target - measured EMA beyond the deadband)
-    "fb_deadband_rpm": 100,
-    "fb_limit_rpm": 500,            # the correction never exceeds this, either way
-    "fb_int_s": 30,                 # integral time of the correction (0 = proportional only)
-    "thermal_high_c": 70,           # at or above: state 2 at once, modulation error cleared
+    "thermal_high_c": 70,           # thermal priority (revision 11): at or above, state 2 at once
     "thermal_release_c": 67,        # high is held until at or under this for thermal_release_s
     "thermal_release_s": 5,
     "cycle_log": True,              # append every controller record to CYCLES
@@ -143,8 +145,8 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "calib_abort_c": (60, 88, False), "calib_settle_s": (10, 30, True), "calib_min_separation_rpm": (100, 3000, False),
     "calib_high_match": (0.05, 0.3, False), "guard_abort_c": (60, 90, False), "guard_rise_c_s": (0.5, 10, False),
     "guard_rise_min_c": (40, 90, False), "guard_min_rpm": (300, 2000, False), "guard_min_rpm_s": (2, 30, False),
-    "fb_gain": (0, 2, False), "fb_deadband_rpm": (0, 1000, False), "fb_limit_rpm": (0, 3000, False),
-    "fb_int_s": (0, 600, False),
+    "ramp_rpm_s": (100, 1500, False), "ramp_lag_s": (0.5, 10, False), "ramp_gain": (0.05, 1, False),
+    "ramp_hold_rpm": (0, 1000, False),
     "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
 }
 CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
@@ -242,8 +244,8 @@ def validate(cfg):
         raise ValueError(f"calibration would not finish inside {EXPERIMENT_RUNTIME_S} s")
     if cfg["probe_hold_s"] + cfg["high_confirm_s"] + cfg["handback_s"] + EXPERIMENT_MARGIN_S > EXPERIMENT_RUNTIME_S:
         raise ValueError(f"probe would not finish inside {EXPERIMENT_RUNTIME_S} s")
-    if cfg["modulation"] not in ("sigma_delta", "step"):
-        raise ValueError("modulation must be sigma_delta or step")
+    if cfg["modulation"] not in ("ramp", "step"):
+        raise ValueError("modulation must be ramp or step")
     if type(cfg["require_guard"]) is not bool:
         raise ValueError("require_guard must be true or false")
     if type(cfg["cycle_log"]) is not bool:
@@ -878,11 +880,10 @@ class Controller:
         self.hot_since = self.floor_since = self.short_since = self.v_since = self.obs_mono = None
         self.zero_reads = 0
         self.verified = False
-        self.target = self.prev_target = self.demand = self.prev_demand = None
-        self.err, self.idx, self.transitions = 0.0, 1, 0
+        self.target = self.demand = None  # RPM: the curve target, and what the fan is asked for now
+        self.idx, self.transitions = 1, 0
         self.th_high, self.th_low_since, self.th_low_last = False, None, None
-        self.fb_i = 0.0  # integral part of the correction, RPM
-        self.cur_state = self.cur_level_rpm = self.exp_ema = None
+        self.cur_state = self.pos = self.pos_lag = self.exp_ramp = self.exp_ema = None
         self.started_at = self.manual_at = None
 
     def start(self, auth_max_age_s=60):
@@ -923,8 +924,9 @@ class Controller:
             self._acquire_check(read_at, ginv, Fault)  # immediately before manual acquisition
             self.hw.set_manual()
             self.hw.set_state(top_state)  # hold the top state until verified, then slew down
-        self.cur_state, self.cur_level_rpm, self.exp_ema = top_state, top_rpm, top_rpm
-        self.target = self.prev_target = self.demand = self.prev_demand = top_rpm
+        self.cur_state = top_state
+        self.pos = self.pos_lag = self.exp_ramp = self.exp_ema = top_rpm
+        self.target = self.demand = top_rpm
         now = clock()
         self.started_at = self.manual_at = self.last_t = now
         log(f"curve control started at state {top_state}; levels {self.levels}")
@@ -1008,10 +1010,17 @@ class Controller:
         return False
 
     def _advance(self, dt):
-        """Expected speed and modulation error over the interval just ended, at the state and target that held
-        during it, whether or not this cycle may write."""
-        self.exp_ema += (self.cur_level_rpm - self.exp_ema) * (1 - math.exp(-dt / 5.0))
-        self.err += (self.prev_demand - self.cur_level_rpm) * dt  # the corrected demand that held (revision 11)
+        """Over the interval just ended, whether or not this cycle may write: the ramp position at the state that
+        held, and the expected speed, which is what a healthy fan reaches while ramping toward the demand that held.
+        The expected speed never uses the measured one, so a fan that does not follow is still a shortfall."""
+        r = self.cfg["ramp_rpm_s"] * dt
+        self.pos = self._within(self.pos + (r if self.cur_state == self.levels[1][0] else -r))
+        self.pos_lag += (self.pos - self.pos_lag) * (1 - math.exp(-dt / self.cfg["ramp_lag_s"]))
+        self.exp_ramp += max(-r, min(r, self.demand - self.exp_ramp))
+        self.exp_ema += (self.exp_ramp - self.exp_ema) * (1 - math.exp(-dt / 5.0))
+
+    def _within(self, rpm):
+        return max(self.levels[0][1], min(self.levels[1][1], rpm))
 
     def _read(self, now, dt):
         c, valid = self.cfg, True
@@ -1027,6 +1036,8 @@ class Controller:
             self.rpm_ok_at = clock()
             k = 1 - math.exp(-dt / 5.0)
             self.meas_ema = self.rpm if self.meas_ema is None else self.meas_ema + (self.rpm - self.meas_ema) * k
+            e = c["ramp_gain"] * (self.rpm - self.pos_lag)
+            self.pos_lag, self.pos = self.pos_lag + e, self._within(self.pos + e)
         except (OSError, ValueError, RuntimeError):
             self.rpm, valid = None, False
         try:
@@ -1102,47 +1113,31 @@ class Controller:
             self.target = max(self.target - c["slew_down_rpm_s"] * dt,
                               min(self.target + c["slew_up_rpm_s"] * dt, want))
         tgt = self.target
-        if self.th_high:  # thermal priority: the top state at once, no dwell or smoothing in the way
-            self.err, self.fb_i = 0.0, 0.0
-            self.demand = dem = hi[1]  # the effective demand, so release starts with no modulation debt
-            state, rpm = hi
+        if self.th_high:  # thermal priority: the top state at once
+            state, self.demand = hi
+        elif c["modulation"] == "step":
+            h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
+            if self.idx == 1 and tgt < mid - h:
+                self.idx = 0
+            elif self.idx == 0 and tgt > mid + h:
+                self.idx = 1
+            state, self.demand = self.levels[self.idx]
         else:
-            e = tgt - self.meas_ema  # a valid cycle has a measured-speed EMA
-            p = c["fb_gain"] * math.copysign(max(0.0, abs(e) - c["fb_deadband_rpm"]), e)
-            lim = c["fb_limit_rpm"]
-            if c["fb_int_s"] > 0:
-                # conditional integration: never further into saturation of the correction or the levels;
-                # integration that unwinds it is always allowed
-                i = max(-lim, min(lim, self.fb_i + p * dt / c["fb_int_s"]))
-                d = tgt + p + i
-                if not ((p > 0 and (p + i > lim or d > hi[1])) or (p < 0 and (p + i < -lim or d < lo[1]))):
-                    self.fb_i = i
-            corr = max(-lim, min(lim, p + self.fb_i))
-            self.demand = dem = min(max(tgt + corr, lo[1]), hi[1])
-            if c["modulation"] == "step":
-                h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
-                if self.idx == 1 and tgt < mid - h:
-                    self.idx = 0
-                elif self.idx == 0 and tgt > mid + h:
-                    self.idx = 1
-                state, rpm = self.levels[self.idx]
+            r, self.demand = c["ramp_rpm_s"] * c["tick_s"], tgt
+            up, down = self._within(self.pos + r), self._within(self.pos - r)
+            other, there = (lo[0], down) if self.cur_state == hi[0] else (hi[0], up)
+            if lo[1] < tgt < hi[1] and abs((self.pos + there) / 2 - tgt) <= c["ramp_hold_rpm"]:
+                state = other  # alternating keeps the fan at a speed near enough the target
             else:
-                bound = (hi[1] - lo[1]) * 2 * c["tick_s"]
-                self.err = max(-bound, min(bound, self.err))
-                e_hi = self.err + (dem - hi[1]) * c["tick_s"]
-                e_lo = self.err + (dem - lo[1]) * c["tick_s"]
-                state, rpm = hi if abs(e_hi) <= abs(e_lo) else lo
-        self.prev_target, self.prev_demand = tgt, dem
+                state = hi[0] if abs(up - tgt) <= abs(down - tgt) else lo[0]
         if state != self.cur_state:
             if not self._write(lambda: self.hw.set_state(state)):
-                return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what is integrated
+                return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what the ramp follows
             self.cur_state = state
             self.transitions += 1
-        self.cur_level_rpm = rpm
 
     def _thermal(self, now=None):
-        """Raw temperature at or above thermal_high_c sets high (modulation error and integral cleared at once); it
-        clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
+        """Raw temperature at or above thermal_high_c sets high; it clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
         (temp_ok_at): an unreadable temperature, a higher reading or a gap over 2.5 ticks restarts it.
         Independent of hot_c, crit_c and the guard, which all still apply."""
         c, t, at = self.cfg, self.temp, self.temp_ok_at
@@ -1151,7 +1146,7 @@ class Controller:
         elif t >= c["thermal_high_c"]:
             if not self.th_high:
                 log(f"thermal priority: {t:.0f}C, top state")
-            self.th_high, self.th_low_since, self.err, self.fb_i = True, None, 0.0, 0.0
+            self.th_high, self.th_low_since = True, None
         elif self.th_high:
             if t <= c["thermal_release_c"]:
                 if self.th_low_since is None or at - self.th_low_last > 2.5 * c["tick_s"]:
@@ -1172,8 +1167,10 @@ class Controller:
             "temp_c": self.temp, "ema_c": None if self.ema is None else round(self.ema, 1), "rpm": self.rpm,
             "target_rpm": None if self.target is None else round(self.target), "state": self.cur_state,
             "meas_ema_rpm": None if self.meas_ema is None else round(self.meas_ema),
-            "demand_rpm": None if self.demand is None else round(self.demand), "err": round(self.err, 1),
-            "transitions": self.transitions, "thermal_high": self.th_high, "fb_i": round(self.fb_i, 1),
+            "demand_rpm": None if self.demand is None else round(self.demand),
+            "ramp_pos_rpm": None if self.pos is None else round(self.pos),
+            "exp_rpm": None if self.exp_ema is None else round(self.exp_ema),
+            "transitions": self.transitions, "thermal_high": self.th_high,
         }
 
 

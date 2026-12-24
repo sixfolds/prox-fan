@@ -26,15 +26,11 @@ _loader.exec_module(pf)
 
 TUNABLE = {  # everything else in the config is a safety limit, a calibration result or a test setting
     "curve": "fan speed for each temperature, as C:RPM",
-    "modulation": "sigma_delta (smooth) or step",
+    "modulation": "ramp (smooth) or step",
     "ema_tau_s": "temperature smoothing, seconds",
     "slew_up_rpm_s": "how fast the fan may speed up, RPM per second",
     "slew_down_rpm_s": "how fast the fan may slow down, RPM per second",
     "step_hyst_rpm": "step mode: dead zone before switching, RPM (also under half the gap between the two fan levels)",
-    "fb_gain": "speed correction strength",
-    "fb_deadband_rpm": "speed error that is ignored, RPM",
-    "fb_limit_rpm": "largest speed correction, RPM",
-    "fb_int_s": "speed correction integral time, seconds (0 = off)",
 }
 
 

@@ -1,4 +1,4 @@
-# prox-fan: scope of work (revision 11)
+# prox-fan: scope of work (revision 12)
 
 Host: prox, Dell OptiPlex Micro Plus 7010, i9-13900, BIOS 1.37.0, PVE 9.3, kernel 7.0.14-33-pve,
 systemd 257.13, python3 3.13, Secure Boot disabled, stock `dell_smm_hwmon` srcversion 8458A40D2AFB98EBD7A8045.
@@ -11,7 +11,37 @@ and closes P2s 121, 122 and 124. Review 9 (`-r9.md`, CHANGES REQUIRED, no P0) ag
 revision 10 fixes its P1s 125-127 (a test, the T2a and T2b criteria) and P2s 128-131. Goal (operator): a fan controller with a smooth fan curve that
 works on Proxmox/Debian. No test runs until gpt-6.3-astra approves.
 
-**Revision 11 (2026-12-24).** Review 10 approved revision 10; the 2026-12-24 session (`RESULTS-20261224.md`) and
+**Revision 12 (2026-12-24).** The supervised revision 11 session (T0 and start passed) ended in T6 105 s after
+verification with the controller's own fault "fan below expected speed (1313 RPM, expected about 2178)"; recovery
+verified, then a reviewed close (review 25): T9 PASS, stock power restored, curve control inhibited.
+- **Cause.** The averaging fan model was wrong. In both T6 records the fan holds a constant speed while the states
+  alternate, whatever that speed is; each extra second in state 2 adds about 335 RPM and each extra second in state 1
+  takes about 330 off, and it stays there (cycles
+  that the first record's 1 s poll missed read as exceptions). Under 2,000 RPM alternating also drifts up, 5-37 RPM/s. So a
+  state is a direction, not a speed: the duty sets how fast the speed changes, not where it settles. Under 50 % duty
+  the fan runs down to its low end (seen at 1,070 RPM with a 1,700 RPM target); over it, up. The feedback of revision
+  11 is limited to 500 RPM of demand, which is under 18 % of duty, so it could not hold the balance.
+- **Identified response.** A position ramping 335 RPM/s up or down between the calibrated ends, followed by the
+  measured speed with a 3 s lag. Run blind over the 121 s of T6r11 it is within 150 RPM (rms); the averaging model is
+  more than twice as far off (`test_ramp_model_reproduces_the_recorded_run` replays the record).
+- **Control** (`modulation` "ramp", replacing "sigma_delta" and every `fb_*` key): each tick the position estimate
+  advances by the state that held and takes `ramp_gain` 0.4 of the difference between measured and modelled speed. The
+  states alternate while the mean of that alternation is within `ramp_hold_rpm` 220 of the target; otherwise the state
+  that brings the position nearest the target is commanded. At a target on either end the end is held.
+- **Expected speed** for the shortfall fault: a fan ramping toward the demand at the same rate, with the 5 s lag of the
+  measured average. It never uses the measured speed, so a fan that does not follow is still a fault.
+- **Unchanged:** thermal priority, hot, critical, floor, timeout, write-safety, recovery, guard, probe and calibration
+  code; the driver; the units; every session script except `start-r11.sh` (test count, the one recorded inhibit reason, the
+  session configuration).
+- **Session curve:** a straight line 45 C 1,200 RPM to 70 C 4,017 RPM with `ema_tau_s` 30, in place of the steep
+  65-70 C segment, which turned 1.7 C of reading noise into about 490 RPM of target movement. T6 criteria unchanged.
+- **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): with the heat
+  loop closed at 30 W, nine fans (rate +/-25 %, up/down skew 23 %, lag 2 and 5 s, 15 % rate jitter, low-speed drift) pass the T6
+  limits on two heat loops, worst 5-min tracking 9.1 %, except the 25 % faster fan on the cool loop (30 s swing median 399 RPM). At a fixed 47 C (1,425 RPM) three
+  fans exceed 15 % (skewed 15.5 and 16.7, drifting 18.1 %): the hold band is a larger share of a low target. The heat loop does not go there at 30 W.
+  Real ripple while alternating is about 57 RPM and one step about 340, so a 30 s window with a step can reach 400.
+
+**Revision 11 (2026-12-24, superseded control law).** Review 10 approved revision 10; the 2026-12-24 session (`RESULTS-20261224.md`) and
 review 12 (`-r12.md`, CHANGES REQUIRED, no P0) showed the curve hunting (median 30 s swing about 714 RPM; worst
 rolling 5-min tracking 15.24 %). The T6 record shows why: between the levels the fan follows the duty of the
 last 15-20 s (correlation 0.7), answers a command 1-2 s late, and slews about 220 RPM/s, so it partly integrates
@@ -44,8 +74,8 @@ to log `workers started <n>` once every worker exists):
   override write and again before taking ownership, with the reading time taken before the reads (149); the
   thermal release is timed on the temperature reading's own time, restarts after a missing reading or a gap over
   2.5 ticks, and entry on an invalid cycle clears modulation state (150); a cycle log that cannot be created is
-  logged, flagged `cycle_log_unavailable` in status and never ends control (151). Simulation (152, `session-r11/slewsim2.py`, results in
-  `slewsim2-results.txt`): session settings (hot_c 70 for 10 s, crit_c 80, start under 65 C), only verified
+  logged, flagged `cycle_log_unavailable` in status and never ends control (151). Simulation (152, `slewsim2.py`, replaced by
+  `rampsim.py` in revision 12): session settings (hot_c 70 for 10 s, crit_c 80, start under 65 C), only verified
   curve operation counted, 1,800 s and 50 windows. Worst 5-min tracking error, P + I 30 s: 11.5 % at 52 C, 10.0 at
   60, 7.5 at 63, 4.1 at 67, 2.3 at 69, 4.4 under a 58-66 C wander; no feedback: 12.3, 16.2, 13.4, 11.6, 4.8, 9.2.
   A 64-71 C wander trips hot_c at 113 s in every variant, so the session ends there (the hot_c 88 counterfactual
@@ -367,7 +397,7 @@ the recorded power limits; keep the temporary limits if cooling is not verified.
 The run ends at full speed with curve control stopped and not enabled at boot. Unattended curve control, at full
 power and at boot, is a separate decision for the operator after these results.
 
-### 3a. Revision 11 session (supervised, 30 W envelope; r12, r13, r14)
+### 3a. Revision 12 session (scripts of revision 11; supervised, 30 W envelope; r12, r13, r14)
 Same boot, kernel, driver and calibration as 2026-12-24 (T2d, T4a, T4b, T5 stand; `qualify()` must pass; no old
 experiment script is used). Scripts in `session-r11/` (copied to `/root/r11`, hashes in `SHA256SUMS.session`),
 sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan abort`; every stop aborts first.
@@ -384,10 +414,10 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   preflight on prox proves the watchdog kill and the stop hook before the session (review 15 section 4).
 - **Start** (`start-r11.sh`): reviewed hashes; unit tests on prox (all pass, none skipped); units inactive,
   writers quiet, ownership released, full speed; `install.sh`; installed helper equals the reviewed file;
-  pre-session config kept; inhibit exactly the two recorded reasons, moved aside atomically and compared; MMIO
+  pre-session config kept; inhibit exactly the one recorded reason, moved aside atomically and compared; MMIO
   zone recorded; caps exactly 30/30 W (sysfs and `rapl-check 30 30`); session config pinned in full (curve
-  45 -> 1,200, 60 -> 2,000, 65 -> 2,600, 70 -> 4,017; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
-  `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, sigma-delta, feedback 0.5/100/500/30 s,
+  45 -> 1,200, 70 -> 4,017, `ema_tau_s` 30; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
+  `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, ramp 335/3/0.4/220,
   thermal 70/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
   policy, current energy; the watcher started and its invocation recorded. The 24 files (controller, tests,
   install.sh and its DKMS input manifest, the five units, the session scripts and fixtures) are checked against the manifest exactly (no
