@@ -3,9 +3,10 @@
 
 Dell SMM offers fixed fan states only (1 and 2 are used; 0 may stop the fan). The controller computes a smooth
 target RPM from a curve. Revision 12: on this machine a state is not a speed but a direction: the fan ramps up while
-state 2 is commanded and down while state 1 is, about 335 RPM each second, and alternating the two holds any speed
-between the calibrated ends. So each tick commands the state that brings the estimated ramp position, corrected by the
-measured fan speed, nearest the target (or, in step mode, holds one end, with hysteresis). At or above thermal_high_c
+state 2 is commanded and down while state 1 is, about 345 RPM each second, and alternating the two holds any speed
+between the calibrated ends. So each tick takes the speed the fan is heading for (the measured speed plus what the
+last commands have still to do) and commands the state that brings it nearest the target (or, in step mode, holds one
+end, with hysteresis). At or above thermal_high_c
 the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
 on by anyone, or any fault, goes to the one safe state: highest state and EC automatic control (only if prox-fan
 may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
@@ -91,10 +92,8 @@ DEFAULTS = {
     "require_guard": True,          # controller and experiments need a healthy prox-fan-guard
     "modulation": "ramp",           # or "step"
     # the fan's response, identified from the 2026-12-24 records of T6 and T6r11 (SCOPE.md revision 12)
-    "ramp_rpm_s": 335,              # change of the ramp position per second, up in state 2, down in state 1
-    "ramp_lag_s": 3.0,              # the measured speed follows the ramp position with this time constant
+    "ramp_rpm_s": 345,              # change of speed that one second of a state causes, up in state 2, down in state 1
     "ramp_hold_rpm": 220,           # a held speed this near the target is kept: no step for a small target change
-    "ramp_gain": 0.4,               # share of the measured-minus-modelled speed taken into the estimate each tick
     "step_hyst_rpm": 100,
     "min_safe_rpm": 800,
     "slew_up_rpm_s": 500,
@@ -107,6 +106,7 @@ DEFAULTS = {
     "temp_timeout_s": 3,
     "rpm_timeout_s": 5,
     "ovr_timeout_s": 3,
+    "valid_timeout_s": 5,           # longest time without one complete valid cycle, whichever reading fails
     "zero_rpm_reads": 2,
     "floor_s": 3,
     "shortfall_ratio": 0.6,
@@ -145,10 +145,10 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "calib_abort_c": (60, 88, False), "calib_settle_s": (10, 30, True), "calib_min_separation_rpm": (100, 3000, False),
     "calib_high_match": (0.05, 0.3, False), "guard_abort_c": (60, 90, False), "guard_rise_c_s": (0.5, 10, False),
     "guard_rise_min_c": (40, 90, False), "guard_min_rpm": (300, 2000, False), "guard_min_rpm_s": (2, 30, False),
-    "ramp_rpm_s": (100, 1500, False), "ramp_lag_s": (0.5, 10, False), "ramp_gain": (0.05, 1, False),
-    "ramp_hold_rpm": (0, 1000, False),
+    "valid_timeout_s": (3, 30, False), "ramp_rpm_s": (200, 600, False), "ramp_hold_rpm": (0, 1000, False),
     "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
 }
+RAMP_PENDING = (0.736, 0.183, 0.026)  # share of ramp_rpm_s that a command 1, 2 and 3 s old has still to deliver (T6 fit)
 CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
 EXPERIMENT_RUNTIME_S = 240  # RuntimeMaxSec of prox-fan-probe/-calibrate.service
 EXPERIMENT_MARGIN_S = 40
@@ -246,6 +246,8 @@ def validate(cfg):
         raise ValueError(f"probe would not finish inside {EXPERIMENT_RUNTIME_S} s")
     if cfg["modulation"] not in ("ramp", "step"):
         raise ValueError("modulation must be ramp or step")
+    if cfg["modulation"] == "ramp" and cfg["tick_s"] != 1:
+        raise ValueError("ramp modulation needs tick_s 1: the fan's response was identified at one command a second")
     if type(cfg["require_guard"]) is not bool:
         raise ValueError("require_guard must be true or false")
     if type(cfg["cycle_log"]) is not bool:
@@ -883,7 +885,8 @@ class Controller:
         self.target = self.demand = None  # RPM: the curve target, and what the fan is asked for now
         self.idx, self.transitions = 1, 0
         self.th_high, self.th_low_since, self.th_low_last = False, None, None
-        self.cur_state = self.pos = self.pos_lag = self.exp_ramp = self.exp_ema = None
+        self.cur_state = self.pos = self.exp_ramp = self.exp_ema = None
+        self.held = [1] * len(RAMP_PENDING)  # +1 state 2, -1 state 1, each past second, newest first
         self.started_at = self.manual_at = None
 
     def start(self, auth_max_age_s=60):
@@ -925,10 +928,10 @@ class Controller:
             self.hw.set_manual()
             self.hw.set_state(top_state)  # hold the top state until verified, then slew down
         self.cur_state = top_state
-        self.pos = self.pos_lag = self.exp_ramp = self.exp_ema = top_rpm
+        self.pos = self.exp_ramp = self.exp_ema = top_rpm
         self.target = self.demand = top_rpm
         now = clock()
-        self.started_at = self.manual_at = self.last_t = now
+        self.started_at = self.manual_at = self.last_t = self.valid_at = now
         log(f"curve control started at state {top_state}; levels {self.levels}")
 
     def _acquire_check(self, since, ginv, exc):
@@ -968,6 +971,14 @@ class Controller:
         self.hw.set_state(st)
 
     def step(self):
+        self._cycle()
+        now = clock()
+        if self.valid:
+            self.valid_at = now
+        elif now - self.valid_at >= self.cfg["valid_timeout_s"]:  # different readings failing in turn pass their own deadlines
+            raise Fault("no complete valid cycle")
+
+    def _cycle(self):
         now = clock()
         dt = max(0.0, now - self.last_t)
         self.last_t = now
@@ -1010,17 +1021,14 @@ class Controller:
         return False
 
     def _advance(self, dt):
-        """Over the interval just ended, whether or not this cycle may write: the ramp position at the state that
-        held, and the expected speed, which is what a healthy fan reaches while ramping toward the demand that held.
+        """Over the interval just ended, whether or not this cycle may write: the state that held, and the
+        expected speed, which is what a healthy fan reaches while ramping toward the demand that held.
         The expected speed never uses the measured one, so a fan that does not follow is still a shortfall."""
         r = self.cfg["ramp_rpm_s"] * dt
-        self.pos = self._within(self.pos + (r if self.cur_state == self.levels[1][0] else -r))
-        self.pos_lag += (self.pos - self.pos_lag) * (1 - math.exp(-dt / self.cfg["ramp_lag_s"]))
+        n = max(1, min(len(self.held), round(dt / self.cfg["tick_s"])))  # a late cycle held its state for longer
+        self.held = ([1 if self.cur_state == self.levels[1][0] else -1] * n + self.held)[:len(self.held)]
         self.exp_ramp += max(-r, min(r, self.demand - self.exp_ramp))
         self.exp_ema += (self.exp_ramp - self.exp_ema) * (1 - math.exp(-dt / 5.0))
-
-    def _within(self, rpm):
-        return max(self.levels[0][1], min(self.levels[1][1], rpm))
 
     def _read(self, now, dt):
         c, valid = self.cfg, True
@@ -1036,8 +1044,7 @@ class Controller:
             self.rpm_ok_at = clock()
             k = 1 - math.exp(-dt / 5.0)
             self.meas_ema = self.rpm if self.meas_ema is None else self.meas_ema + (self.rpm - self.meas_ema) * k
-            e = c["ramp_gain"] * (self.rpm - self.pos_lag)
-            self.pos_lag, self.pos = self.pos_lag + e, self._within(self.pos + e)
+            self.pos = self.rpm + c["ramp_rpm_s"] * sum(a * u for a, u in zip(RAMP_PENDING, self.held))
         except (OSError, ValueError, RuntimeError):
             self.rpm, valid = None, False
         try:
@@ -1123,13 +1130,13 @@ class Controller:
                 self.idx = 1
             state, self.demand = self.levels[self.idx]
         else:
-            r, self.demand = c["ramp_rpm_s"] * c["tick_s"], tgt
-            up, down = self._within(self.pos + r), self._within(self.pos - r)
-            other, there = (lo[0], down) if self.cur_state == hi[0] else (hi[0], up)
-            if lo[1] < tgt < hi[1] and abs((self.pos + there) / 2 - tgt) <= c["ramp_hold_rpm"]:
-                state = other  # alternating keeps the fan at a speed near enough the target
+            self.demand = tgt
+            top = self.cur_state == hi[0]
+            held = self.pos + (-0.5 if top else 0.5) * c["ramp_rpm_s"]  # the mean speed if the states now alternate
+            if lo[1] < tgt < hi[1] and abs(held - tgt) <= c["ramp_hold_rpm"]:
+                state = lo[0] if top else hi[0]
             else:
-                state = hi[0] if abs(up - tgt) <= abs(down - tgt) else lo[0]
+                state = hi[0] if tgt >= hi[1] or (tgt > lo[1] and self.pos < tgt) else lo[0]
         if state != self.cur_state:
             if not self._write(lambda: self.hw.set_state(state)):
                 return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what the ramp follows

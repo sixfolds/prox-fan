@@ -21,25 +21,38 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   state is a direction, not a speed: the duty sets how fast the speed changes, not where it settles. Under 50 % duty
   the fan runs down to its low end (seen at 1,070 RPM with a 1,700 RPM target); over it, up. The feedback of revision
   11 is limited to 500 RPM of demand, which is under 18 % of duty, so it could not hold the balance.
-- **Identified response.** A position ramping 335 RPM/s up or down between the calibrated ends, followed by the
-  measured speed with a 3 s lag. Run blind over the 121 s of T6r11 it is within 150 RPM (rms); the averaging model is
-  more than twice as far off (`test_ramp_model_reproduces_the_recorded_run` replays the record).
-- **Control** (`modulation` "ramp", replacing "sigma_delta" and every `fb_*` key): each tick the position estimate
-  advances by the state that held and takes `ramp_gain` 0.4 of the difference between measured and modelled speed. The
-  states alternate while the mean of that alternation is within `ramp_hold_rpm` 220 of the target; otherwise the state
-  that brings the position nearest the target is commanded. At a target on either end the end is held.
+- **Identified response** (review 26's fit, checked again here on both records). With +1 for state 2 and -1 for state 1,
+  the speed changes in a second by about 91, 191, 54 and 9 RPM times the last four commands: 345 RPM/s while a state is
+  held, 55 RPM of ripple while the states alternate. From any cycle at 2,000-3,500 RPM it predicts the speed 4 s later
+  within 36 RPM (rms, revision 10's record, 293 cases) and 67 (revision 11's, 14 cases). Outside that range it is only
+  approximate: alternating drifts up about 33 RPM/s under 2,000 RPM and down about 20 RPM/s over 3,500.
+- **Control** (`modulation` "ramp", replacing "sigma_delta" and every `fb_*` key; needs `tick_s` 1): each tick the speed
+  the fan is heading for is the measured speed plus what the last three commands have still to deliver (`RAMP_PENDING`,
+  the share of `ramp_rpm_s` 345 left after 1, 2 and 3 s). The states alternate while the mean of that alternation is within
+  `ramp_hold_rpm` 220 of the target; otherwise the state toward the target is commanded. At or beyond an end that end is
+  held. Nothing is accumulated, so nothing has to be unwound.
+- **Review 26** (CHANGES REQUIRED, no P0). Its P1: the first draft's estimate (a ramp with a 3 s lag, corrected by 0.4 of
+  the error) could repeat a 400 RPM swing for ever at a constant target, because it mistimed the real response. Its
+  suggested lag of 1.5 s still swung in some simulated cases, so the lag model was dropped for the estimate above. A search over
+  every target from 1,200 to 4,010 RPM with random starts leaves no swing over 60 RPM for a fan within 10 % of the
+  identified rate; at 20 % off, 2 of 6,768 runs, at 30 % faster 6 %. The other findings: `valid_timeout_s` 5 (no complete
+  valid cycle, whichever readings fail in turn, is a fault); session `shortfall_ratio` 0.75; tests of the T6 limits
+  themselves; session records bound to the guard invocation; a T9 close when no controller ever resumed.
 - **Expected speed** for the shortfall fault: a fan ramping toward the demand at the same rate, with the 5 s lag of the
-  measured average. It never uses the measured speed, so a fan that does not follow is still a fault.
-- **Unchanged:** thermal priority, hot, critical, floor, timeout, write-safety, recovery, guard, probe and calibration
-  code; the driver; the units; every session script except `start-r11.sh` (test count, the one recorded inhibit reason, the
-  session configuration).
-- **Session curve:** a straight line 45 C 1,200 RPM to 70 C 4,017 RPM with `ema_tau_s` 30, in place of the steep
-  65-70 C segment, which turned 1.7 C of reading noise into about 490 RPM of target movement. T6 criteria unchanged.
-- **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): with the heat
-  loop closed at 30 W, nine fans (rate +/-25 %, up/down skew 23 %, lag 2 and 5 s, 15 % rate jitter, low-speed drift) pass the T6
-  limits on two heat loops, worst 5-min tracking 9.1 %, except the 25 % faster fan on the cool loop (30 s swing median 399 RPM). At a fixed 47 C (1,425 RPM) three
-  fans exceed 15 % (skewed 15.5 and 16.7, drifting 18.1 %): the hold band is a larger share of a low target. The heat loop does not go there at 30 W.
-  Real ripple while alternating is about 57 RPM and one step about 340, so a 30 s window with a step can reach 400.
+  measured average. It never uses the measured speed. A fan that stays slower than expected, but over
+  `shortfall_ratio` of it, is not a fault: at the session's 0.75 up to 25 % less airflow than asked (0.6 by default: 40 %)
+  is left to the temperature limits, which do not depend on it.
+- **Unchanged:** thermal priority, hot, critical, floor, reading timeouts, write-safety, recovery, guard, probe and
+  calibration code; the driver; the units. T6 criteria unchanged.
+- **Session curve:** a straight line 45 C 2,200 RPM to 70 C 4,017 RPM with `ema_tau_s` 30, in place of the steep
+  65-70 C segment, which turned 1.7 C of reading noise into large target movement. The low end is 2,200 because the fan
+  drifts under 2,000 (at 1,570-1,790 RPM the simulated drifting fan exceeds the 300 RPM median); the firmware itself runs
+  1,910 at idle. A quieter low end would need its own qualification.
+- **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): fourteen fans
+  (the fitted response with +/-10 %, +20 % rate and end drift; a plain ramp with rate, skew, lag, jitter and drift
+  variations) at five fixed temperatures and two heat loops: all 98 within the T6 limits. The heat loops are
+  illustrations only: assumed time constant, no power input, one noise seed; they do not predict the host's temperature.
+  One extra step is 345-415 RPM peak to peak, so 30 s windows with a step exceed 300; T6 fails if half of them have one.
 
 **Revision 11 (2026-12-24, superseded control law).** Review 10 approved revision 10; the 2026-12-24 session (`RESULTS-20261224.md`) and
 review 12 (`-r12.md`, CHANGES REQUIRED, no P0) showed the curve hunting (median 30 s swing about 714 RPM; worst
@@ -112,7 +125,7 @@ to log `workers started <n>` once every worker exists):
 ## 2. Design
 
 - **Curve control** is the only operating state: manual SMM states 1 and 2 (never 0), a smooth target from the
-  curve, sigma-delta (or stepped) modulation. It runs only as `prox-fan.service`.
+  curve, ramp (or stepped) modulation. It runs only as `prox-fan.service`.
 - **Full speed** is the only safe state (`protect` + `recover`): release manual control if prox-fan may hold it,
   then `FanCtrlOvrd` Enabled with readback, then >= 4,500 RPM verified and `FanCtrlOvrd` re-read.
 - **Every end of curve control is the same** (`end_of_control`): `STOPPING=1` (its running watchdog ends),
@@ -179,7 +192,7 @@ Mainline v7.0.14 (sha256 `703b92df...612`) plus a 15-line patch: unsafe paramete
   midpoint of the calibrated low and high speeds, so an ignored manual acquisition cannot verify. Observation
   ages are checked again before every operating write and after the cycle's writes (a blocking write that
   leaves them past their deadlines is a fault); the record carries `obs_mono`, the observation's completion.
-- **Each 1 s cycle** first advances the expected-speed filter and the modulation error over the interval just
+- **Each 1 s cycle** first advances the expected-speed filter and the held-state record over the interval just
   ended (also on cycles that may not write), then reads temperature, fan speed and `FanCtrlOvrd`; with any of them
   missing or invalid it makes no hardware write that cycle. Faults: temperature unreadable 3 s, fan speed 5 s,
   override 3 s, override Enabled, inhibit, 95 C, 88 C for 10 s, 2 zero readings, < 800 RPM for 3 s, measured
@@ -505,6 +518,6 @@ the patched module without the option, which behaves like stock. RAPL limits set
 - The kernel doc warns the manual/auto commands cause "severe sideeffects" on some machines. T4a is the first
   time this model receives them (before it, recovery sends no SMM control command): state 2 only, guard armed,
   power capped, override available.
-- Sigma-delta between widely spaced states may pulse audibly; `modulation: "step"` is the fallback.
+- Alternating between the two states may pulse audibly; `modulation: "step"` is the fallback.
 - `FanCtrlOvrd` NVRAM wear is undocumented; this run makes about 15 writes.
 - SMM calls stall all cores briefly; the controller makes about 2 per second.

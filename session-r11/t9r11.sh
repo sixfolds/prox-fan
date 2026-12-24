@@ -36,13 +36,21 @@ die_hook() {
 }
 
 close_control() {
-  local inv s
+  local inv s lc
+  lc=$(last_ctl) || die "no session guard invocation"
   s=$(unit_state prox-fan) || die "controller state unknown"
   if [ "$s" != inactive ] && [ "$s" != failed ]; then
     inv=$(systemctl show -p InvocationID --value prox-fan) && inv_ok "$inv" || die "no controller invocation"
     systemctl stop prox-fan || die "controller stop"
+  elif [ ! -e "$lc" ]; then  # the 55 C gate expired before any resume: no controller to settle, everything else as usual
+    caps_ok || die "caps not 30/30 W as recorded"; guard_ok || die "guard not fresh and healthy"; supervised
+    nojob prox-fan.service || die "controller job queued or unknown"
+    prox-fan writers-quiet || die "writers not quiet"; prox-fan owner-ok || die "ownership not released"
+    [ ! -e $X/var/lib/prox-fan/handback-failed ] || die "unresolved handback"
+    fullspeed || die "full speed not verified"
+    echo "no controller ran in this session; override $(cat $O) fan $(fan)"; return 0
   else
-    inv=$(cat $E/r11-last-controller.txt) && inv_ok "$inv" || die "no recorded last controller invocation"
+    inv=$(cat "$lc") && inv_ok "$inv" || die "no recorded last controller invocation"
   fi
   settled "$inv" || die "controller $inv not settled"
   echo "control $inv ended; override $(cat $O) fan $(fan)"

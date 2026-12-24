@@ -23,7 +23,7 @@ setup_fail() {  # ends the whole run (or the subshell a setup self-test runs in)
   if [ -n "${FX:-}" ] && [ "$FX" != / ] && [ -f "$FX/.r11-fixture" ] && [ -O "$FX" ]; then rm -rf -- "$FX"; fi
   echo "0 of 1 script fixture checks passed"; exit 2
 }
-GINV=gggggggggggggggggggggggggggggggg; CINV=cccccccccccccccccccccccccccccccc; WINV=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+GINV=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; CINV=cccccccccccccccccccccccccccccccc; WINV=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 unit() { local d=$FX/fake/units/$1; mkdir -p $d && echo $2 > $d/ActiveState && echo $3 > $d/InvocationID && echo $4 > $d/MainPID; }
 fresh_guard() {  # $1: age offset in s (negative = older)
@@ -57,7 +57,7 @@ setup() {  # a fresh fixture: capped RAPL, full speed, a fresh guard, running co
     cp $HERE/fixtures/T2b-rapl-pre-write.json $HERE/fixtures/T9-1b2.txt $FX/root/prox-fan-evidence/
     python3 -c 'import struct,sys;open(sys.argv[1],"wb").write(b"\0"*0x1B2+struct.pack("<Q",0x2000003))' $FX/dev/cpu/0/msr
     echo $GINV > $FX/root/prox-fan-evidence/guard-invocation.txt; echo $WINV > $FX/root/prox-fan-evidence/watch-invocation.txt
-    echo $CINV > $FX/root/prox-fan-evidence/r11-last-controller.txt
+    echo $CINV > $FX/root/prox-fan-evidence/r11-last-controller-$GINV.txt
     echo $WINV > $F/winv; echo 20 > $F/watts; echo 0.01 > $F/realsleep
     unit prox-fan-guard active $GINV $$; unit prox-fan active $CINV $$; unit r11-watch active $WINV 1
     echo "$WINV 500000" > $FX/run/r11-watch.hb
@@ -186,7 +186,7 @@ fresh_guard -10; checkno "stale guard refused" L guard_ok
 fresh_guard; printf '0::/system.slice/other.service\n' > $FX/proc/$$/cgroup
 checkno "guard PID outside its cgroup refused" L guard_ok
 printf '0::/system.slice/prox-fan-guard.service /system.slice/prox-fan.service\n' > $FX/proc/$$/cgroup
-echo hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh > $FX/root/prox-fan-evidence/guard-invocation.txt
+echo ffffffffffffffffffffffffffffffff > $FX/root/prox-fan-evidence/guard-invocation.txt
 checkno "other guard invocation refused" L guard_ok
 check "fresh watcher accepted" L watch_ok
 echo "5007.00 1.00" > $FX/proc/uptime; checkno "heartbeat 7 s old refused" L watch_ok
@@ -528,6 +528,24 @@ teardown
 setup
 ( R11_SOURCE_ONLY=1 STOCK_STOP_C=92C; . $HERE/t9r11.sh; main ) > $FX/out 2>&1
 check "malformed stop temperature refused first" grep -q "STOCK_STOP_C '92C' not 80-99" $FX/out
+teardown
+
+echo "== T9 close without a controller; records of this session only"
+LC=root/prox-fan-evidence/r11-last-controller-$GINV.txt
+setup; touch $FX/fake/hb.live $FX/fake/guard.live; unit prox-fan failed $CINV 0; rm $FX/$LC
+echo $CINV > $FX/root/prox-fan-evidence/r11-last-controller-ffffffffffffffffffffffffffffffff.txt
+check "no resume in this session: close passes, an earlier record ignored" T9 close_control
+check "and says so" grep -q "no controller ran in this session" $FX/out
+echo 1 > $FX/fake/writers-quiet.rc; echo 40 > $FX/fake/wq.fail
+checkno "no resume, writers busy refused" T9 close_control
+teardown
+setup; touch $FX/fake/hb.live $FX/fake/guard.live; unit prox-fan failed $CINV 0; echo pending > $FX/$LC
+checkno "a resume without a recorded controller refused" T9 close_control
+check "named as the reason" grep -q "no recorded last controller" $FX/out
+teardown
+setup; touch $FX/fake/hb.live $FX/fake/guard.live; echo 1 > $FX/fake/resume.rc
+checkno "a failed resume is refused" L resume_ok
+check "and leaves the pending record" grep -qx pending $FX/$LC
 teardown
 
 echo "== T9 capped period (monotonic)"

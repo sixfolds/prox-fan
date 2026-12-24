@@ -8,14 +8,14 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   5,600 RPM); nothing of this project is running.
 - **In progress:** revision 12: control rebuilt on the fan's real behaviour (a state is a direction, not a speed).
   Needs its own review and the operator's yes before another session.
-- **Last review:** review 21, APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
+- **Last approval:** review 21 (revision 11), APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
   correction round is required. The supervised session still needs its own approval and entry conditions.
 - **`fan` command (operator request, 2026-12-24):** `bin/fan` shows the status and changes curve settings. It is
   separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
   passing with revisions 10 and 11. Installed on the host 2026-12-24 with the
   operator's yes; `fan` and `fan settings` read the real hardware correctly with revision 10 (reviews 22-24). No `fan set` until the supervised session is complete.
-- **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
+- **Offline results (review 26 fixes):** 170 controller tests, 21 session helper tests, 135 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
   totals. The earlier intermittent workstation failures were the fake guard record ageing in real time; fixed in
@@ -63,9 +63,9 @@ is a real qualification attempt that may fail.
 
 ## Fan-model simulation (revision 12, session settings)
 
-Two heat loops closed at 30 W, nine fans (the identified one and variations): 17 of 18 within the T6 limits, worst 5-min
-tracking 9.1 % (limit 15). Over: a fan 25 % faster than identified, on the cooler loop (30 s swing median 399 RPM, limit
-300). At a fixed 47 C three variations exceed 15 % tracking (up to 18.1 %). `session-r11/rampsim.py`.
+Fourteen fans (the response fitted to the records and a plain ramp, each with variations) at five fixed temperatures
+and two assumed heat loops: 98 of 98 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
+at most 168 RPM (limit 300), p95 at most 480 (limit 600). The heat loops are illustrations, not predictions. `session-r11/rampsim.py`.
 
 ## Review rounds
 
@@ -88,6 +88,7 @@ tracking 9.1 % (limit 15). Over: a fan 25 % faster than identified, on the coole
 | 22 | APPROVE WITH CONDITIONS | `fan` command only: status may be used once installed; concurrent and racing changes, status age, uninstall ownership |
 | 23 | APPROVE WITH CONDITIONS | `fan` fixes confirmed; queued-start race and one status wording left |
 | 25 | CHANGES REQUIRED | close script after the T6 fault: two defects, fixed as given; the close then passed |
+| 26 | CHANGES REQUIRED | revision 12's first draft: its speed estimate mistimed the fan and could swing for ever; shortfall ratio, combined reading deadline, tests, session records |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

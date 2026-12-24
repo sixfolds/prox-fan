@@ -26,6 +26,8 @@ num() { [[ ${1:-} =~ ^[0-9]+$ ]] && [ ${#1} -le 18 ]; }
 fan() { local d v; d=$(hwdir dell_smm) && v=$(cat $d/fan1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -le 20000 ] && echo $((10#$v)); }  # 20,000: the controller's plausibility ceiling
 pkg() { local d v; d=$(hwdir coretemp) && v=$(cat $d/temp1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -gt 0 ] && echo $((10#$v / 1000)); }
 uptime_cs() { local u r; read u r < $P/uptime || return 1; [[ $u =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 1; u=${u/./}; echo $((10#$u)); }
+sess() { local g; g=$(cat $E/guard-invocation.txt) && inv_ok "$g" && echo "$g"; }  # this session: its guard invocation (start-r11.sh)
+last_ctl() { local g; g=$(sess) && echo "$E/r11-last-controller-$g.txt"; }  # never an earlier session's record
 inv_ok() { [[ ${1:-} =~ ^[0-9a-f]{32}$ ]]; }
 unit_state() { local s; s=$(systemctl show -p ActiveState --value "$1") && [ -n "$s" ] && echo "$s"; }
 
@@ -139,9 +141,10 @@ resume_ok() {  # caps, guard, watcher, no inhibit, then prox-fan resume; prints 
   guard_ok || { echo "guard not fresh and healthy" >&2; return 1; }
   watch_ok || { echo "watcher not running fresh" >&2; return 1; }
   [ ! -e $I ] || { echo "inhibit present" >&2; return 1; }
+  local lc; lc=$(last_ctl) && echo pending > "$lc" || { echo "cannot record the resume" >&2; return 1; }  # T9: missing = never resumed
   prox-fan resume >&2; rc=$?; [ $rc = 0 ] || { echo "resume exit $rc" >&2; return 1; }
   inv=$(systemctl show -p InvocationID --value prox-fan) && inv_ok "$inv" || { echo "no valid controller invocation" >&2; return 1; }
-  echo "$inv" > $E/r11-last-controller.txt || { echo "cannot record the controller invocation" >&2; return 1; }
+  echo "$inv" > "$lc" || { echo "cannot record the controller invocation" >&2; return 1; }
   echo "$inv"
 }
 running_ok() {  # $1 controller invocation still running verified curve control, with every protection fresh

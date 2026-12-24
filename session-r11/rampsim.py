@@ -1,6 +1,6 @@
-"""Revision 12 controller (the real class) against the ramp fan identified from T6 and T6r11, at the session settings,
-judged with the T6r11 limits: worst rolling 5-min tracking 15 %, 30 s fan peak-to-peak median 300 and p95 600 RPM.
-Fixed targets come from fixed temperatures; "loop" closes the heat loop at 30 W (T6: 2,577 RPM held 66.9 C; full
+"""Revision 12 controller (the real class) at the session settings against two fan models: the four-command response
+fitted to T6's records ("recorded", valid at 1,950-3,530 RPM) and a plain ramp with a lag, each with variations; judged with the T6r11 limits: worst rolling 5-min tracking 15 %, 30 s fan peak-to-peak median 300 and p95 600 RPM.
+Fixed targets come from fixed temperatures; "loop" closes an assumed heat loop at 30 W (T6: 2,577 RPM held 66.9 C; full
 speed about 47 C; "cool loop": 5 C less, as at the close of T6r11; assumed 60 s time constant) with 1.7 C of reading noise, as measured around T6's trend.
 Run from the prox-fan folder: py -3 session-r11/rampsim.py"""
 import math, random, statistics as st, sys
@@ -9,11 +9,13 @@ import test_prox_fan as T
 
 pf = T.pf
 LEVELS = [[1, 1188], [2, 4017]]
-SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 1200], [70, 4017]], ema_tau_s=30, thermal_high_c=70,
+SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 2200], [70, 4017]], ema_tau_s=30, shortfall_ratio=0.75, thermal_high_c=70,
                thermal_release_c=67, thermal_release_s=5, hot_c=70, hot_hold_s=10, crit_c=80, start_max_c=65)
 FANS = {"identified": {}, "25 % slower": {"up": 250, "down": 250}, "25 % faster": {"up": 420, "down": 420},
         "up 23 % over down": {"up": 370, "down": 300}, "down 23 % over up": {"up": 300, "down": 370},
         "lag 2 s": {"lag": 2}, "lag 5 s": {"lag": 5}, "rate jitter 15 % per tick": {"jit": 0.15}, "drifts up 40 RPM/s under 2,000": {"low": 40}}
+RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, 10 % slower": {"scale": 0.9},
+            "recorded, 10 % faster": {"scale": 1.1}, "recorded, 20 % faster": {"scale": 1.2}}
 
 
 class JitterFan(T.RampFan):
@@ -34,17 +36,17 @@ class S(T.Base):
         pass
 
 
-def run(temp, fan, secs=1800):
+def run(temp, fan, secs=1800, cls=JitterFan, **over):
     s = S()
     s.setUp()
     try:
         pf.write_json_atomic(pf.CALIB, dict(pf.read_json(pf.CALIB), levels=LEVELS, ec_auto_rpm=1910))
         pf.write_json_atomic(pf.PROBE, dict(pf.read_json(pf.PROBE), ec_auto_rpm=1910))
         s.hw.state_rpm = {1: 1188, 2: 4017}
-        f = s.hw.fan = JitterFan(s.hw, s.clock, lo=1070.0, hi=4017.0, start=4017.0, **fan)
+        f = s.hw.fan = cls(s.hw, s.clock, lo=1070.0, hi=4017.0, start=4017.0, **fan)
         rng, heat = random.Random(5), [48.0]
         s.hw.temp_c = (lambda: float(round(heat[0] + rng.gauss(0, 1.7)))) if isinstance(temp, str) else temp
-        c, rec = s.started(**SESSION), []
+        c, rec = s.started(**dict(SESSION, **over)), []
         while len(rec) <= secs:
             try:
                 s.tick(c)
@@ -67,6 +69,7 @@ def run(temp, fan, secs=1800):
 
 if __name__ == "__main__":
     print("temperature | fan | mean target | mean fan | worst 5-min | 30 s p2p median | p95 | thermal-priority s | max C | limits")
-    for temp in (47, 52, 58, 64, "loop", "cool loop"):
-        for name, fan in FANS.items():
-            print(f"{temp} | {name} | {run(temp, fan)}", flush=True)
+    for temp in (44, 48, 52, 58, 64, "loop", "cool loop"):
+        for cls, fans in ((T.RecordedFan, RECORDED), (JitterFan, FANS)):
+            for name, fan in fans.items():
+                print(f"{temp} | {name} | {run(temp, fan, cls=cls)}", flush=True)

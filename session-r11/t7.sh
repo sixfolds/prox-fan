@@ -102,8 +102,9 @@ stage() {
     local inv; inv=$(resume_ok) || die "resume"; pass "outcome (b); resumed as $inv"
   fi
   if grep -qx 'protection lost; ending load' $E/T7-$N-r11-journal.txt && running_ok "$cinv"; then
-    [ -e $E/T7-$N-r11-incomplete ] && die "stage $N incomplete a second time"
-    date -u +%FT%T > $E/T7-$N-r11-incomplete || die "evidence write"
+    local mark; mark=$(sess) || die "no session guard invocation"; mark=$E/T7-$N-r11-incomplete-$mark
+    [ -e "$mark" ] && die "stage $N incomplete a second time"
+    date -u +%FT%T > "$mark" || die "evidence write"
     systemctl reset-failed $U; DONE=1
     echo "T7-$N INCOMPLETE: the load saw protection lost while control stayed verified (one retry allowed)"; exit 3
   fi
