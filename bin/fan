@@ -30,7 +30,7 @@ TUNABLE = {  # everything else in the config is a safety limit, a calibration re
     "ema_tau_s": "temperature smoothing, seconds",
     "slew_up_rpm_s": "how fast the fan may speed up, RPM per second",
     "slew_down_rpm_s": "how fast the fan may slow down, RPM per second",
-    "step_hyst_rpm": "step mode: dead zone before switching, RPM",
+    "step_hyst_rpm": "step mode: dead zone before switching, RPM (also under half the gap between the two fan levels)",
     "fb_gain": "speed correction strength",
     "fb_deadband_rpm": "speed error that is ignored, RPM",
     "fb_limit_rpm": "largest speed correction, RPM",
@@ -50,17 +50,28 @@ def attempt(fn):
     """The value, or None if it cannot be read."""
     try:
         return fn()
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ArithmeticError):
         return None
 
 
 def running():
-    """Active prox-fan units, or None if systemd did not answer."""
+    """prox-fan and test-session units that are active or queued, or None if systemd did not answer."""
     r = pf.systemctl("list-units", "--all", "--no-legend", "--plain",
-                     "--state=active,activating,deactivating,reloading", "prox-fan*")
-    if r is None or r.returncode != 0:
+                     "--state=active,activating,deactivating,reloading", "prox-fan*", "r11-watch*")
+    j = pf.systemctl("list-jobs", "--no-legend", "--plain")
+    if r is None or r.returncode != 0 or j is None or j.returncode != 0:
         return None
-    return [line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+    jobs = [line.split()[1] for line in j.stdout.splitlines() if len(line.split()) > 1]
+    return ([line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+            + [f"{u} (queued)" for u in jobs if u.startswith(("prox-fan", "r11-watch"))])
+
+
+def check_idle():
+    units = running()
+    if units is None:
+        raise ValueError("systemd did not answer, so prox-fan may be running; nothing changed")
+    if units:
+        raise ValueError(f"running: {', '.join(units)}. Settings are only read at start; stop it first. Nothing changed")
 
 
 def watts(hw):
@@ -71,10 +82,10 @@ def watts(hw):
     return ((e1 - e0) % rng) / 1e6 / (time.monotonic() - t0)
 
 
-def live(path, unit):
-    """The unit's status record, only if its current invocation wrote it within the last seconds."""
+def live(path, inv):
+    """The status record, only if the unit's current invocation wrote it within the last seconds."""
     rec = pf.read_json(path)
-    return rec if rec["invocation"] == pf.unit_invocation(unit) and pf.fresh(rec) else None
+    return rec if inv is not None and rec["invocation"] == inv and pf.fresh(rec) else None
 
 
 def status(hw=None):
@@ -83,18 +94,24 @@ def status(hw=None):
     limits = [attempt(lambda i=i: int(pf.read(hw.p(f"/sys/class/powercap/intel-rapl:0/constraint_{i}_power_limit_uw")))
                       / 1e6) for i in (0, 1)]
     units = running()
-    ctl = attempt(lambda: live(pf.STATUS, "prox-fan.service"))
-    grd = attempt(lambda: live(pf.GUARD_STATUS, "prox-fan-guard.service"))
+    cinv, ginv = pf.unit_invocation("prox-fan.service"), pf.unit_invocation("prox-fan-guard.service")
+    ctl = attempt(lambda: live(pf.STATUS, cinv))  # judged after every slow systemd call
+    grd = attempt(lambda: live(pf.GUARD_STATUS, ginv))
+    test = [u for u in units or [] if u in ("prox-fan-probe.service", "prox-fan-calibrate.service")]
     if units is None:
         control = guard = "unknown (systemd did not answer)"
     else:
-        if "prox-fan.service" not in units:
+        if test:
+            control = f"off; {test[0]} is driving the fan"
+        elif "prox-fan.service" not in units:
             control = "off; " + {True: "the BIOS override holds the fan at full speed",
                                  False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]
         elif ctl is None:
             control = "STALE: running, but not reporting"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
+        elif ctl.get("valid") is not True:
+            control = "on, but its last readings were NOT valid"
         else:
             control = f"on, target {ctl.get('target_rpm')} RPM"
         if "prox-fan-guard.service" not in units:
@@ -153,21 +170,19 @@ def change(key, args):
         raise ValueError(f"{key} is a safety, calibration or test setting; not changed from here" if key in pf.DEFAULTS
                          else f"no setting called {key}; see `fan settings`")
     value = parse(key, args)
-    units = running()
-    if units is None:
-        raise ValueError("systemd did not answer, so prox-fan may be running; nothing changed")
-    if units:
-        raise ValueError(f"running: {', '.join(units)}. Settings are only read at start; stop it first. Nothing changed")
-    old = pf.load_config(pf.CONF)[key]  # an unusable config is reported, never overwritten
-    raw = pf.read_json(pf.CONF) if os.path.exists(pf.CONF) else {}
-    raw[key] = value
-    new = pf.CONF + ".new"
-    try:
-        pf.write_json_atomic(new, raw)
-        pf.load_config(new)  # the controller's own check, on exactly what it will read
-        os.replace(new, pf.CONF)
-    finally:
-        pf.remove(new)
+    check_idle()
+    with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):  # one change at a time
+        old = pf.load_config(pf.CONF)[key]  # an unusable config is reported, never overwritten
+        raw = pf.read_json(pf.CONF) if os.path.exists(pf.CONF) else {}
+        raw[key] = value
+        new = f"{pf.CONF}.{os.getpid()}.new"
+        try:
+            pf.write_json_atomic(new, raw)
+            pf.load_config(new)  # the controller's own check, on exactly what it will read
+            check_idle()  # again: a unit started since then would run with the old value
+            os.replace(new, pf.CONF)
+        finally:
+            pf.remove(new)
     print(f"{key}: {show(key, old)} -> {show(key, value)}\nSaved. Used from the next start of the controller.")
     return 0
 
@@ -184,7 +199,7 @@ def main(argv):
     except PermissionError as e:
         print(f"fan: {e.strerror}: {e.filename} (run it as root)", file=sys.stderr)
         return 1
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, pf.Fault) as e:  # Fault: the config lock is busy
         print(f"fan: {e}", file=sys.stderr)
         return 1
     print(__doc__.strip())

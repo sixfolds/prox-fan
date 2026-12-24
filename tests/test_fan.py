@@ -49,7 +49,7 @@ class FanTest(unittest.TestCase):
             pf.CONF, pf.systemctl, pf.pid_alive = saved[:3]
             pf.set_paths(*saved[3:])
         self.addCleanup(restore)
-        self.dir, self.units, self.answers = tmp.name, [], True
+        self.dir, self.units, self.jobs, self.answers = tmp.name, [], [], True
         pf.CONF = os.path.join(self.dir, "prox-fan.json")
         pf.set_paths(self.dir + "/state", self.dir + "/run")
         os.mkdir(self.dir + "/state")
@@ -62,7 +62,12 @@ class FanTest(unittest.TestCase):
     def systemctl(self, *args, **_kw):
         if not self.answers:
             return None
-        out = "INV\n" if args[0] == "show" else "".join(f"{u} loaded active running x\n" for u in self.units)
+        if args[0] == "show":
+            out = "INV\n"
+        elif args[0] == "list-jobs":
+            out = "".join(f"7 {u} start waiting\n" for u in self.jobs)
+        else:
+            out = "".join(f"{u} loaded active running x\n" for u in self.units)
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def config(self):
@@ -125,8 +130,25 @@ class FanTest(unittest.TestCase):
     def test_refused_while_running_or_unknown(self):
         self.units = ["prox-fan-guard.service"]
         self.refused("running: prox-fan-guard.service", "set", "ema_tau_s", "15")
+        self.units, self.jobs = [], ["prox-fan.service"]
+        self.refused("prox-fan.service (queued)", "set", "ema_tau_s", "15")
         self.answers = False
         self.refused("systemd did not answer", "set", "ema_tau_s", "15")
+
+    def test_a_unit_starting_during_the_change_stops_it(self):
+        real = pf.write_json_atomic
+
+        def start_then_write(path, obj):
+            self.units = ["prox-fan.service"]
+            real(path, obj)
+        pf.write_json_atomic = start_then_write
+        self.addCleanup(setattr, pf, "write_json_atomic", real)
+        self.refused("running: prox-fan.service", "set", "ema_tau_s", "15")
+
+    @unittest.skipIf(os.name == "nt", "flock is POSIX only")
+    def test_second_change_waits_then_refuses(self):
+        with pf.file_lock(pf.RUN_DIR + "/config.lock", 0, True, "test"):
+            self.refused("config lock busy", "set", "ema_tau_s", "15")
 
     def test_unusable_config_is_never_overwritten(self):
         with open(pf.CONF, "w") as f:
@@ -147,7 +169,7 @@ class FanTest(unittest.TestCase):
     def test_status_running(self):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]
         rec = {"invocation": "INV", "pid": 1, "mono": time.monotonic()}
-        pf.write_json_atomic(pf.STATUS, dict(rec, mode="curve", target_rpm=2100))
+        pf.write_json_atomic(pf.STATUS, dict(rec, mode="curve", valid=True, target_rpm=2100))
         pf.write_json_atomic(pf.GUARD_STATUS, dict(rec, healthy=True, emergency=None))
         out = self.status()
         self.assertIn("on, target 2100 RPM", out)
@@ -155,6 +177,32 @@ class FanTest(unittest.TestCase):
         self.assertNotIn("BLOCKED", out)
         pf.write_json_atomic(pf.GUARD_STATUS, dict(rec, healthy=False, emergency="guard: 90C"))
         self.assertIn("EMERGENCY: guard: 90C", self.status())
+        pf.write_json_atomic(pf.STATUS, dict(rec, mode="curve", valid=False, target_rpm=2100))
+        self.assertIn("NOT valid", self.status())
+
+    def test_status_during_calibration(self):
+        self.units = ["prox-fan-calibrate.service"]
+        out = self.status()
+        self.assertIn("prox-fan-calibrate.service is driving the fan", out)
+        self.assertNotIn("BIOS", out)
+
+    def test_status_age_is_judged_after_the_systemd_calls(self):
+        self.units = ["prox-fan.service"]
+        pf.write_json_atomic(pf.STATUS, {"invocation": "INV", "pid": 1, "mono": 100.0, "mode": "curve", "valid": True})
+        now, real, call = [100.0], time.monotonic, self.systemctl
+
+        def slow(*args, **kw):
+            now[0] += 0.8  # four calls: 3.2 s old at the end, still fresh before the last one
+            return call(*args, **kw)
+        pf.systemctl = slow
+        time.monotonic = lambda: now[0]
+        self.addCleanup(setattr, time, "monotonic", real)
+        self.assertIn("STALE", self.status())
+
+    def test_zero_energy_range_is_unreadable(self):
+        hw = FakeHw()
+        hw.energy = lambda: (5, 0)
+        self.assertIn("CPU power    unreadable", self.status(hw))
 
     def test_status_does_not_trust_old_or_foreign_records(self):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]
