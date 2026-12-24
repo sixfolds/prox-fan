@@ -9,7 +9,8 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 - **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
   telemetry, and a rebuilt supervised test session.
 - **Last review:** review 15, CHANGES REQUIRED, no P0 (findings 160-170). Fixes made; review 16 next.
-- **Offline results:** 158 controller tests, 21 session helper tests, 72 script fixture checks.
+- **Offline results:** 158 controller tests, 21 session helper tests, 72 script fixture checks; all pass in
+  CI on Linux with no test skipped (first run 2026-12-24).
 
 ## Hardware test history
 

@@ -21,7 +21,8 @@ any duty error. Revision 11, controller only (`bin/prox-fan`; driver, units, pro
   deadband, plus an integral of that term over `fb_int_s` 30 s, together limited to +/-`fb_limit_rpm` 500
   (anti-windup), demand clamped to the levels. The integral is an addition to r12's spec: in the T6-based fan
   model proportional-only feedback left up to 15.6 % mean error at low speed; with the integral the worst
-  rolling 5-min error was 1.3-5.3 % (`fb_int_s` 0 restores proportional only). The modulator integrates the
+  rolling 5-min error was 1.3-5.3 % in that earlier model (fixed temperatures, verification time included;
+  superseded by the session simulation below) (`fb_int_s` 0 restores proportional only). The modulator integrates the
   previous demand against the commanded level and uses the current demand for both candidates; the published
   `target_rpm` stays the original curve target.
 - **Thermal priority** (spec 4): at raw temperature >= `thermal_high_c` 70 the top state at once, modulation
@@ -47,8 +48,15 @@ any duty error. Revision 11, controller only (`bin/prox-fan`; driver, units, pro
   curve operation counted, 1,800 s and 50 windows. Worst 5-min tracking error, P + I 30 s: 11.5 % at 52 C, 10.0 at
   60, 7.5 at 63, 4.1 at 67, 2.3 at 69, 4.4 under a 58-66 C wander; no feedback: 12.3, 16.2, 13.4, 11.6, 4.8, 9.2.
   A 64-71 C wander trips hot_c at 113 s in every variant, so the session ends there (the hot_c 88 counterfactual
-  is labelled as such). Under steady temperature the 30 s swing p95 is 233-497 RPM; under an 8 C wander it is
-  about 1,000 RPM, so T6 can fail its swing limit if prox's temperature wanders that much.
+  is labelled as such). The 30 s swing median exceeds T6's 300 RPM at steady 60 C (318-357) and 63 C (391-431)
+  and under the 58-66 C wander (530-564), and its p95 reaches about 1,000 RPM under a wander: T6 is a real
+  qualification attempt that may fail and end the session (review 15, criteria unchanged).
+- **Review 15** (`-r15.md`, CHANGES REQUIRED, no P0) fixes: start refuses a failed guard-identity lookup instead
+  of letting a second lookup replace it (160); acquisition is re-checked after the synchronous ownership write,
+  immediately before manual control, and the inhibit and age checks follow the guard-record read (161); a
+  regression drives `run()` with a cycle log that cannot be created (151). Tests: 158 controller, 21 helper,
+  72 script fixture checks (a marked private fixture root that lib.sh, caps.sh and watch-post.sh require; a
+  fake `sleep` as the controlled clock; independent failure switches; RAPL that follows the simulated limits).
 - **Review 13** (`-r13.md`, CHANGES REQUIRED, no P0) fixes: thermal state updated from every observation before
   verification, invalid-cycle returns and reassertion, an unreadable temperature breaking the release run, a
   reassertion under thermal priority writing the top state directly (136); the reassertion re-checks
@@ -362,11 +370,17 @@ power and at boot, is a separate decision for the operator after these results.
 Same boot, kernel, driver and calibration as 2026-12-24 (T2d, T4a, T4b, T5 stand; `qualify()` must pass; no old
 experiment script is used). Scripts in `session-r11/` (copied to `/root/r11`, hashes in `SHA256SUMS.session`),
 sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan abort`; every stop aborts first.
-- **Watcher** (`watch-r11.sh`, transient unit `r11-watch`, `WatchdogSec` 90, `ExecStopPost` and its own exit
-  both run `abort`): logs every 2 s and writes a heartbeat (its invocation, uptime); while curve control runs, or
+- **Watcher** (`watch-r11.sh`, transient unit `r11-watch`, `WatchdogSec` 90, `NotifyAccess=all`; its own exit
+  and `ExecStopPost` (`watch-post.sh`) run `abort`): logs every 2 s, pings the watchdog and writes a heartbeat
+  (its invocation, uptime); a failed ping or heartbeat write ends it (and so aborts). While curve control runs, or
   its state cannot be read, it aborts at once on caps differing from the recorded 30 W record (every field but the
-  two limits equal to T2b), package >= 85 C or power > 75 W, and on the guard or a reading lost for 6 s. Every
-  later step requires the watcher active, its recorded invocation and a heartbeat under 6 s old.
+  two limits equal to T2b), package >= 85 C or power > 75 W, and on the guard or any reading lost for 6 s by the
+  monotonic clock (or 4 loops if the clock itself is lost), naming what was lost. Energy and its time are read
+  together and an invalid reading is never a baseline. Every later step requires the watcher active, its
+  recorded invocation and a heartbeat under 6 s old. Its only clean end is the acknowledged close at the end of
+  T9 (`watch_retire`: control ended, the watcher exits 0 and records its invocation, `watch-post.sh` then runs no
+  abort, no inhibit afterwards). Start checks the watchdog is 90 s and its ping timestamp advances; a protected
+  preflight on prox proves the watchdog kill and the stop hook before the session (review 15 section 4).
 - **Start** (`start-r11.sh`): reviewed hashes; unit tests on prox (all pass, none skipped); units inactive,
   writers quiet, ownership released, full speed; `install.sh`; installed helper equals the reviewed file;
   pre-session config kept; inhibit exactly the two recorded reasons, moved aside atomically and compared; MMIO
@@ -374,8 +388,11 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   45 -> 1,200, 60 -> 2,000, 65 -> 2,600, 70 -> 4,017; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
   `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, sigma-delta, feedback 0.5/100/500/30 s,
   thermal 70/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
-  policy, current energy; the watcher started and its invocation recorded. The 16 files are checked against the
-  manifest exactly (no extra, no missing, `--strict`) and the three test sets run with no skip.
+  policy, current energy; the watcher started and its invocation recorded. The 23 files (controller, tests,
+  install.sh, the five units, the session scripts and fixtures) are checked against the manifest exactly (no
+  extra, no missing, `--strict`); the three test sets run with no skip (the helper tests from their own folder,
+  a failed skip check is a failure); the T2b and 0x1B2 records equal their reviewed copies; every unit is
+  positively inactive or failed.
 - **Gates** (r13 148): curve control starts or resumes only at or under 55 C held for 3 samples 10 s apart, at
   full speed, waiting at most 20 min (not met: the step ends unstarted, exit 3). Running steps have no gate.
   Every resume, load stage and capped period first checks caps exactly 30/30 W, a fresh guard and no inhibit.
@@ -385,26 +402,38 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   <= 2.5 s, span >= 1,800 s; every complete rolling 5-min window within 15 % of the original target; every 30 s
   window after a 5-min warm-up holds >= 27 observations, at least 50 windows, fan peak-to-peak median <= 300 RPM and nearest-rank p95
   <= 600 (target peak-to-peak reported beside it); no slow SMM call. A pass is provisional until the operator's
-  attended listening is recorded. A fail stops control and verifies recovery before reporting (exit 2).
+  attended listening is recorded. A fail (exit 2) or incomplete (exit 4) stops control and verifies recovery
+  before reporting. The verdict line is written last, after every check; the helper reports only the numerical
+  criteria.
 - **T8r11** (`t8.sh a|b|c|d`): a SIGKILL (Result=signal, status 9), b SIGSTOP (Result=watchdog and the timeout
   record), c clean stop, d broken config (backup verified first, restored byte for byte on any exit, status 6).
   Each: recovery verified for that invocation (status record and journal), no inhibit, ownership released,
-  writers quiet, not restarted, full speed; a and b resume behind the gate.
+  writers quiet, not restarted, full speed; a and b resume behind the gate. T8d requires a new failed-start
+  invocation and a failing start, restores the config through one idempotent path that disarms its handlers once
+  verified, and ends with a successful `reset-failed` and the unit inactive.
 - **T7r11** (`t7.sh start`, then `t7.sh N`, N = 4, 8, 16): `start` resumes behind the gate after T8d. Each stage
   records the load unit's InvocationID and start time; 2 s monitor on monotonic time (energy within its wrap
   range, interval 1-10 s), caps, watcher and guard (power and window peak) every sample while control runs; over
-  75 W aborts. Journals kept as text and JSON. (a) the load's own invocation logged `load complete` >= 289 s after its start and the unit
-  succeeded, with control still verified; (b) a hot_c trip with verified recovery and exactly that inhibit, then the gate and resume;
-  `protection lost` with control verified is INCOMPLETE (exit 3, one retry); anything else stops. Peak package,
-  2 s power and guard reading recorded.
-- **T9r11** (`t9r11.sh`): stop (or take the last recorded invocation) with recovery verified; ownership
-  released, writers quiet, no inhibit; 5 min at 30 W and full speed with caps, guard and watcher every sample
-  (readable, under 80 C, last-minute mean within 2.0 C of the first, in tenths); `guard-disarm` exit 0; pre-session config restored byte for byte, validate; recorded limits checked
-  (30-253 W, PL2 >= PL1, no_turbo as recorded) and 0x1B2 equal to the recorded value BEFORE power is raised; full
-  speed confirmed; limits restored; every RAPL field equal to T2b; 0x1B2 again; then 5 min at stock power and full
-  speed as an observation only: package >= 92 C for 10 s on monotonic time, lost full speed or a lost reading
-  stops (stop criterion for the operator to confirm). From the first limit write on, every stop, a signal
-  included, reapplies the 30/30 W caps and verifies them before reporting. prox-fan disabled at boot.
+  75 W aborts; an unknown controller state stops. Journals kept as text and JSON. (a) the load's own invocation
+  logged `load complete` >= 289 s after its (non-zero) start and the unit succeeded, with control still verified;
+  (b) the load's journal shows `workers started` after its start and the controller's journal its hot_c trip
+  after that, then verified recovery with exactly that inhibit, the gate and resume; `protection lost` with
+  control verified is INCOMPLETE (exit 3, one retry); anything else stops. Peak package, peak power with its
+  actual interval, and guard reading recorded.
+- **T9r11** (`t9r11.sh`): `STOCK_STOP_C` validated (80-99) first; stop (or take the last recorded invocation)
+  with recovery verified; ownership released, writers quiet, no inhibit; 300 s by the monotonic clock at 30 W and
+  full speed with caps, guard, watcher and no inhibit every sample (readable, under 80 C, last-minute mean within
+  2.0 C of the first, in tenths); `guard-disarm` exit 0; pre-session config restored byte for byte, validate; the
+  T2b and 0x1B2 records equal their reviewed copies; recorded limits checked (30-253 W, PL2 >= PL1, no_turbo as
+  recorded) and 0x1B2 equal to the record BEFORE power is raised, with the watcher fresh and no inhibit; full
+  speed confirmed; limits restored; every RAPL field equal to T2b; 0x1B2 again; then 300 s (monotonic) at stock
+  power and full speed as an observation, watcher and inhibit checked every sample. **Operator's decision
+  (2026-12-24): heat never lowers power; the fan answers it.** Package >= 92 C for 10 s ends the observation
+  early with stock power kept and the fan full. The 30/30 W caps go back only when the power state is not
+  verified (from the first limit write until the RAPL and 0x1B2 comparison passes: both writes attempted at once,
+  before the abort and without logging, then verified) or, at stock power, when full speed is not verified after
+  a stop. Signals are ignored once a stop has begun. prox-fan disabled at boot; then the watcher's acknowledged
+  close and no inhibit.
 - Unattended operation stays out of scope (r12 section 3).
 
 ## 4. Rollback
