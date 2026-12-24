@@ -84,7 +84,7 @@ restore_power() {  # sets L S W1B2
   W1B2=$(py rec-1b2 $E/T9-1b2.txt) || die "no single recorded 0x1B2 value"
   now1b2=$(py msr-1b2 $MSR) || die "0x1B2 read"
   [ "$now1b2" = "$W1B2" ] || die "0x1B2 $now1b2 differs from the record $W1B2 before raising power"
-  fullspeed || die "full speed not verified before raising power"
+  fullspeed || die "full speed not verified before raising power"  # still capped: nothing to carry
   echo "restoring long_term $L short_term $S"
   PHASE=raising  # from here any stop puts the caps back before anything else
   supervised
@@ -103,14 +103,16 @@ restore_power() {  # sets L S W1B2
 }
 
 stock_observation() {  # 300 s by the monotonic clock, a sample every 2 s; sets STOCK_END
-  local t f o now t0 hot="" lo=200 hi=0
+  local t f o now t0 hot="" lo=200 hi=0 vf=""
   t0=$(uptime_cs) || die "clock unreadable at stock power"
   STOCK_END=complete
   while :; do
     supervised
     t=$(pkg) || t=""; f=$(fan) || f=""; o=$(cat $O 2>/dev/null) || o=""; now=$(uptime_cs) || now=""
-    num "$t" && num "$f" && num "$now" && [ "$o" = Enabled ] && [ $f -ge $FULL_RPM ] \
-      || { COOL_LOST=1; die "cooling or a reading lost at stock power (pkg ${t:-?} fan ${f:-?} override ${o:-?})"; }
+    { num "$f" && [ "$o" = Enabled ] && [ $f -ge $FULL_RPM ]; } \
+      || { COOL_LOST=1; die "cooling lost at stock power (fan ${f:-?} override ${o:-?})"; }
+    num "$t" && num "$now" || die "a reading lost at stock power (pkg ${t:-?} clock ${now:-?})"
+    vf=$f
     [ $t -lt $lo ] && lo=$t; [ $t -gt $hi ] && hi=$t
     if [ $t -ge $STOCK_STOP_C ]; then
       hot=${hot:-$now}
@@ -119,7 +121,7 @@ stock_observation() {  # 300 s by the monotonic clock, a sample every 2 s; sets 
     [ $((now - t0)) -ge 30000 ] && break
     nap 2
   done
-  echo "stock power, full speed, $(( (now - t0) / 100 )) s: package ${lo}-${hi} C, fan $(fan), override $(cat $O); $STOCK_END" \
+  echo "stock power, full speed, $(( (now - t0) / 100 )) s: package ${lo}-${hi} C, last validated fan $vf, override Enabled; $STOCK_END" \
     | tee $E/T9r11-stock-observation.txt || die "evidence write"
 }
 
@@ -143,7 +145,7 @@ handback() {
   supervised
   watch_retire || die "watcher close"
   [ ! -e $I ] || die "inhibit after the watcher close"
-  fullspeed || die "full speed not verified at the handback"
+  fullspeed || { COOL_LOST=1; die "full speed not verified at the handback"; }
   [ ! -e $I ] || die "inhibit at the handback"
   pass "(stock power restored and kept; $STOCK_END; no stock-power qualification claimed)"
 }

@@ -1,73 +1,157 @@
 #!/bin/bash
-# Watcher preflight (review 16 section 3; kept unchanged by review 17). Proves on the host, with a private harmless
-# transient unit, what the r11 watcher relies on: NotifyAccess=all, WatchdogSec=90, an ExecStopPost run as
-# /bin/bash <script>, an advancing watchdog timestamp, and a natural watchdog kill that runs the post-stop script
-# with SERVICE_RESULT=watchdog. Touches no production unit or script, no power limit, fan setting, configuration,
-# module or the inhibit. Nothing is left running. It grants no permission to begin the supervised session.
+# Watcher preflight (review 16 section 3; review 18 corrections 190-194). Proves on the host, with a private
+# harmless transient unit, what the r11 watcher relies on: NotifyAccess=all, WatchdogSec=90, an ExecStopPost run as
+# /bin/bash <script>, an advancing watchdog timestamp that stops when notification stops, and a natural watchdog
+# kill (SIGABRT) that runs the post-stop script with SERVICE_RESULT=watchdog. Touches no production unit or script,
+# no power limit, fan setting, configuration, module or the inhibit, and runs no production executable. Nothing is
+# left running. PASS is printed only if every check, the cleanup and the after-state check succeed. It grants no
+# permission to begin the supervised session.
 # Run as root: bash /root/r11/preflight.sh   (about 2.5 minutes)
 set -u
 umask 077
+if [ "${1:-}" != inner ]; then  # the outer shell owns the log: tee's own status is checked, PASS is written last
+  [ "$(id -u)" = 0 ] || { echo "PREFLIGHT FAIL: run as root"; exit 1; }
+  OUT=/root/prox-fan-evidence/preflight-$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -m 700 "$OUT" || { echo "PREFLIGHT FAIL: evidence folder $OUT"; exit 1; }
+  PF_OUT=$OUT bash "$0" inner 2>&1 | tee "$OUT/preflight.txt"
+  st=("${PIPESTATUS[@]}"); rc=${st[0]}; trc=${st[1]}
+  if [ $rc = 0 ] && [ $trc = 0 ] && [ "$(tail -n 1 "$OUT/preflight.txt")" = "INNER COMPLETE" ]; then
+    echo "PREFLIGHT PASS (evidence $OUT)" | tee -a "$OUT/preflight.txt" && exit 0
+    echo "PREFLIGHT FAIL: the PASS line could not be recorded"; exit 1
+  fi
+  echo "PREFLIGHT FAIL (inner exit $rc, log exit $trc; evidence $OUT)" | tee -a "$OUT/preflight.txt"; exit 1
+fi
+
+OUT=$PF_OUT
 I=/var/lib/prox-fan/inhibit
 O=/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value
 Z=/sys/class/powercap/intel-rapl:0
-E=/root/prox-fan-evidence
+CG=/sys/fs/cgroup
 FULL_RPM=4500
-d=""; u=""; OUT=""
+# production units whose cgroups must hold no process (the load slice covers every load instance)
+CGROUPS="system.slice/prox-fan.service system.slice/prox-fan-probe.service system.slice/prox-fan-calibrate.service
+ system.slice/prox-fan-guard.service system.slice/r11-watch.service system.slice/system-prox\x2dfan\x2dload.slice"
+d=""; u=""; OWNED=0; UCG=""; BEFORE=""; FS_RPM=""; CLEANED=0; FAILING=0
 
 num() { [[ ${1:-} =~ ^[0-9]+$ ]] && [ ${#1} -le 18 ]; }
-fan() { local f v; for f in /sys/class/hwmon/hwmon*/name; do [ "$(cat $f 2>/dev/null)" = dell_smm ] || continue
-  v=$(cat ${f%/name}/fan1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -le 20000 ] && { echo $((10#$v)); return 0; }; done; return 1; }
-fullspeed() { local i f n=0; for i in $(seq 10); do [ "$(cat $O 2>/dev/null)" = Enabled ] || return 1
-  if f=$(fan) && [ $f -ge $FULL_RPM ]; then n=$((n + 1)); [ $n -ge 3 ] && return 0; else n=0; fi; sleep 1 || return 1; done; return 1; }
-state() {  # everything that must be the same before and after
-  echo "boot $(cat /proc/sys/kernel/random/boot_id)"
-  echo "inhibit $(sha256sum < $I | cut -d' ' -f1)"
-  echo "limits $(cat $Z/constraint_0_power_limit_uw)/$(cat $Z/constraint_1_power_limit_uw)"
-  echo "override $(cat $O)"
+mono_cs() { local a r; read -r a r < /proc/uptime || return 1; [[ $a =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 1; a=${a/./}; echo $((10#$a)); }
+snooze() { sleep "$1" || fail "sleep $1 failed"; }
+fan() { local f v n=0 r=""
+  for f in /sys/class/hwmon/hwmon*/name; do [ "$(cat "$f" 2>/dev/null)" = dell_smm ] || continue; n=$((n + 1))
+    v=$(cat "${f%/name}/fan1_input" 2>/dev/null) && num "$v" && [ $((10#$v)) -le 20000 ] && r=$((10#$v)); done
+  [ $n = 1 ] && [ -n "$r" ] && echo "$r"; }
+fullspeed() {  # Enabled and 3 consecutive plausible full-speed readings >= 1 s apart, the third within 30 s (monotonic)
+  local f n=0 t0 now last=""
+  t0=$(mono_cs) || return 1
+  while :; do
+    [ "$(cat $O 2>/dev/null)" = Enabled ] || return 1
+    f=$(fan) || f=0
+    now=$(mono_cs) || return 1
+    [ $((now - t0)) -le 3000 ] || return 1
+    [ -z "$last" ] || [ $((now - last)) -ge 100 ] || return 1
+    last=$now
+    if [ $f -ge $FULL_RPM ]; then n=$((n + 1)); FS_RPM=$f; [ $n -ge 3 ] && return 0; else n=0; fi
+    sleep 1 || return 1
+  done
 }
-quiet() {  # no production unit running or queued, no prox-fan process
-  local a j rc=0
-  a=$(systemctl list-units --all --no-legend --plain --state=active,activating,deactivating,reloading 'prox-fan*' 'r11-*') || return 1
-  j=$(systemctl list-jobs --no-legend 2>&1 | grep -E 'prox-fan|r11-') && return 1
-  [ -z "$a" ] || return 1
-  pgrep -f /usr/local/sbin/prox-fan > /dev/null || rc=$?
-  [ $rc = 1 ]
+state() {  # every read checked and validated; any failure fails the call
+  local b h p1 p2 o
+  b=$(cat /proc/sys/kernel/random/boot_id) && [[ $b =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  [ -s $I ] && h=$(sha256sum < $I) && h=${h%% *} && [[ $h =~ ^[0-9a-f]{64}$ ]] || return 1
+  p1=$(cat $Z/constraint_0_power_limit_uw) && num "$p1" || return 1
+  p2=$(cat $Z/constraint_1_power_limit_uw) && num "$p2" || return 1
+  o=$(cat $O) && [ "$o" = Enabled ] || return 1
+  printf 'boot %s\ninhibit %s\nlimits %s/%s\noverride %s\n' "$b" "$h" "$p1" "$p2" "$o"
+}
+quiet() {  # no prox-fan or r11 unit active, queued or holding processes; no prox-fan or r11 session process
+  local l n a j rc c e
+  l=$(systemctl list-units --all --no-legend --plain 'prox-fan*' 'r11-*') || { echo "unit list failed"; return 1; }
+  for n in $(awk '{ print $1 }' <<<"$l"); do
+    a=$(systemctl show -p ActiveState --value "$n") && [ -n "$a" ] || { echo "state of $n unreadable"; return 1; }
+    case $a in inactive|failed) ;; *) echo "$n is $a"; return 1 ;; esac
+  done
+  j=$(systemctl list-jobs --no-legend) || { echo "job list failed"; return 1; }
+  rc=0; grep -E 'prox-fan|r11-' <<<"$j" > /dev/null || rc=$?
+  case $rc in 0) echo "queued job: $j"; return 1 ;; 1) ;; *) echo "job grep failed"; return 1 ;; esac
+  [ -e $CG/cgroup.controllers ] || { echo "cgroup v2 unreadable"; return 1; }
+  for c in $CGROUPS; do
+    if [ -e "$CG/$c" ]; then
+      e=$(grep '^populated ' "$CG/$c/cgroup.events") || { echo "$c unreadable"; return 1; }
+      [ "$e" = "populated 0" ] || { echo "$c holds processes"; return 1; }
+    fi
+  done
+  rc=0; pgrep -f '/usr/local/sbin/prox-fan|/root/r11/(watch-r11|watch-post|start-r11|t6r11|t7|t8|t9r11|caps)\.sh' > /dev/null || rc=$?
+  case $rc in 0) echo "a prox-fan or r11 session process is running"; return 1 ;; 1) return 0 ;; *) echo "pgrep failed"; return 1 ;; esac
 }
 show() { systemctl show "$u" "$@" --no-pager; }
 val() { show -p "$1" --value; }
+owned() { local x; x=$(val ExecStart) && [[ $x == *"argv[]=/bin/bash $d/ping.sh"* ]]; }
 
-cleanup() {  # stop the test unit if still there, keep the evidence, remove only what this script created
-  trap '' INT TERM HUP
-  if [ -n "$u" ]; then
-    systemctl stop "$u" 2>/dev/null; systemctl reset-failed "$u" 2>/dev/null
-    [ -z "$(systemctl list-jobs --no-legend 2>/dev/null | grep -F "$u")" ] || echo "CLEANUP: a job for $u remains"
-    [ -z "$(systemctl list-units --all --no-legend --plain "$u" 2>/dev/null)" ] || echo "CLEANUP: $u still listed"
-    [ ! -d "/sys/fs/cgroup/system.slice/$u" ] || echo "CLEANUP: cgroup of $u remains"
+cleanup() {  # once; returns 0 only if the test unit is positively gone and only this script's files were removed
+  [ $CLEANED = 0 ] || return "$CLEANED_RC"
+  CLEANED=1; CLEANED_RC=1
+  local ok=0 i ls l j f
+  if [ $OWNED = 1 ]; then
+    systemctl stop "$u" || { echo "CLEANUP: stop $u failed"; ok=1; }
+    ls=$(val LoadState) || { echo "CLEANUP: $u unreadable"; ok=1; }
+    if [ "${ls:-}" != not-found ]; then systemctl reset-failed "$u" || { echo "CLEANUP: reset-failed $u failed"; ok=1; }; fi
+    for i in $(seq 30); do ls=$(val LoadState) && [ "$ls" = not-found ] && break; sleep 1; done
+    [ "${ls:-}" = not-found ] || { echo "CLEANUP: $u still loaded ($ls)"; ok=1; }
+    l=$(systemctl list-units --all --no-legend --plain "$u") && [ -z "$l" ] || { echo "CLEANUP: $u listed or list failed"; ok=1; }
+    j=$(systemctl list-jobs --no-legend) || { echo "CLEANUP: job list failed"; ok=1; j=""; }
+    [[ $j != *"$u"* ]] || { echo "CLEANUP: a job for $u remains"; ok=1; }
+    if [ -n "$UCG" ] && [ -e "$CG$UCG" ]; then
+      [ "$(grep '^populated ' "$CG$UCG/cgroup.events" 2>/dev/null)" = "populated 0" ] || { echo "CLEANUP: $UCG populated or unreadable"; ok=1; }
+    fi
   fi
-  if [ -n "$d" ] && [[ $d == /run/r11-preflight-* ]] && [ -d "$d" ] && [ -O "$d" ]; then
-    [ -n "$OUT" ] && cp -p "$d"/heartbeat "$d"/post-result "$OUT"/ 2>/dev/null
-    rm -f -- "$d/ping.sh" "$d/post.sh" "$d/heartbeat" "$d/post-result"; rmdir -- "$d" || echo "CLEANUP: $d not empty"
+  if [ -n "$d" ]; then
+    if [[ $d == /run/r11-preflight-* ]] && [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ]; then
+      for f in heartbeat post-result; do
+        [ ! -e "$d/$f" ] || cp -p "$d/$f" "$OUT/" || { echo "CLEANUP: evidence copy of $f failed"; ok=1; }
+      done
+      for f in ping.sh post.sh heartbeat heartbeat.new post-result; do
+        [ ! -e "$d/$f" ] || rm -f -- "$d/$f" || { echo "CLEANUP: rm $f failed"; ok=1; }
+      done
+      rmdir -- "$d" || { echo "CLEANUP: $d not removed"; ok=1; }
+    else echo "CLEANUP: $d is not this script's directory; left"; ok=1; fi
   fi
+  CLEANED_RC=$ok; return $ok
 }
-fail() { echo "PREFLIGHT FAIL: $*"; cleanup; exit 1; }
+after_check() {  # the production state as before; prints what differs
+  local a q ok=0
+  [ -n "$BEFORE" ] || return 1
+  a=$(state) || { echo "AFTER: state unreadable or not as required"; return 1; }
+  echo "$a"
+  [ "$a" = "$BEFORE" ] || { echo "AFTER: boot, inhibit, limits or override changed"; ok=1; }
+  fullspeed && echo "fan $FS_RPM" || { echo "AFTER: full speed not verified"; ok=1; }
+  q=$(quiet) || { echo "AFTER: not quiet: $q"; ok=1; }
+  return $ok
+}
+fail() {
+  trap '' INT TERM HUP
+  [ $FAILING = 0 ] || exit 1
+  FAILING=1
+  echo "FAIL: $*"
+  cleanup || echo "FAIL: cleanup did not complete"
+  after_check || echo "FAIL: the after-state check did not pass"
+  exit 1
+}
 trap 'fail "signal"' INT TERM HUP
-trap cleanup EXIT  # an unexpected exit still stops the test unit (RuntimeMaxSec=180 is the independent backstop)
+trap '[ $FAILING = 1 ] || [ "${COMPLETE:-0}" = 1 ] || fail "unexpected exit"' EXIT
 
-[ "$(id -u)" = 0 ] || { echo "PREFLIGHT FAIL: run as root"; exit 1; }
-OUT=$E/preflight-$(date -u +%Y%m%dT%H%M%SZ); mkdir "$OUT" || { echo "PREFLIGHT FAIL: evidence folder"; exit 1; }
-exec > >(tee "$OUT/preflight.txt") 2>&1
 echo "== preflight $(date -u +%FT%TZ)"
+# Preconditions: the inhibit present and kept byte for byte, full speed verified, everything of this project stopped.
+BEFORE=$(state) || { BEFORE=""; fail "state unreadable, inhibit missing or override not Enabled"; }
+echo "$BEFORE"
+fullspeed || fail "full speed not verified"; echo "fan $FS_RPM"
+q=$(quiet) || fail "not quiet: $q"
 
-# Preconditions: the inhibit present (kept byte for byte), full speed verified, everything of this project stopped.
-[ -s $I ] || fail "no inhibit to keep"
-fullspeed || fail "full speed not verified"
-quiet || fail "a prox-fan or r11 unit, job or process is present"
-before=$(state) || fail "state unreadable"; echo "$before"; echo "fan $(fan)"
-
-# The test unit: private directory under /run, unique name, harmless scripts.
-d=$(mktemp -d /run/r11-preflight-XXXXXXXX) || fail "mktemp"
-[[ $d == /run/r11-preflight-* ]] && [ -d "$d" ] && [ -O "$d" ] && [ -z "$(ls -A "$d")" ] || fail "private directory $d"
+# The test unit: private directory under /run, a unit name not in use, harmless scripts.
+d=$(mktemp -d /run/r11-preflight-XXXXXXXX) || { d=""; fail "mktemp"; }
+l=$(ls -A "$d") || fail "listing $d"
+[[ $d == /run/r11-preflight-* ]] && [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ] && [ -z "$l" ] || fail "private directory $d"
 u=${d##*/}.service
+[ "$(val LoadState)" = not-found ] || { x=$u; u=""; fail "unit name $x already in use"; }
 cat > "$d/ping.sh" <<'EOF' || fail "ping.sh"
 #!/bin/bash
 set -eu
@@ -76,7 +160,8 @@ d=${0%/*}
 for i in {1..8}; do
     systemd-notify WATCHDOG=1
     read -r up rest < /proc/uptime
-    printf '%s %s\n' "$INVOCATION_ID" "$up" > "$d/heartbeat"
+    printf '%s %s\n' "$INVOCATION_ID" "$up" > "$d/heartbeat.new"
+    mv -f "$d/heartbeat.new" "$d/heartbeat"
     sleep 2
 done
 echo "withholding watchdog notifications"
@@ -88,68 +173,91 @@ set -eu
 d=${0%/*}
 printf '%s %s %s %s\n' "$INVOCATION_ID" "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" > "$d/post-result"
 EOF
-systemd-run --unit="$u" -p NotifyAccess=all -p WatchdogSec=90 -p RuntimeMaxSec=180 \
-  -p "ExecStopPost=/bin/bash $d/post.sh" /bin/bash "$d/ping.sh" || fail "systemd-run"
-t0=$(date +%s)
+if ! systemd-run --unit="$u" -p NotifyAccess=all -p WatchdogSec=90 -p RuntimeMaxSec=180 \
+     -p "ExecStopPost=/bin/bash $d/post.sh" /bin/bash "$d/ping.sh"; then
+  owned && OWNED=1  # stopped or reset only if it is positively this script's unit
+  fail "systemd-run"
+fi
+OWNED=1
+t0=$(mono_cs) || fail "clock"
 
-# While notifying: two observations about five seconds apart.
-sleep 3
-s1=$(show -p ActiveState -p MainPID -p InvocationID -p ControlGroup -p NotifyAccess -p WatchdogUSec \
-  -p WatchdogTimestampMonotonic -p ExecStopPost) || fail "show 1"; h1=$(cat "$d/heartbeat") || fail "heartbeat 1"
-sleep 5
-s2=$(show -p ActiveState -p MainPID -p InvocationID -p WatchdogTimestampMonotonic) || fail "show 2"
-h2=$(cat "$d/heartbeat") || fail "heartbeat 2"
-echo "$s1"; echo "heartbeat $h1"; echo "$s2"; echo "heartbeat $h2"
+hb() { local i h; for i in 1 2 3; do h=$(cat "$d/heartbeat" 2>/dev/null) && [ -n "$h" ] && { echo "$h"; return 0; }; sleep 0.3; done; return 1; }
 g() { sed -n "s/^$1=//p" <<<"$2"; }
+# While notifying: two observations about five seconds apart.
+snooze 3
+s1=$(show -p ActiveState -p MainPID -p InvocationID -p ControlGroup -p NotifyAccess -p WatchdogUSec \
+  -p RuntimeMaxUSec -p WatchdogTimestampMonotonic -p ExecStopPost) || fail "show 1"
+h1=$(hb) || fail "heartbeat 1"
+snooze 5
+s2=$(show -p ActiveState -p MainPID -p InvocationID -p WatchdogTimestampMonotonic) || fail "show 2"
+h2=$(hb) || fail "heartbeat 2"
+echo "$s1"; echo "heartbeat $h1"; echo "$s2"; echo "heartbeat $h2"
 inv=$(g InvocationID "$s1")
 [[ $inv =~ ^[0-9a-f]{32}$ ]] || fail "invocation '$inv'"
+UCG=$(g ControlGroup "$s1"); [ "$UCG" = "/system.slice/$u" ] || fail "control group '$UCG'"
 [ "$(g ActiveState "$s1")" = active ] && [ "$(g ActiveState "$s2")" = active ] || fail "not active while notifying"
-p1=$(g MainPID "$s1"); num "$p1" && [ $p1 -gt 0 ] && [ -d /proc/$p1 ] && [ "$(g MainPID "$s2")" = $p1 ] || fail "MainPID"
+p1=$(g MainPID "$s1"); num "$p1" && [ $p1 -gt 0 ] && [ -d /proc/$p1 ] && [ "$(g MainPID "$s2")" = "$p1" ] || fail "MainPID"
 [ "$(g InvocationID "$s2")" = "$inv" ] || fail "invocation changed"
 [ "$(g NotifyAccess "$s1")" = all ] || fail "NotifyAccess"
 [ "$(g WatchdogUSec "$s1")" = "1min 30s" ] || fail "WatchdogUSec"
-grep -q "path=/bin/bash ; argv\[\]=/bin/bash $d/post.sh" <<<"$(g ExecStopPost "$s1")" || fail "ExecStopPost"
-read hi1 hu1 <<<"$h1"; read hi2 hu2 <<<"$h2"
+[ "$(g RuntimeMaxUSec "$s1")" = "3min" ] || fail "RuntimeMaxUSec"
+[[ $(g ExecStopPost "$s1") == *"path=/bin/bash ; argv[]=/bin/bash $d/post.sh ;"* ]] || fail "ExecStopPost"
+read -r hi1 hu1 <<<"$h1"; read -r hi2 hu2 <<<"$h2"
 [ "$hi1" = "$inv" ] && [ "$hi2" = "$inv" ] || fail "heartbeat of another invocation"
 awk -v a="$hu1" -v b="$hu2" 'BEGIN { exit !(b > a) }' || fail "heartbeat not advancing"
 w1=$(g WatchdogTimestampMonotonic "$s1"); w2=$(g WatchdogTimestampMonotonic "$s2")
 num "$w1" && num "$w2" && [ $w1 -gt 0 ] && [ $w2 -gt $w1 ] || fail "watchdog timestamp not advancing ($w1, $w2)"
 
-# After notification stops (8 pings, 2 s apart): the timestamp must stop advancing.
-sleep 15
-w3=$(val WatchdogTimestampMonotonic) || fail "show 3"; sleep 6; w4=$(val WatchdogTimestampMonotonic) || fail "show 4"
+# After notification stops (8 notifications, 2 s apart): the timestamp must stop advancing.
+snooze 15
+w3=$(val WatchdogTimestampMonotonic) || fail "show 3"; snooze 6; w4=$(val WatchdogTimestampMonotonic) || fail "show 4"
 echo "after notification: $w3 $w4"
 num "$w3" && [ $w3 -ge $w2 ] && [ "$w4" = "$w3" ] || fail "watchdog timestamp still moving after notification stopped"
 [ "$(val ActiveState)" = active ] || fail "ended before the watchdog interval"
 
-# Natural expiry, about 90 s after the last accepted notification. No signal is sent by this script.
+# Natural expiry, about 90 s after the last accepted notification. This script sends no signal.
 while :; do
   a=$(val ActiveState) || fail "show during the wait"
   case $a in inactive|failed) break ;; esac
-  [ $(( $(date +%s) - t0 )) -le 200 ] || fail "still $a 200 s after start"
-  sleep 2
+  now=$(mono_cs) || fail "clock"
+  [ $((now - t0)) -le 20000 ] || fail "still $a 200 s after start"
+  snooze 2
 done
-s5=$(show -p ActiveState -p Result -p ExecMainCode -p ExecMainStatus -p MainPID -p ControlPID) || fail "show 5"
+s5=$(show -p ActiveState -p Result -p InvocationID -p ExecMainCode -p ExecMainStatus -p MainPID -p ControlPID) || fail "show 5"
 echo "$s5"
-journalctl -b -u "$u" -o short-monotonic --no-pager > "$OUT/journal.txt" || fail "journal"
-cat "$OUT/journal.txt"
-pr=$(cat "$d/post-result") || fail "no post-stop result"; echo "post-result $pr"
+[ "$(g InvocationID "$s5")" = "$inv" ] || fail "terminal record is not invocation $inv"
 [ "$(g Result "$s5")" = watchdog ] || fail "Result is not watchdog"
-case $(g ExecMainCode "$s5") in 2|3) ;; *) fail "main process not ended by a signal (ExecMainCode $(g ExecMainCode "$s5"))" ;; esac  # killed or dumped (SIGABRT)
+[ "$(g ExecMainStatus "$s5")" = 6 ] || fail "ended by signal $(g ExecMainStatus "$s5"), not SIGABRT (6)"
+case $(g ExecMainCode "$s5") in 2) want=killed ;; 3) want=dumped ;; *) fail "ExecMainCode $(g ExecMainCode "$s5")" ;; esac
 [ "$(g MainPID "$s5")" = 0 ] && [ "$(g ControlPID "$s5")" = 0 ] || fail "a process remains"
-read pi ps pc px <<<"$pr"
-[ "$pi" = "$inv" ] && [ "$ps" = watchdog ] && { [ "$pc" = killed ] || [ "$pc" = dumped ]; } || fail "post-stop result '$pr'"
-wt=$(grep -m1 -i 'watchdog timeout' "$OUT/journal.txt" | sed -n 's/^\[ *\([0-9]*\)\.\([0-9]*\)\].*/\1\2/p')
-num "$wt" || fail "no manager watchdog-timeout record"
-gap=$(( (10#$wt - w3) / 1000000 ))
-echo "watchdog timeout ${gap} s after the last accepted notification"
-[ $gap -ge 88 ] && [ $gap -le 95 ] || fail "timeout ${gap} s after the last notification, not about 90 s"
+pr=$(cat "$d/post-result") || fail "no post-stop result"; echo "post-result $pr"
+read -r pi ps pc px <<<"$pr"
+[ "$pi" = "$inv" ] && [ "$ps" = watchdog ] && [ "$pc" = "$want" ] && [ "$px" = ABRT ] || fail "post-stop result '$pr' (want $inv watchdog $want ABRT)"
+journalctl -b -u "$u" -o json --no-pager > "$OUT/journal.json" || fail "journal"
+journalctl -b -u "$u" -o short-monotonic --no-pager || fail "journal text"
+b=$(sed -n 's/^boot //p' <<<"$BEFORE")
+wt=$(python3 - "$OUT/journal.json" "$u" "$inv" "${b//-/}" <<'EOF'
+import json, re, sys
+path, unit, inv, boot = sys.argv[1:]
+msg = re.compile(r"(?:" + re.escape(unit) + r": )?Watchdog timeout \(limit ")  # the manager prefixes the unit name
+hits = []
+for line in open(path):
+    e = json.loads(line)
+    if (e.get("_PID") == "1" and e.get("UNIT") == unit and e.get("_BOOT_ID") == boot
+            and e.get("INVOCATION_ID") == inv and msg.match(str(e.get("MESSAGE", "")))):
+        hits.append(int(e["__MONOTONIC_TIMESTAMP"]))
+if len(hits) != 1:
+    sys.exit(f"{len(hits)} manager watchdog-timeout records for {unit} invocation {inv}")
+print(hits[0])
+EOF
+) || fail "manager watchdog-timeout record"
+num "$wt" || fail "watchdog-timeout timestamp '$wt'"
+gap=$((10#$wt - w3))
+echo "watchdog timeout ${gap} us after the last accepted notification"
+[ $gap -ge 88000000 ] && [ $gap -le 95000000 ] || fail "timeout $gap us after the last notification, not 88-95 s"
 
-# Cleanup, then everything as it was.
-cleanup; u=""; d=""
-after=$(state) || { echo "PREFLIGHT FAIL: state unreadable after"; exit 1; }
-echo "$after"
-[ "$after" = "$before" ] || { echo "PREFLIGHT FAIL: boot, inhibit, limits or override changed"; exit 1; }
-fullspeed || { echo "PREFLIGHT FAIL: full speed not verified after"; exit 1; }
-quiet || { echo "PREFLIGHT FAIL: a prox-fan or r11 unit, job or process is present after"; exit 1; }
-echo "PREFLIGHT PASS (evidence $OUT)"
+# Cleanup, then the production state as before.
+cleanup || fail "cleanup did not complete"
+after_check || fail "after-state check"
+COMPLETE=1
+echo "INNER COMPLETE"

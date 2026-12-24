@@ -9,7 +9,13 @@ HERE=$(cd "$(dirname "$0")" && pwd) || exit 2
 FAILS=0; N=0; ORIG_PATH=$PATH
 unset NOTIFY_SOCKET INVOCATION_ID R11_ROOT
 ok() { N=$((N + 1)); echo "ok   $1"; }
-bad() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL $1"; }
+bad() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL $1"  # evidence for an intermittent failure, fixture data only
+  [ -n "${FX:-}" ] && [ -f "$FX/.r11-fixture" ] || return 0
+  [ -f "$FX/out" ] && sed 's/^/  out| /' "$FX/out" | tail -n 15
+  [ -f "$FX/proc/uptime" ] && echo "  uptime| $(cat "$FX/proc/uptime")"
+  [ -f "$FX/run/prox-fan/guard.json" ] && echo "  guard| $(cat "$FX/run/prox-fan/guard.json")"
+  [ -f "$FX/fake/calls" ] && sed 's/^/  calls| /' "$FX/fake/calls" | tail -n 5
+  return 0; }
 check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 checkno() { local name=$1; shift; if "$@"; then bad "$name"; else ok "$name"; fi; }
 setup_fail() {  # ends the whole run (or the subshell a setup self-test runs in)
@@ -61,6 +67,9 @@ setup() {  # a fresh fixture: capped RAPL, full speed, a fresh guard, running co
 # fake systemctl; failure switches: fake/fail.show.<unit> (every show of that unit), fake/fail.state.<unit>
 D=$R11_ROOT/fake/units; F=$R11_ROOT/fake
 [ -x $F/on_systemctl ] && $F/on_systemctl "$@"
+# the guard record ages by the real monotonic clock (r11.py fresh()): refreshed here too, since every guard
+# check queries the manager first, so a slow workstation between fake-clock steps cannot make it stale
+[ -e $F/guard.live ] && $F/guard-refresh
 case $1 in
 show) shift; unit=""; props=(); value=0
   while [ $# -gt 0 ]; do case $1 in -p) props+=("$2"); shift 2;; --value) value=1; shift;; --no-pager) shift;; *) unit=$1; shift;; esac; done
@@ -112,13 +121,13 @@ read u r < $U; u=${u/./}; u=$((10#$u + cs))
 printf '%d.%02d 1.00\n' $((u / 100)) $((u % 100)) > $U.$$ && mv $U.$$ $U
 e=$(cat $EN 2>/dev/null); [[ $e =~ ^[0-9]+$ ]] && { echo $((e + $(cat $F/watts) * 10000 * cs)) > $EN.$$ && mv $EN.$$ $EN; }
 [ -e $F/hb.live ] && { echo "$(cat $F/winv) $u" > $R11_ROOT/run/hb.$$ && mv $R11_ROOT/run/hb.$$ $R11_ROOT/run/r11-watch.hb; }
-G=$R11_ROOT/run/prox-fan/guard.json
-[ -e $F/guard.live ] && python3 -c 'import json,sys,time;g=json.load(open(sys.argv[1]));g["mono"]=time.monotonic();json.dump(g,open(sys.argv[2],"w"))' $G $G.$$ && mv $G.$$ $G
+[ -e $F/guard.live ] && $F/guard-refresh
 [ -x $F/on_sleep ] && $F/on_sleep $u
 exec /usr/bin/sleep $(cat $F/realsleep)
 EOF
     cp $HERE/fixtures/caps-30-rapl.json $F/caps.json; cp $HERE/fixtures/T2b-rapl-pre-write.json $F/t2b.json
-    chmod +x $F/bin/systemctl $F/bin/prox-fan $F/bin/journalctl $F/bin/sleep
+    printf '%s\n' '#!/bin/bash' 'G=$R11_ROOT/run/prox-fan/guard.json' 'python3 -c '\''import json,sys,time;g=json.load(open(sys.argv[1]));g["mono"]=time.monotonic();json.dump(g,open(sys.argv[2],"w"))'\'' $G $G.$$ && mv $G.$$ $G' > $F/guard-refresh
+    chmod +x $F/bin/systemctl $F/bin/prox-fan $F/bin/journalctl $F/bin/sleep $F/guard-refresh
   )
   local rc=$?; [ $rc = 0 ] || setup_fail "fixture writes (status $rc)"
   export R11_ROOT=$FX R11_DIR=$HERE PATH=$F/bin:$ORIG_PATH
@@ -141,10 +150,10 @@ check "an intermediate setup failure ends the run" [ $sr = 2 ]
 check "the failure is the fixture writes" grep -q "^SETUP FAILED: fixture writes" <<<"$st"
 checkno "no test starts after a setup failure" grep -q "TESTS STARTED" <<<"$st"
 setup
-U2=$FX/unmarked; mkdir -p $U2; cp -r $FX/sys $FX/root $FX/run $FX/var $FX/fake $U2/  # complete, marker missing
-rm -f $U2/fake/calls
-snap() { (cd $U2 && find . -type f -exec sha256sum {} + | sort); }
-before=$(snap)
+U2=$FX/unmarked; mkdir -p $U2 && cp -r $FX/sys $FX/root $FX/run $FX/var $FX/fake $U2/ && rm -f $U2/fake/calls \
+  || setup_fail "unmarked copy"  # complete, marker missing
+snap() { ( set -o pipefail; cd $U2 && find . -type f -exec sha256sum {} + | sort ); }
+before=$(snap) && [ $(wc -l <<<"$before") -ge 10 ] || setup_fail "unmarked snapshot"
 bash -c "R11_ROOT=$U2; . $HERE/lib.sh; echo SOURCED" > $FX/out 2>&1; r1=$?
 check "lib refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
 check "lib refusal exits 1" [ $r1 = 1 ]
@@ -156,7 +165,8 @@ env R11_ROOT=$U2 bash $HERE/watch-post.sh > $FX/out 2>&1; r3=$?
 check "watch-post refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
 check "watch-post refusal exits 1" [ $r3 = 1 ]
 checkno "no fake command ran against the unmarked root" [ -e $U2/fake/calls ]
-check "the unmarked root is unchanged" [ "$(snap)" = "$before" ]
+after=$(snap) || setup_fail "unmarked snapshot after"
+check "the unmarked root is unchanged" [ "$after" = "$before" ]
 teardown
 
 echo "== caps_ok"
@@ -370,7 +380,9 @@ EOF
 chmod +x $FX/fake/on_systemctl
 T9 restore_power  # an operator abort right after the PL2 write
 check "inhibit after the first write stops the raise" grep -q "T9 STOP: inhibit present" $FX/out
-checkno "PL1 was never raised" grep -qx 65000000 $FX/fake/pl1.log
+check "PL1 sampled at 30 W after the PL2 write" grep -qx 30000000 $FX/fake/pl1.log
+rc=0; grep -qx 65000000 $FX/fake/pl1.log || rc=$?
+check "PL1 was never raised" [ $rc = 1 ]
 check "both limits back at 30 W" lim_is 30000000 30000000
 check "caps written before the abort" calls "abort-limits 30000000/30000000"
 teardown
@@ -419,6 +431,24 @@ setup; limits 65000000 175000000  # cooling already seen lost: the caps go on at
 ( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; PHASE=stock; COOL_LOST=1; die_first; echo "after $(cat $Z/constraint_0_power_limit_uw)/$(cat $Z/constraint_1_power_limit_uw)" ) > $FX/out 2>&1
 check "a seen cooling loss caps at once despite a full reading" grep -qx "after 30000000/30000000" $FX/out
 teardown
+LOWFAN='fan() { local c=$R11_ROOT/fake/fan.n n; n=$(( $(cat $c 2>/dev/null || echo 0) + 1 )); echo $n > $c; if [ $n -le $LOW_N ]; then echo 1500; else echo 5600; fi; }'
+setup; touch $FX/fake/hb.live; limits 65000000 175000000  # observation reads 1,500 once, then 5,600 at once
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; LOW_N=1; eval "$LOWFAN"; PHASE=stock; stock_observation ) > $FX/out 2>&1
+check "low then full at stock: stops on cooling" grep -q "T9 STOP: cooling lost at stock power (fan 1500" $FX/out
+check "low then full at stock: caps written before the abort" calls "abort-limits 30000000/30000000"
+teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000  # handback verification fails (32 low reads), then 5,600
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; LOW_N=32; eval "$LOWFAN"; PHASE=stock; STOCK_END=complete; watch_retire() { return 0; }; handback ) > $FX/out 2>&1
+check "failed handback verification stops" grep -q "T9 STOP: full speed not verified at the handback" $FX/out
+check "failed handback verification: caps before the abort" calls "abort-limits 30000000/30000000"
+checkno "failed handback verification never reports PASS" grep -q "T9 PASS" $FX/out
+teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000; rm $FX/sys/class/hwmon/hwmon0/temp1_input
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; PHASE=stock; stock_observation ) > $FX/out 2>&1  # temperature lost, cooling fine: a stop, stock power kept after verification
+check "lost temperature at stock stops" grep -q "T9 STOP: a reading lost at stock power (pkg ?" $FX/out
+check "lost temperature with cooling verified keeps stock power" lim_is 65000000 175000000
+check "lost temperature: no caps at the abort" calls "abort-limits 65000000/175000000"
+teardown
 
 echo "== T9 stock observation (power kept on heat)"
 stock() { ( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; PHASE=stock; "$@" && { DONE=1; echo "END=$STOCK_END"; } ) > $FX/out 2>&1; }
@@ -450,14 +480,14 @@ teardown
 setup; touch $FX/fake/hb.live
 printf '#!/bin/bash\n[ $1 -ge 501000 ] && echo 2000 > %s/sys/class/hwmon/hwmon1/fan1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
 ( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; restore_power && stock_observation ) > $FX/out 2>&1
-check "fan loss after the real restore stops" grep -q "T9 STOP: cooling or a reading lost at stock power" $FX/out
+check "fan loss after the real restore stops" grep -q "T9 STOP: cooling lost at stock power" $FX/out
 check "fan loss after the real restore puts the caps back" lim_is 30000000 30000000
 check "caps written before that abort (cooling lost)" calls "abort-limits 30000000/30000000"
 teardown
 setup; touch $FX/fake/hb.live; limits 65000000 175000000
 printf '#!/bin/bash\n[ $1 -ge 501000 ] && echo 2000 > %s/sys/class/hwmon/hwmon1/fan1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
 stock stock_observation
-check "fan loss at stock power stops" grep -q "T9 STOP: cooling or a reading lost at stock power" $FX/out
+check "fan loss at stock power stops" grep -q "T9 STOP: cooling lost at stock power" $FX/out
 check "fan loss puts the caps back" lim_is 30000000 30000000
 teardown
 setup; touch $FX/fake/hb.live; limits 65000000 175000000
@@ -483,7 +513,7 @@ check "intermittent fan speed is not full speed: caps back" lim_is 30000000 3000
 teardown
 setup; touch $FX/fake/hb.live; limits 65000000 175000000; echo 30000 > $FX/sys/class/hwmon/hwmon1/fan1_input
 stock stock_observation  # an implausible reading at stock power
-check "implausible fan reading stops at stock power" grep -q "T9 STOP: cooling or a reading lost" $FX/out
+check "implausible fan reading stops at stock power" grep -q "T9 STOP: cooling lost at stock power" $FX/out
 check "implausible fan reading puts the caps back at once" calls "abort-limits 30000000/30000000"
 teardown
 setup; touch $FX/fake/hb.live $FX/fake/abort.fail; limits 65000000 175000000; echo "T operator" > $FX/var/lib/prox-fan/inhibit
@@ -500,7 +530,6 @@ echo "== T9 capped period (monotonic)"
 setup; touch $FX/fake/hb.live $FX/fake/guard.live
 T9 capped_stability; cr=$?
 check "capped period passes (exit 0)" [ $cr = 0 ]
-[ $cr = 0 ] || { echo "DIAG capped period:"; cat $FX/out; cat $FX/run/prox-fan/guard.json; echo; cat $FX/proc/uptime; }
 check "capped period ran 300 s" grep -q "last-minute mean 500 dC, 30[0-9] s" $FX/out
 teardown
 setup; touch $FX/fake/hb.live $FX/fake/guard.live

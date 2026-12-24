@@ -406,6 +406,14 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   attended listening is recorded. A fail (exit 2) or incomplete (exit 4) stops control and verifies recovery
   before reporting. The verdict line is written last, after every check; the helper reports only the numerical
   criteria.
+- **After a T6 FAIL or INCOMPLETE** (review 18, condition 6): T8 and T7 are skipped. `t6r11.sh` has already stopped
+  control and verified every recovery; the guard and the watcher are still running. The supervised close is then
+  `t9r11.sh` alone: it takes the last controller invocation as recorded, requires it settled and no inhibit, holds
+  5 min at the 30/30 W caps and full speed, disarms the guard (its acknowledged retirement), restores the
+  pre-session configuration and the recorded power limits as verified above, observes stock power and retires the
+  watcher through the acknowledged close. Any stop on that path (an unexpected inhibit, a recovery not verified, a
+  guard emergency) is the abnormal stop: T9 runs `prox-fan abort`, the caps rule above applies, and the handback
+  follows the guard-emergency and failed-handback procedures below with the operator.
 - **T8r11** (`t8.sh a|b|c|d`): a SIGKILL (Result=signal, status 9), b SIGSTOP (Result=watchdog and the timeout
   record), c clean stop, d broken config (backup verified first, restored byte for byte on any exit, status 6).
   Each: recovery verified for that invocation (status record and journal), no inhibit, ownership released,
