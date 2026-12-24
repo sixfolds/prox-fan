@@ -13,8 +13,8 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   correction round is required. The supervised session still needs its own approval and entry conditions.
 - **`fan` command (operator request, 2026-12-24):** `bin/fan` shows the status and changes curve settings. It is
   separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
-  passing with revisions 10 and 11. Not installed on the host yet. Reviews 22-23 allowed installing it for
-  status; their findings are fixed. No `fan set` until the supervised session is complete.
+  passing with revisions 10 and 11. Installed on the host 2026-12-24 with the
+  operator's yes; `fan` and `fan settings` read the real hardware correctly with revision 10 (reviews 22-24). No `fan set` until the supervised session is complete.
 - **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
@@ -22,6 +22,10 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   the fixture.
 
 ## Hardware test history
+
+Watcher preflight, 2026-12-24 11:36 UTC, reviewed hash verified on the host: **PASS**. systemd ended the test unit
+90.1 s after its last notification (SIGABRT, result `watchdog`), the stop hook ran for the same invocation, cleanup
+was complete, and the inhibit, power limits, override and fan speed were unchanged.
 
 Revision 10, supervised session 2026-12-24 (30 W power caps, the host's workstation VM running):
 
@@ -75,7 +79,5 @@ is a real qualification attempt that may fail.
 
 ## Next
 
-1. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
-   operator's yes; hash checked on the host first).
-2. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
-3. Results recorded here.
+1. The supervised session (needs the operator's separate yes and the review 21 entry conditions): start, T6 (30 min, attended listening), T8a-d, T7, T9.
+2. Results recorded here.
