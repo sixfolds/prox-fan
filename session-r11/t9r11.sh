@@ -14,11 +14,11 @@ STEP=T9; . ${R11_DIR:-/root/r11}/lib.sh
 STOCK_STOP_C=${STOCK_STOP_C:-92}
 PHASE=capped  # capped -> raising (power state unverified) -> stock (verified stock power)
 caps_write() { { echo $CAP_UW > $Z/constraint_0_power_limit_uw; } 2>/dev/null; { echo $CAP_UW > $Z/constraint_1_power_limit_uw; } 2>/dev/null; }
-CAPPED=0
+CAPPED=0; COOL_LOST=0  # COOL_LOST: a stop because cooling was seen lost; never retried before the caps
 die_first() {  # at once, before the abort, no logging; both writes always attempted
   case $PHASE in
   raising) caps_write; CAPPED=1 ;;
-  stock) fullspeed_now || { caps_write; CAPPED=1; } ;;
+  stock) if [ $COOL_LOST = 1 ] || ! fullspeed_now; then caps_write; CAPPED=1; fi ;;
   esac
   return 0
 }
@@ -50,7 +50,7 @@ close_control() {
 
 supervised() {  # the watcher fresh and no inhibit (operator or watcher abort)
   watch_ok || die "watcher heartbeat lost"
-  [ ! -e $I ] || die "inhibit present: $(cat $I)"
+  [ ! -e $I ] || die "inhibit present (kept in $I)"  # read only after the protective writes: review_inhibit
 }
 
 capped_stability() {  # 300 s by the monotonic clock, a sample every 10 s; first and last minute means within 2.0 C
@@ -97,6 +97,7 @@ restore_power() {  # sets L S W1B2
   now1b2=$(py msr-1b2 $MSR) || die "0x1B2 read"
   [ "$now1b2" = "$W1B2" ] || die "0x1B2 $now1b2 differs from the record"
   supervised; fullspeed_now || die "full speed lost while raising power"
+  supervised  # again after that reading: a stop during it is still a stop in the unverified transition
   PHASE=stock
   echo "0x1B2=$now1b2 recorded $W1B2" | tee $E/T9r11-1b2.txt || die "evidence write"
 }
@@ -109,7 +110,7 @@ stock_observation() {  # 300 s by the monotonic clock, a sample every 2 s; sets 
     supervised
     t=$(pkg) || t=""; f=$(fan) || f=""; o=$(cat $O 2>/dev/null) || o=""; now=$(uptime_cs) || now=""
     num "$t" && num "$f" && num "$now" && [ "$o" = Enabled ] && [ $f -ge $FULL_RPM ] \
-      || die "cooling or a reading lost at stock power (pkg ${t:-?} fan ${f:-?} override ${o:-?})"
+      || { COOL_LOST=1; die "cooling or a reading lost at stock power (pkg ${t:-?} fan ${f:-?} override ${o:-?})"; }
     [ $t -lt $lo ] && lo=$t; [ $t -gt $hi ] && hi=$t
     if [ $t -ge $STOCK_STOP_C ]; then
       hot=${hot:-$now}
@@ -136,10 +137,14 @@ main() {
   echo "5 min at stock power and full speed (observation; ends early at ${STOCK_STOP_C} C for 10 s, power kept)"; stock_observation
   [ "$(systemctl is-enabled prox-fan 2>/dev/null)" = disabled ] || die "prox-fan not disabled at boot"
   echo "prox-fan at boot: disabled"
+  handback
+}
+handback() {
   supervised
   watch_retire || die "watcher close"
   [ ! -e $I ] || die "inhibit after the watcher close"
   fullspeed || die "full speed not verified at the handback"
+  [ ! -e $I ] || die "inhibit at the handback"
   pass "(stock power restored and kept; $STOCK_END; no stock-power qualification claimed)"
 }
 [ -n "${R11_SOURCE_ONLY:-}" ] || main "$@"

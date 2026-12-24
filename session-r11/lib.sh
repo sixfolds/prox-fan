@@ -42,14 +42,20 @@ die() {
 _on_exit() { local rc=$?; [ $DONE = 1 ] && return; die "unexpected exit (status $rc)"; }
 arm() { trap _on_exit EXIT; trap 'die "signal"' INT TERM HUP; }
 
-fullspeed() {  # FanCtrlOvrd Enabled and 3 consecutive plausible readings at full speed, 1 s apart, within 30 s
-  local i f n=0
-  for i in $(seq 30); do
+fullspeed() {  # FanCtrlOvrd Enabled and 3 consecutive plausible full-speed readings >= 1 s apart, the third
+  # completed within 30 s (monotonic) of the start, as the controller verifies; an unreadable clock or failed sleep fails
+  local f n=0 t0 now last=""
+  t0=$(uptime_cs) || return 1
+  while :; do
     [ "$(cat $O 2>/dev/null)" = Enabled ] || return 1
-    if f=$(fan) && [ $f -ge $FULL_RPM ]; then n=$((n + 1)); [ $n -ge 3 ] && return 0; else n=0; fi
-    nap 1
+    f=$(fan) || f=0
+    now=$(uptime_cs) || return 1
+    [ $((now - t0)) -le 3000 ] || return 1
+    [ -z "$last" ] || [ $((now - last)) -ge 100 ] || return 1
+    last=$now
+    if [ $f -ge $FULL_RPM ]; then n=$((n + 1)); [ $n -ge 3 ] && return 0; else n=0; fi
+    nap 1 || return 1
   done
-  return 1
 }
 fullspeed_now() { local f; [ "$(cat $O 2>/dev/null)" = Enabled ] && f=$(fan) && [ $f -ge $FULL_RPM ]; }  # one reading
 caps_ok() {  # every RAPL field as T2b recorded it except the package limits, which are exactly 30/30 W

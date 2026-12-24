@@ -131,17 +131,19 @@ class TestAdmitted(Base):
         self.assertTrue(r11.admitted(load, ctl, "1000", "8"))
 
     def test_no_admission_or_trip_before_it_fails(self):
-        trip = self.journal("c", ("ending: 71C >= hot_c: full speed", 3000))
-        ok = self.journal("l", ("workers started 8", 2000))
-        self.assertFalse(r11.admitted(self.journal("l", ("not safe to start", 2000)), trip, "1000", "8"))
-        self.assertFalse(r11.admitted(self.journal("l", ("workers not started", 2000)), trip, "1000", "8"))
-        self.assertFalse(r11.admitted(self.journal("l", ("workers started 4", 2000)), trip, "1000", "8"))
-        self.assertFalse(r11.admitted(self.journal("l", ("workers started 8", 900)), trip, "1000", "8"))  # before start
+        trip = self.journal("trip", ("ending: 71C >= hot_c: full speed", 3000))
+        ok = self.journal("ok", ("workers started 8", 2000))
+        self.assertTrue(r11.admitted(ok, trip, "1000", "8"))  # the valid pair, unchanged by the cases below
+        self.assertFalse(r11.admitted(self.journal("l1", ("not safe to start", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l2", ("workers not started", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l3", ("workers started 4", 2000)), trip, "1000", "8"))
+        self.assertFalse(r11.admitted(self.journal("l4", ("workers started 8", 900)), trip, "1000", "8"))  # before start
         self.assertFalse(r11.admitted(ok, trip, "0", "8"))  # no start time
-        self.assertFalse(r11.admitted(ok, self.journal("e", ("ending: 71C >= hot_c: full speed", 1500)), "1000", "8"))
-        for msg in ("71C >= hot_c: full speed", "ending: stopped", "ending: 71C >= hot_c: full speed (x)"):
+        self.assertFalse(r11.admitted(ok, self.journal("early", ("ending: 71C >= hot_c: full speed", 1500)), "1000", "8"))
+        for i, msg in enumerate(("71C >= hot_c: full speed", "ending: stopped", "ending: 71C >= hot_c: full speed (x)")):
             with self.subTest(msg=msg):
-                self.assertFalse(r11.admitted(ok, self.journal("c", (msg, 3000)), "1000", "8"))
+                self.assertFalse(r11.admitted(ok, self.journal(f"m{i}", (msg, 3000)), "1000", "8"))
+        self.assertTrue(r11.admitted(ok, trip, "1000", "8"))
 
 
 def cycles(n, inv="c" * 32, verify=10, rpm=lambda i: 2000, target=2000, mono=lambda i: 1000.0 + i, edits=None):

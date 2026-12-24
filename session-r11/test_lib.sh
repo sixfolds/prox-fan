@@ -6,7 +6,7 @@
 # requested time, so every timing rule runs on controlled simulated time. Nothing outside the fixture root is
 # written. Usage: bash test_lib.sh   (exit 0 = all pass; the last line is "N of N script fixture checks passed")
 HERE=$(cd "$(dirname "$0")" && pwd) || exit 2
-FAILS=0; N=0; ORIG_PATH=$PATH; ORIG_TMP=${TMPDIR:-/tmp}
+FAILS=0; N=0; ORIG_PATH=$PATH
 unset NOTIFY_SOCKET INVOCATION_ID R11_ROOT
 ok() { N=$((N + 1)); echo "ok   $1"; }
 bad() { N=$((N + 1)); FAILS=$((FAILS + 1)); echo "FAIL $1"; }
@@ -136,20 +136,27 @@ L() { bash -c ". $HERE/lib.sh; $1"; }  # a lib.sh expression in a fresh shell
 W() { INVOCATION_ID=$WINV timeout $1 bash $HERE/watch-r11.sh > $FX/watch.log 2>&1; }
 
 echo "== fixture isolation"
-( FX_BREAK=1 setup; echo "TESTS STARTED" ) > $ORIG_TMP/r11-setup-selftest.txt 2>&1; sr=$?
+st=$( ( FX_BREAK=1 setup; echo "TESTS STARTED" ) 2>&1 ); sr=$?
 check "an intermediate setup failure ends the run" [ $sr = 2 ]
-checkno "no test starts after a setup failure" grep -q "TESTS STARTED" $ORIG_TMP/r11-setup-selftest.txt
-rm -f $ORIG_TMP/r11-setup-selftest.txt
+check "the failure is the fixture writes" grep -q "^SETUP FAILED: fixture writes" <<<"$st"
+checkno "no test starts after a setup failure" grep -q "TESTS STARTED" <<<"$st"
 setup
-U2=$FX/unmarked; mkdir -p $U2; cp -r $FX/sys $FX/root $FX/run $U2/  # a complete root, only the marker missing
-bash -c "R11_ROOT=$U2; . $HERE/lib.sh; echo SOURCED" > $FX/out 2>&1
+U2=$FX/unmarked; mkdir -p $U2; cp -r $FX/sys $FX/root $FX/run $FX/var $FX/fake $U2/  # complete, marker missing
+rm -f $U2/fake/calls
+snap() { (cd $U2 && find . -type f -exec sha256sum {} + | sort); }
+before=$(snap)
+bash -c "R11_ROOT=$U2; . $HERE/lib.sh; echo SOURCED" > $FX/out 2>&1; r1=$?
 check "lib refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
+check "lib refusal exits 1" [ $r1 = 1 ]
 checkno "lib never sourced into an unmarked root" grep -q SOURCED $FX/out
-env R11_ROOT=$U2 bash $HERE/caps.sh 30 > $FX/out 2>&1
+env R11_ROOT=$U2 bash $HERE/caps.sh 30 > $FX/out 2>&1; r2=$?
 check "caps.sh refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
-env R11_ROOT=$U2 bash $HERE/watch-post.sh > $FX/out 2>&1
+check "caps.sh refusal exits 1" [ $r2 = 1 ]
+env R11_ROOT=$U2 bash $HERE/watch-post.sh > $FX/out 2>&1; r3=$?
 check "watch-post refuses an unmarked root" grep -qx "R11_ROOT $U2 is not a fixture root" $FX/out
-checkno "nothing written into the unmarked root" calls "abort"
+check "watch-post refusal exits 1" [ $r3 = 1 ]
+checkno "no fake command ran against the unmarked root" [ -e $U2/fake/calls ]
+check "the unmarked root is unchanged" [ "$(snap)" = "$before" ]
 teardown
 
 echo "== caps_ok"
@@ -353,11 +360,18 @@ check "no raise with an inhibit" lim_is 30000000 30000000
 teardown
 
 setup; touch $FX/fake/hb.live
-printf '#!/bin/bash\n[ "$(cat %s/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw)" = 175000000 ] && echo "T operator" > %s/var/lib/prox-fan/inhibit; exit 0\n' $FX $FX > $FX/fake/on_systemctl
+cat > $FX/fake/on_systemctl <<EOF
+#!/bin/bash
+Z=$FX/sys/class/powercap/intel-rapl:0
+echo "\$(cat \$Z/constraint_0_power_limit_uw)" >> $FX/fake/pl1.log
+[ "\$(cat \$Z/constraint_1_power_limit_uw)" = 175000000 ] && echo "T operator" > $FX/var/lib/prox-fan/inhibit
+exit 0
+EOF
 chmod +x $FX/fake/on_systemctl
 T9 restore_power  # an operator abort right after the PL2 write
 check "inhibit after the first write stops the raise" grep -q "T9 STOP: inhibit present" $FX/out
-check "PL1 never raised, both limits back at 30 W" lim_is 30000000 30000000
+checkno "PL1 was never raised" grep -qx 65000000 $FX/fake/pl1.log
+check "both limits back at 30 W" lim_is 30000000 30000000
 check "caps written before the abort" calls "abort-limits 30000000/30000000"
 teardown
 setup; touch $FX/fake/hb.live $FX/fake/rapl.stopwatch  # the watcher ends during the comparison
@@ -365,6 +379,45 @@ T9 restore_power
 check "watcher loss during the comparison stops" grep -q "T9 STOP: watcher heartbeat lost" $FX/out
 check "watcher loss in the transition puts the caps back" lim_is 30000000 30000000
 check "caps written before that abort" calls "abort-limits 30000000/30000000"
+teardown
+
+setup; touch $FX/fake/hb.live  # an inhibit after the first post-comparison check, before stock is taken as verified
+cat > $FX/fake/on_systemctl <<EOF
+#!/bin/bash
+Z=$FX/sys/class/powercap/intel-rapl:0
+[ "\$(cat \$Z/constraint_0_power_limit_uw)" = 65000000 ] || exit 0
+n=\$(( \$(cat $FX/fake/n 2>/dev/null || echo 0) + 1 )); echo \$n > $FX/fake/n
+[ \$n = 3 ] && echo "T operator" > $FX/var/lib/prox-fan/inhibit
+exit 0
+EOF
+chmod +x $FX/fake/on_systemctl
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; restore_power && { DONE=1; echo "PHASE=$PHASE"; } ) > $FX/out 2>&1
+check "inhibit before stock is verified stops in the transition" grep -q "T9 STOP: inhibit present" $FX/out
+checkno "stock phase never entered" grep -q "PHASE=stock" $FX/out
+check "caps back before that abort" calls "abort-limits 30000000/30000000"
+check "both limits back at 30 W (transition)" lim_is 30000000 30000000
+teardown
+setup; touch $FX/fake/hb.live; limits 65000000 175000000; echo inactive > $FX/fake/units/prox-fan/ActiveState
+printf '#!/bin/bash\necho "T operator" > %s/var/lib/prox-fan/inhibit\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; arm; PHASE=stock; STOCK_END=complete; watch_retire() { return 0; }; handback ) > $FX/out 2>&1
+check "inhibit during the handback verification stops" grep -q "T9 STOP: inhibit at the handback" $FX/out
+checkno "inhibit during the handback never reports PASS" grep -q "T9 PASS" $FX/out
+teardown
+FS() { ( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; fullspeed && echo FULL || echo NOTFULL ) > $FX/out 2>&1; }
+setup  # third qualifying reading after the 30 s deadline (one slow sleep of 40 s)
+printf '#!/bin/bash\nU=%s/proc/uptime; c=%s/fake/n; n=$(( $(cat $c 2>/dev/null || echo 0) + 1 )); echo $n > $c\n[ $n = 2 ] && { read u r < $U; u=${u/./}; u=$((10#$u + 4000)); printf "%%d.%%02d 1.00\\n" $((u / 100)) $((u %% 100)) > $U; }\nexit 0\n' $FX $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+FS; check "third reading past the 30 s deadline is not full speed" grep -qx NOTFULL $FX/out
+teardown
+setup  # good, good, then low from the third reading on
+printf '#!/bin/bash\nc=%s/fake/n; n=$(( $(cat $c 2>/dev/null || echo 0) + 1 )); echo $n > $c\n[ $n -ge 2 ] && echo 1500 > %s/sys/class/hwmon/hwmon1/fan1_input; exit 0\n' $FX $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+FS; check "two good readings then low is not full speed" grep -qx NOTFULL $FX/out
+teardown
+setup  # three good readings in time
+FS; check "three good readings in time is full speed" grep -qx FULL $FX/out
+teardown
+setup; limits 65000000 175000000  # cooling already seen lost: the caps go on at once, though the fan now reads full
+( R11_SOURCE_ONLY=1; . $HERE/t9r11.sh; PHASE=stock; COOL_LOST=1; die_first; echo "after $(cat $Z/constraint_0_power_limit_uw)/$(cat $Z/constraint_1_power_limit_uw)" ) > $FX/out 2>&1
+check "a seen cooling loss caps at once despite a full reading" grep -qx "after 30000000/30000000" $FX/out
 teardown
 
 echo "== T9 stock observation (power kept on heat)"
@@ -447,6 +500,7 @@ echo "== T9 capped period (monotonic)"
 setup; touch $FX/fake/hb.live $FX/fake/guard.live
 T9 capped_stability; cr=$?
 check "capped period passes (exit 0)" [ $cr = 0 ]
+[ $cr = 0 ] || { echo "DIAG capped period:"; cat $FX/out; cat $FX/run/prox-fan/guard.json; echo; cat $FX/proc/uptime; }
 check "capped period ran 300 s" grep -q "last-minute mean 500 dC, 30[0-9] s" $FX/out
 teardown
 setup; touch $FX/fake/hb.live $FX/fake/guard.live
