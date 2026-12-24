@@ -8,10 +8,10 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   full speed (about 5,600 RPM); nothing of this project is running.
 - **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
   telemetry, and a rebuilt supervised test session.
-- **Last review:** review 19, CHANGES REQUIRED, no P0 (findings 195-198); it approved the close procedure after a
-  failed T6. Fixes made; review 20 next.
-- **Offline results (review 19 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
-  checks, all passing on the workstation and in CI on Linux with no skips. T0 on the host requires exactly these
+- **Last review:** review 20, CHANGES REQUIRED, no P0 (findings 199-201). Fixes made; review 21 next.
+- **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
+  checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
+  no test skipped. T0 on the host requires exactly these
   totals. The earlier intermittent workstation failures were the fake guard record ageing in real time; fixed in
   the fixture.
 
@@ -55,6 +55,7 @@ is a real qualification attempt that may fail.
 | 17 | CHANGES REQUIRED | approved putting the watcher preflight to the operator; T9 decision points, full-speed deadline, carried cooling loss, fixture hygiene |
 | 18 | CHANGES REQUIRED | handback carried loss, cooling vs other reading failures, test hardening; preflight script cleanup, state, quiescence and termination evidence |
 | 19 | CHANGES REQUIRED | approved the T6 close procedure; preflight interruption and quiescence, PL1 sample at injection |
+| 20 | CHANGES REQUIRED | preflight cleanup must keep the stop hook on any contradictory manager evidence; heartbeat record; grep status |
 
 ## Decisions
 
@@ -64,7 +65,7 @@ is a real qualification attempt that may fail.
 
 ## Next
 
-1. Review 20 of the review-19 fixes (195-198) and the revised preflight script.
+1. Review 21 of the review-20 fixes (199-201) and the revised preflight script.
 2. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
    operator's yes).
 3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.

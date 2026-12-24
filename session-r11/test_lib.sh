@@ -374,6 +374,7 @@ cat > $FX/fake/on_systemctl <<EOF
 #!/bin/bash
 Z=$FX/sys/class/powercap/intel-rapl:0
 a=\$(cat \$Z/constraint_0_power_limit_uw) && b=\$(cat \$Z/constraint_1_power_limit_uw) || { echo "read failed" >> $FX/fake/pl1.log; exit 0; }
+[[ \$a =~ ^[0-9]+\$ ]] && [[ \$b =~ ^[0-9]+\$ ]] || { echo "read failed (non-numeric)" >> $FX/fake/pl1.log; exit 0; }
 echo "\$a" >> $FX/fake/pl1.log
 [ "\$b" = 175000000 ] && { echo "inject \$a/\$b" >> $FX/fake/pl1.log; echo "T operator" > $FX/var/lib/prox-fan/inhibit; }
 exit 0
@@ -381,8 +382,9 @@ EOF
 chmod +x $FX/fake/on_systemctl
 T9 restore_power  # an operator abort right after the PL2 write
 check "inhibit after the first write stops the raise" grep -q "T9 STOP: inhibit present" $FX/out
-check "the sample at the injection is 30 W / 175 W" grep -qx "inject 30000000/175000000" $FX/fake/pl1.log
-checkno "no failed limit read in the hook" grep -q "read failed" $FX/fake/pl1.log
+check "the first sample at the injection is 30 W / 175 W" [ "$(grep -m1 '^inject ' $FX/fake/pl1.log)" = "inject 30000000/175000000" ]
+rc=0; grep -q "read failed" $FX/fake/pl1.log || rc=$?
+check "no failed or non-numeric limit read in the hook" [ $rc = 1 ]
 rc=0; grep -qx 65000000 $FX/fake/pl1.log || rc=$?
 check "PL1 was never raised" [ $rc = 1 ]
 check "both limits back at 30 W" lim_is 30000000 30000000

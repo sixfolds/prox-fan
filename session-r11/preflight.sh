@@ -92,44 +92,51 @@ show() { systemctl show "$u" "$@" --no-pager; }
 val() { show -p "$1" --value; }
 owned() { local x; x=$(val ExecStart) && [[ $x == *"argv[]=/bin/bash $d/ping.sh"* ]]; }
 
-cleanup() {  # once, not interruptible; returns 0 only if the test unit is positively gone and only this script's
-  # files were removed; while the unit may survive, its scripts are kept
+gone_now() {  # one positive, consistent view that the test unit is gone; prints why not; any failed query is "not gone"
+  local ls l j e
+  ls=$(val LoadState) || { echo "LoadState query failed"; return 1; }
+  [ "$ls" = not-found ] || { echo "LoadState $ls"; return 1; }
+  l=$(systemctl list-units --all --no-legend --plain "$u") || { echo "unit list failed"; return 1; }
+  [ -z "$l" ] || { echo "still listed"; return 1; }
+  j=$(systemctl list-jobs --no-legend) || { echo "job list failed"; return 1; }
+  [[ $j != *"$u"* ]] || { echo "a job remains"; return 1; }
+  if [ -e "$CG$UCG" ]; then
+    e=$(grep '^populated ' "$CG$UCG/cgroup.events") || { echo "cgroup unreadable"; return 1; }
+    [ "$e" = "populated 0" ] || { echo "cgroup populated"; return 1; }
+  fi
+  return 0
+}
+cleanup() {  # once, not interruptible. The scripts and directory are removed only on a positive, consistent view
+  # that the test unit is gone (gone_now, the same decision whether or not ownership was established); otherwise
+  # they are kept for a unit that may still need its stop hook. Returns 0 only if everything succeeded.
   trap '' INT TERM HUP
   [ $CLEANED = 0 ] || return "$CLEANED_RC"
   CLEANED=1; CLEANED_RC=1
-  local ok=0 i ls l j f gone=0 keep=0
-  if [ $OWNED = 0 ] && [ $CREATING = 1 ]; then  # creation may have happened: reconcile before deciding
-    for i in 1 2 3 4 5; do owned && { OWNED=1; break; }; ls=$(val LoadState) && [ "$ls" = not-found ] && break; sleep 1 || break; done
-    [ $OWNED = 1 ] || { ls=$(val LoadState) && [ "$ls" = not-found ]; } || { echo "CLEANUP: $u exists but is not positively this script's"; ok=1; keep=1; }
+  local ok=0 i f why remove=0 kept=""
+  if [ -n "$u" ] && [ $OWNED = 0 ] && [ $CREATING = 1 ]; then  # creation may have happened: reconcile first
+    for i in 1 2 3 4 5; do owned && { OWNED=1; break; }; gone_now > /dev/null && break; sleep 1 || break; done
   fi
-  if [ $OWNED = 1 ]; then
+  if [ -n "$u" ] && [ $OWNED = 1 ]; then
     systemctl stop "$u" || { echo "CLEANUP: stop $u failed"; ok=1; }
-    ls=$(val LoadState) || { echo "CLEANUP: $u unreadable"; ok=1; }
-    if [ "${ls:-}" != not-found ]; then systemctl reset-failed "$u" || { echo "CLEANUP: reset-failed $u failed"; ok=1; }; fi
-    for i in $(seq 30); do ls=$(val LoadState) && [ "$ls" = not-found ] && break; sleep 1 || { echo "CLEANUP: sleep failed"; break; }; done
-    if [ "${ls:-}" = not-found ]; then gone=1; else echo "CLEANUP: $u still loaded ($ls)"; ok=1; keep=1; fi
-    l=$(systemctl list-units --all --no-legend --plain "$u") && [ -z "$l" ] || { echo "CLEANUP: $u listed or list failed"; ok=1; }
-    j=$(systemctl list-jobs --no-legend) || { echo "CLEANUP: job list failed"; ok=1; j=""; }
-    [[ $j != *"$u"* ]] || { echo "CLEANUP: a job for $u remains"; ok=1; }
-    if [ -n "$UCG" ] && [ -e "$CG$UCG" ]; then
-      [ "$(grep '^populated ' "$CG$UCG/cgroup.events" 2>/dev/null)" = "populated 0" ] || { echo "CLEANUP: $UCG populated or unreadable"; ok=1; keep=1; }
-    fi
+    why=$(gone_now) || { systemctl reset-failed "$u" || { echo "CLEANUP: reset-failed $u failed"; ok=1; }; }
+    for i in $(seq 30); do why=$(gone_now) && break; sleep 1 || { echo "CLEANUP: sleep failed"; break; }; done
   fi
-  [ -z "$UCG" ] || [ ! -e "$CG$UCG" ] || [ $OWNED = 1 ] || { echo "CLEANUP: $UCG exists"; ok=1; keep=1; }
+  if [ -z "$u" ] || [ $CREATING = 0 ]; then remove=1  # no unit was ever started
+  elif why=$(gone_now); then remove=1
+  else echo "CLEANUP: $u not positively gone ($why)"; ok=1
+  fi
   if [ -n "$d" ]; then
     if [[ $d == /run/r11-preflight-* ]] && [ -d "$d" ] && [ -O "$d" ] && [ ! -L "$d" ]; then
-      local kept=""
       for f in heartbeat post-result; do
         [ ! -e "$d/$f" ] || cp -p "$d/$f" "$OUT/" || { echo "CLEANUP: evidence copy of $f failed; original kept"; ok=1; kept="$kept $f"; }
       done
-      if [ $keep = 1 ]; then echo "CLEANUP: $d kept (the test unit may still need its scripts)"
-      else
+      if [ $remove = 1 ]; then
         for f in ping.sh post.sh heartbeat heartbeat.new post-result; do
           [[ " $kept " == *" $f "* ]] && continue
           [ ! -e "$d/$f" ] || rm -f -- "$d/$f" || { echo "CLEANUP: rm $f failed"; ok=1; }
         done
         [ -n "$kept" ] || rmdir -- "$d" || { echo "CLEANUP: $d not removed"; ok=1; }
-      fi
+      else echo "CLEANUP: $d kept (the test unit may still need its scripts)"; fi
     else echo "CLEANUP: $d is not this script's directory; left"; ok=1; fi
   fi
   CLEANED_RC=$ok; return $ok
@@ -221,9 +228,10 @@ p1=$(g MainPID "$s1"); num "$p1" && [ $p1 -gt 0 ] && [ -d /proc/$p1 ] && [ "$(g 
 [ "$(g WatchdogUSec "$s1")" = "1min 30s" ] || fail "WatchdogUSec"
 [ "$(g RuntimeMaxUSec "$s1")" = "3min" ] || fail "RuntimeMaxUSec"
 [[ $(g ExecStopPost "$s1") == *"path=/bin/bash ; argv[]=/bin/bash $d/post.sh ;"* ]] || fail "ExecStopPost"
-read -r hi1 hu1 hx1 <<<"$h1"; read -r hi2 hu2 hx2 <<<"$h2"
+hre='^[0-9a-f]{32} [0-9]+\.[0-9]{2}$'  # the whole record, one line: nothing before, after or below it
+[[ $h1 =~ $hre ]] && [[ $h2 =~ $hre ]] || fail "malformed heartbeat ('$h1', '$h2')"
+read -r hi1 hu1 <<<"$h1"; read -r hi2 hu2 <<<"$h2"
 [ "$hi1" = "$inv" ] && [ "$hi2" = "$inv" ] || fail "heartbeat of another invocation"
-[[ $hu1 =~ ^[0-9]+\.[0-9]{2}$ ]] && [[ $hu2 =~ ^[0-9]+\.[0-9]{2}$ ]] && [ -z "$hx1" ] && [ -z "$hx2" ] || fail "malformed heartbeat ('$h1', '$h2')"
 awk -v a="$hu1" -v b="$hu2" 'BEGIN { exit !(b > a) }' || fail "heartbeat not advancing"
 w1=$(g WatchdogTimestampMonotonic "$s1"); w2=$(g WatchdogTimestampMonotonic "$s2")
 num "$w1" && num "$w2" && [ $w1 -gt 0 ] && [ $w2 -gt $w1 ] || fail "watchdog timestamp not advancing ($w1, $w2)"
