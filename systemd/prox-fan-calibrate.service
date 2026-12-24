@@ -1,0 +1,19 @@
+[Unit]
+Description=prox-fan calibration: states 2, 1, 2, 1, then proven EC handback (needs a passing probe)
+ConditionPathExists=!/var/lib/prox-fan/inhibit
+Conflicts=prox-fan.service prox-fan-probe.service
+After=prox-fan.service prox-fan-probe.service
+# Fails at once unless the guard is already running; never starts it.
+Requisite=prox-fan-guard.service
+After=prox-fan-guard.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/prox-fan calibrate
+# Recovery is skipped only for a clean exit 0 whose record names this invocation and proves handback.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && /usr/local/sbin/prox-fan result-ok calibrate || /usr/local/sbin/prox-fan restore'
+RuntimeMaxSec=240
+TimeoutStopSec=90
+RuntimeDirectory=prox-fan
+RuntimeDirectoryPreserve=yes
+StateDirectory=prox-fan

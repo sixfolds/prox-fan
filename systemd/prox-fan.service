@@ -1,0 +1,25 @@
+[Unit]
+Description=prox-fan temperature-driven fan curve (Dell SMM)
+After=systemd-modules-load.service
+# Faults and aborts write this file. Start with `prox-fan resume`, never automatically.
+ConditionPathExists=!/var/lib/prox-fan/inhibit
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/sbin/prox-fan run
+# After every end, crash and watchdog kill included: highest state, EC auto, FanCtrlOvrd Enabled, verified;
+# if not verified it writes the inhibit file.
+ExecStopPost=/usr/local/sbin/prox-fan restore
+# Any end leaves full speed on. Only an operator (`prox-fan resume`) returns to curve control.
+Restart=no
+WatchdogSec=15
+TimeoutStartSec=60
+TimeoutStopSec=90
+TimeoutAbortSec=20
+RuntimeDirectory=prox-fan
+RuntimeDirectoryPreserve=yes
+StateDirectory=prox-fan
+
+[Install]
+WantedBy=multi-user.target

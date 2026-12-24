@@ -1,0 +1,2017 @@
+#!/usr/bin/python3
+"""prox-fan: temperature-driven fan curve for prox (Dell OptiPlex Micro Plus 7010) on Proxmox VE / Debian.
+
+Dell SMM offers fixed fan states only (1 and 2 are used; 0 may stop the fan). The controller computes a smooth
+target RPM from a curve and realises it by sigma-delta modulation between the two calibrated states (or stepped,
+with hysteresis). It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
+on by anyone, or any fault, goes to the one safe state: highest state and EC automatic control (only if prox-fan
+may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
+`prox-fan resume` (an operator) starts curve control again, through the service.
+
+Manual ownership is tracked in OWNER, written before any manual command: "held" until EC auto is acknowledged,
+"released" after it, removed only when an experiment has proven the EC took the fan back.
+
+Every SMM write, ownership change and FanCtrlOvrd transaction runs under one hardware lock (HW_LOCK). Operating
+writes re-check the inhibit file and FanCtrlOvrd under it; protective writes wait at most 5 s for it and, if a
+hung holder keeps it, write only FanCtrlOvrd and never count manual control as released.
+
+Commands: run, resume, restore, abort [reason], probe, calibrate, result-ok NAME, guard, guard-ack,
+guard-disarm, load-ok, writers-quiet, loads-quiet, owner-ok, inhibit REASON, rapl [seconds], rapl-check PL1 PL2,
+validate, clear-inhibit, status. run/probe/calibrate/guard refuse unless started by their own systemd unit.
+"""
+import contextlib
+import datetime
+import glob
+import json
+import math
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+
+CONF = "/etc/prox-fan.json"
+FULL_RPM_MIN = 4500    # FanCtrlOvrd Enabled runs about 5,600 RPM
+FULL_VERIFY_S = 30
+SYSTEMCTL_TIMEOUT_S = 5
+OVR_BLIND_RETRY_S = 30
+LOAD_UNITS = ["prox-fan-load@*.service"]
+OWNER_UNITS = ["prox-fan-calibrate.service", "prox-fan-probe.service", "prox-fan.service"]
+
+EXIT_STOPPED, EXIT_ERROR, EXIT_FAULT, EXIT_UNVERIFIED, EXIT_REFUSED, EXIT_CONFIG = 0, 1, 3, 4, 5, 6
+
+clock = time.monotonic  # tests replace clock and sleep
+sleep = time.sleep
+
+
+def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
+    """All state paths in one place (tests point them at a temporary folder)."""
+    global STATE_DIR, RUN_DIR, INHIBIT, OWNER, HB_FAILED, PROBE, CALIB, OVR_STAMP
+    global STATUS, GUARD_STATUS, DISARM, DISARM_USED, DISARM_ACK, RESUME_AUTH, LOCK, HW_LOCK, INHIBIT_LOCK
+    global OVR_STAMP_RUN, BLIND_LOCK
+    STATE_DIR, RUN_DIR = state_dir, run_dir
+    INHIBIT = state_dir + "/inhibit"
+    OWNER = state_dir + "/manual-owner"
+    HB_FAILED = state_dir + "/handback-failed"
+    PROBE = state_dir + "/probe.json"
+    CALIB = state_dir + "/calibration.json"
+    OVR_STAMP = state_dir + "/ovr-blind-write"
+    STATUS = run_dir + "/status.json"
+    GUARD_STATUS = run_dir + "/guard.json"
+    DISARM = run_dir + "/guard-disarm"
+    DISARM_USED = run_dir + "/guard-disarm-used"
+    DISARM_ACK = run_dir + "/guard-disarm-ack"
+    RESUME_AUTH = run_dir + "/resume-auth"
+    LOCK = run_dir + "/owner.lock"
+    HW_LOCK = run_dir + "/hw.lock"
+    INHIBIT_LOCK = run_dir + "/inhibit.lock"
+    BLIND_LOCK = run_dir + "/blind-write.lock"
+    OVR_STAMP_RUN = run_dir + "/ovr-blind-write"  # shared fallback when the persistent stamp cannot be saved
+
+
+set_paths()
+
+DEFAULTS = {
+    "tick_s": 1.0,
+    "ema_tau_s": 10.0,
+    "curve": [[45, 1200], [60, 2000], [75, 3200], [85, 4000]],  # [temp C, target RPM]
+    "levels": None,                 # [[1, RPM], [2, RPM]] from calibration
+    "qualified_kernel": None,       # uname -r of the calibration
+    "qualified_srcversion": None,   # /sys/module/dell_smm_hwmon/srcversion of the calibration
+    "qualified_fan_control": None,  # dell_smm_hwmon fan_control (command pair) of the calibration
+    "ec_auto_rpm": None,            # EC-auto RPM at idle (test T2d); needed by probe and calibrate
+    "require_guard": True,          # controller and experiments need a healthy prox-fan-guard
+    "modulation": "sigma_delta",    # or "step"
+    "step_hyst_rpm": 100,
+    "min_safe_rpm": 800,
+    "slew_up_rpm_s": 500,
+    "slew_down_rpm_s": 50,
+    "reassert_manual_s": 30,
+    "start_max_c": 80,
+    "hot_c": 88,
+    "hot_hold_s": 10,
+    "crit_c": 95,
+    "temp_timeout_s": 3,
+    "rpm_timeout_s": 5,
+    "ovr_timeout_s": 3,
+    "zero_rpm_reads": 2,
+    "floor_s": 3,
+    "shortfall_ratio": 0.6,
+    "shortfall_s": 20,
+    "manual_verify_s": 15,
+    "handback_tolerance": 0.3,
+    "handback_s": 60,
+    "high_confirm_s": 20,
+    "probe_hold_s": 20,
+    "calib_max_start_c": 60,
+    "calib_abort_c": 85,
+    "calib_settle_s": 20,
+    "calib_min_separation_rpm": 300,
+    "calib_high_match": 0.15,
+    "guard_abort_c": 85,
+    "guard_rise_c_s": 3.0,
+    "guard_rise_min_c": 75,
+    "guard_min_rpm": 700,
+    "guard_min_rpm_s": 5,
+    "guard_max_w": None,            # package power limit for the guard (test T7), null = off
+}
+
+LIMITS = {  # numeric keys: (min, max, integer?)
+    "tick_s": (0.5, 2, False), "ema_tau_s": (1, 60, False), "step_hyst_rpm": (0, 2000, False),
+    "min_safe_rpm": (500, 3000, False), "slew_up_rpm_s": (1, 5000, False), "slew_down_rpm_s": (1, 5000, False),
+    "reassert_manual_s": (5, 120, False), "start_max_c": (40, 85, False), "hot_c": (50, 92, False),
+    "hot_hold_s": (0, 60, False), "crit_c": (60, 95, False), "temp_timeout_s": (2, 10, False),
+    "rpm_timeout_s": (2, 30, False), "ovr_timeout_s": (2, 30, False), "zero_rpm_reads": (1, 5, True),
+    "floor_s": (1, 30, False), "shortfall_ratio": (0.3, 0.9, False), "shortfall_s": (5, 60, False),
+    "manual_verify_s": (5, 25, False), "handback_tolerance": (0.1, 0.5, False), "handback_s": (20, 90, True),
+    "high_confirm_s": (10, 30, True), "probe_hold_s": (10, 60, True), "calib_max_start_c": (30, 70, False),
+    "calib_abort_c": (60, 88, False), "calib_settle_s": (10, 30, True), "calib_min_separation_rpm": (100, 3000, False),
+    "calib_high_match": (0.05, 0.3, False), "guard_abort_c": (60, 90, False), "guard_rise_c_s": (0.5, 10, False),
+    "guard_rise_min_c": (40, 90, False), "guard_min_rpm": (300, 2000, False), "guard_min_rpm_s": (2, 30, False),
+}
+EXPERIMENT_RUNTIME_S = 240  # RuntimeMaxSec of prox-fan-probe/-calibrate.service
+EXPERIMENT_MARGIN_S = 40
+
+
+class Fault(Exception):
+    """Ends curve control through recovery."""
+
+
+class LockBusy(Fault):
+    """An operating write could not get the hardware lock: something else is protecting."""
+
+
+class Refuse(Exception):
+    """Refused before any hardware write."""
+
+
+class Interrupted(Exception):
+    """A termination signal arrived during an experiment."""
+
+
+class ExperimentAbort(Exception):
+    pass
+
+
+def log(msg):
+    try:
+        print(msg, flush=True)
+    except Exception:  # logging must never stop protection
+        pass
+
+
+def read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def write(path, value):
+    with open(path, "w") as f:
+        f.write(str(value))
+
+
+def write_json_atomic(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"  # unique: several processes write these records
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def write_sync(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def validate(cfg):
+    for k, (lo, hi, integer) in LIMITS.items():
+        v = cfg[k]
+        if not is_num(v) or not lo <= v <= hi or (integer and type(v) is not int):
+            raise ValueError(f"{k} must be {'an integer' if integer else 'a number'} in [{lo}, {hi}]")
+    if not cfg["crit_c"] > cfg["hot_c"] > cfg["start_max_c"]:
+        raise ValueError("need crit_c > hot_c > start_max_c")
+    if not cfg["calib_max_start_c"] < cfg["calib_abort_c"] <= cfg["guard_abort_c"]:
+        raise ValueError("need calib_max_start_c < calib_abort_c <= guard_abort_c")
+    if 4 * cfg["calib_settle_s"] + cfg["high_confirm_s"] + cfg["handback_s"] + EXPERIMENT_MARGIN_S > EXPERIMENT_RUNTIME_S:
+        raise ValueError(f"calibration would not finish inside {EXPERIMENT_RUNTIME_S} s")
+    if cfg["probe_hold_s"] + cfg["high_confirm_s"] + cfg["handback_s"] + EXPERIMENT_MARGIN_S > EXPERIMENT_RUNTIME_S:
+        raise ValueError(f"probe would not finish inside {EXPERIMENT_RUNTIME_S} s")
+    if cfg["modulation"] not in ("sigma_delta", "step"):
+        raise ValueError("modulation must be sigma_delta or step")
+    if type(cfg["require_guard"]) is not bool:
+        raise ValueError("require_guard must be true or false")
+    for k in ("qualified_kernel", "qualified_srcversion"):
+        if cfg[k] is not None and not isinstance(cfg[k], str):
+            raise ValueError(f"{k} must be a string or null")
+    if cfg["qualified_fan_control"] not in (None, 1, 2) or type(cfg["qualified_fan_control"]) is bool:
+        raise ValueError("qualified_fan_control must be null, 1 or 2")
+    if cfg["guard_max_w"] is not None and not (is_num(cfg["guard_max_w"]) and 20 <= cfg["guard_max_w"] <= 200):
+        raise ValueError("guard_max_w must be null or a number in [20, 200]")
+    if cfg["ec_auto_rpm"] is not None and not (is_num(cfg["ec_auto_rpm"]) and 500 <= cfg["ec_auto_rpm"] <= 4000):
+        raise ValueError("ec_auto_rpm must be null or a number in [500, 4000]")
+    curve = cfg["curve"]
+    if (not isinstance(curve, list) or len(curve) < 2
+            or not all(isinstance(p, list) and len(p) == 2 and all(is_num(x) for x in p) for p in curve)):
+        raise ValueError("curve must be a list of 2+ [temp, rpm] pairs")
+    if any(b[0] <= a[0] or b[1] < a[1] for a, b in zip(curve, curve[1:])):
+        raise ValueError("curve temperatures must rise and its RPM must not fall")
+    lv = cfg["levels"]
+    if lv is not None:
+        if (not isinstance(lv, list) or len(lv) != 2
+                or not all(isinstance(l, list) and len(l) == 2 and type(l[0]) is int and is_num(l[1]) for l in lv)
+                or sorted(l[0] for l in lv) != [1, 2]):
+            raise ValueError("levels must be exactly [[1, rpm], [2, rpm]] with integer states")
+        lv = sorted(lv)
+        if lv[0][1] < cfg["min_safe_rpm"]:
+            raise ValueError("state 1 must run at or above min_safe_rpm")
+        if lv[1][1] - lv[0][1] < cfg["calib_min_separation_rpm"]:
+            raise ValueError("state 2 must run at least calib_min_separation_rpm faster than state 1")
+        if not (lv[0][1] <= curve[0][1] and curve[-1][1] <= lv[1][1]):
+            raise ValueError("curve RPM must lie within the calibrated levels")
+        if cfg["step_hyst_rpm"] >= (lv[1][1] - lv[0][1]) / 2:
+            raise ValueError("step_hyst_rpm must be under half the level separation")
+        cfg["levels"] = lv
+    return cfg
+
+
+def load_config(path=CONF):
+    cfg = dict(DEFAULTS)
+    if os.path.exists(path):
+        user = read_json(path)
+        if not isinstance(user, dict):
+            raise ValueError("config must be a JSON object")
+        unknown = set(user) - set(DEFAULTS)
+        if unknown:
+            raise ValueError(f"unknown config keys: {sorted(unknown)}")
+        cfg.update(user)
+    return validate(cfg)
+
+
+def interp(curve, x):
+    if x <= curve[0][0]:
+        return float(curve[0][1])
+    for (x0, y0), (x1, y1) in zip(curve, curve[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return float(curve[-1][1])
+
+
+class Hw:
+    """sysfs access with lazy discovery, so recovery never depends on a device it does not use.
+    `root` exists for tests."""
+
+    def __init__(self, root="/"):
+        self.root, self._temp = root, None
+
+    def p(self, rel):
+        return os.path.join(self.root, rel.lstrip("/"))
+
+    def hwmon(self, name):
+        for d in sorted(glob.glob(self.p("/sys/class/hwmon/hwmon*"))):
+            try:
+                if read(d + "/name") == name:
+                    return d
+            except OSError:
+                pass
+        raise RuntimeError(f"hwmon '{name}' not found")
+
+    def enable_path(self):
+        return os.path.join(self.hwmon("dell_smm"), "pwm1_enable")
+
+    def fan_control(self):
+        """The patched driver's command pair (1|2), 0 if loaded without it, None for the stock driver."""
+        p = self.p("/sys/module/dell_smm_hwmon/parameters/fan_control")
+        return int(read(p)) if os.path.exists(p) else None
+
+    def capability(self):
+        """'manual': patched driver with fan_control 1|2 and pwm1_enable exactly 0200 (global manual/auto).
+        'stock': pwm1_enable exactly 0644 and no command pair. Anything else, or unreadable: 'unknown'."""
+        try:
+            mode = os.stat(self.enable_path()).st_mode & 0o777
+            fc = self.fan_control()
+        except (OSError, RuntimeError, ValueError):
+            return "unknown"
+        if mode == 0o200 and fc in (1, 2):
+            return "manual"
+        if mode == 0o644 and fc in (None, 0):
+            return "stock"
+        return "unknown"
+
+    def cdev(self):
+        for d in glob.glob(self.p("/sys/class/thermal/cooling_device*")):
+            try:
+                if read(d + "/type") == "dell-smm-fan1":
+                    return d
+            except OSError:
+                pass
+        raise RuntimeError("dell-smm-fan1 cooling device not found")
+
+    def max_state(self):
+        return int(read(self.cdev() + "/max_state"))
+
+    def temp(self):
+        try:
+            if self._temp is None:
+                core = self.hwmon("coretemp")
+                labels = [l for l in sorted(glob.glob(os.path.join(core, "temp*_label"))) if read(l) == "Package id 0"]
+                if not labels:
+                    raise RuntimeError("coretemp 'Package id 0' not found")
+                self._temp = labels[0][: -len("_label")] + "_input"
+            t = int(read(self._temp)) / 1000.0
+        except (OSError, ValueError, RuntimeError):
+            self._temp = None
+            raise
+        if not 5 <= t <= 125:
+            raise ValueError(f"implausible temperature {t}")
+        return t
+
+    def rpm(self):
+        r = int(read(os.path.join(self.hwmon("dell_smm"), "fan1_input")))
+        if not 0 <= r <= 20000:
+            raise ValueError(f"implausible fan speed {r}")
+        return r
+
+    def set_state(self, state):
+        if type(state) is not int or state not in (1, 2):
+            raise ValueError(f"refusing fan state {state!r}")
+        write(self.cdev() + "/cur_state", state)
+
+    def set_manual(self):
+        write(self.enable_path(), 1)
+
+    def set_auto(self):
+        write(self.enable_path(), 2)
+
+    def ovr_path(self):
+        return self.p("/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value")
+
+    def get_ovr(self):
+        v = read(self.ovr_path())
+        if v not in ("Enabled", "Disabled"):
+            raise ValueError(f"unexpected FanCtrlOvrd value {v!r}")
+        return v == "Enabled"
+
+    def set_ovr(self, on):
+        write(self.ovr_path(), "Enabled" if on else "Disabled")
+
+    def srcversion(self):
+        return read(self.p("/sys/module/dell_smm_hwmon/srcversion"))
+
+    def energy(self):
+        """Package energy counter (uJ) and its wrap range."""
+        z = self.p("/sys/class/powercap/intel-rapl:0")
+        return int(read(z + "/energy_uj")), int(read(z + "/max_energy_range_uj"))
+
+    def boot_id(self):
+        return read(self.p("/proc/sys/kernel/random/boot_id"))
+
+
+def identity(hw):
+    return {"kernel": os.uname().release, "srcversion": hw.srcversion(), "fan_control": hw.fan_control(),
+            "boot_id": hw.boot_id()}
+
+
+def set_inhibit(reason):
+    """Prepend a reason, keeping earlier ones. Updates are serialised by a short lock; if it cannot be had within
+    1 s the inhibit is written anyway (being inhibited matters more than the history)."""
+    try:
+        with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock"):
+            lines = [f"{now_utc()} {reason}"] + (read(INHIBIT).splitlines() if os.path.exists(INHIBIT) else [])
+            if len(lines) > 10:  # newest nine and the original reason
+                lines = lines[:9] + lines[-1:]
+            write_sync(INHIBIT, "\n".join(lines) + "\n")
+        return True
+    except OSError as e:
+        log(f"cannot write inhibit history ({e}); writing the reason alone")
+        try:
+            write_sync(INHIBIT, f"{now_utc()} {reason}\n")
+            return True
+        except OSError as e2:
+            log(f"cannot write inhibit file: {e2}")
+            return False
+
+
+def owner_state():
+    """None (prox-fan never took manual control, or an experiment proved handback), 'held' or 'released'."""
+    try:
+        v = read_json(OWNER)["state"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return "held"  # unreadable marker: assume the worst
+    return v if v == "released" else "held"  # anything unexpected: assume the worst
+
+
+def set_owner(state, who):
+    write_json_atomic(OWNER, {"state": state, "who": who, "invocation": os.environ.get("INVOCATION_ID"),
+                              "time": now_utc()})
+
+
+def hw_lock(wait_s, required):
+    """The hardware transaction lock. Yields True when held. After wait_s a required (operating) caller gets
+    LockBusy; a protective caller proceeds and gets False, so a hung holder cannot block emergency writes."""
+    return file_lock(HW_LOCK, wait_s, required, "hardware lock")
+
+
+@contextlib.contextmanager
+def file_lock(path, wait_s, required, what):
+    try:
+        import fcntl
+    except ImportError:  # offline tests on Windows
+        yield True
+        return
+    fd, held = None, False
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        end = clock() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if clock() >= end:
+                    break
+                sleep(0.1)
+    except OSError as e:
+        log(f"{what} unavailable: {e}")
+    try:
+        if not held:
+            if required:
+                raise LockBusy(f"{what} busy")
+            log(f"{what} busy; going on without it")
+        yield held
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def guarded_write(hw, fn, skip_unreadable=False):
+    """An operating SMM write: under the hardware lock, only with no inhibit file and FanCtrlOvrd read Disabled
+    at that moment. Returns False (nothing written) if skip_unreadable and FanCtrlOvrd cannot be read."""
+    with hw_lock(2, required=True):
+        if os.path.exists(INHIBIT):
+            raise Fault("inhibit file present")
+        try:
+            on = hw.get_ovr()
+        except (OSError, ValueError):
+            if skip_unreadable:
+                return False
+            raise
+        if on:
+            raise Fault("FanCtrlOvrd turned on outside prox-fan")
+        fn()
+        return True
+
+
+def owner_running():
+    """True while a controller, probe or calibration holds the owner lock."""
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    try:
+        fd = os.open(LOCK, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def _rpm_or_none(hw):
+    try:
+        return hw.rpm()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+_BLIND = [-1e9]  # monotonic time of this process's last blind FanCtrlOvrd write
+
+
+def protect(hw):
+    """The immediate protective writes, under the hardware lock when it can be had within 5 s. Returns a dict:
+    locked, cap, owner, state_ok, auto_ok, release_ok, ovr (True/False/None).
+    SMM commands are sent only when prox-fan may hold manual control (OWNER present), so before the first manual
+    session the only write is FanCtrlOvrd. The highest state is a fallback in case auto fails; the EC rejects
+    it once in auto, so release rests on the acknowledged auto command. Without the lock only FanCtrlOvrd is
+    written (a holder hung inside the driver could block an SMM write on its mutex) and nothing counts as
+    released: abort kills the holder and protects again under the lock."""
+    with hw_lock(5, required=False) as locked:
+        return _protect(hw, locked)
+
+
+def _protect(hw, locked):
+    r = {"locked": locked, "cap": hw.capability(), "owner": owner_state(), "state_ok": None, "auto_ok": None}
+    if locked and r["owner"] is not None and r["cap"] == "manual":  # unlocked: override only (below)
+        try:
+            hw.set_state(2)
+            r["state_ok"] = True
+        except Exception as e:
+            r["state_ok"] = False
+            log(f"protect: highest state not accepted: {e}")
+        try:
+            hw.set_auto()
+            r["auto_ok"] = True
+        except Exception as e:
+            r["auto_ok"] = False
+            log(f"protect: EC automatic control FAILED: {e}")
+    if not locked or r["cap"] == "unknown":
+        r["release_ok"] = False
+    elif r["owner"] == "held":
+        r["release_ok"] = r["cap"] == "manual" and bool(r["auto_ok"])
+    else:
+        r["release_ok"] = True  # nothing held, or EC auto acknowledged under the lock with no writer since
+    if r["owner"] == "held" and r["release_ok"]:
+        try:
+            set_owner("released", "protect")
+        except OSError as e:
+            r["release_ok"] = False  # released in hardware, but not recorded: not reconciled
+            log(f"protect: cannot update ownership marker: {e}")
+    try:
+        on = hw.get_ovr()
+    except (OSError, ValueError):
+        on = None
+    if on is not True:
+        write_now = True
+        if on is None:  # unreadable: no repeated blind writes while the fan is already at full speed
+            # Without the lock no fan-speed read either: it goes through the same driver and could block too.
+            rpm = _rpm_or_none(hw) if locked else None
+            # The decision and its reservation are one step for every caller, locked or not (1 s; without it the
+            # stamps alone decide).
+            with file_lock(BLIND_LOCK, 1, False, "blind-write lock"):
+                recent = time.monotonic() - _BLIND[0] < OVR_BLIND_RETRY_S  # this process, if no stamp is saved
+                for stamp in (OVR_STAMP, OVR_STAMP_RUN):
+                    try:
+                        recent = recent or time.time() - os.path.getmtime(stamp) < OVR_BLIND_RETRY_S
+                    except OSError:
+                        pass
+                write_now = not ((rpm is not None and rpm >= FULL_RPM_MIN) or recent)
+                if write_now:
+                    _BLIND[0] = time.monotonic()
+                    for stamp in (OVR_STAMP, OVR_STAMP_RUN):
+                        try:
+                            write(stamp, now_utc())
+                        except OSError:
+                            pass
+        if write_now:
+            try:
+                hw.set_ovr(True)
+                try:
+                    on = hw.get_ovr()
+                except (OSError, ValueError):
+                    on = None
+            except (OSError, ValueError) as e:
+                log(f"protect: FanCtrlOvrd write FAILED: {e}")
+                on = None
+    r["ovr"] = on
+    log(f"protect: {r}")
+    return r
+
+
+def wait_rpm(hw, minimum, within_s, need=3):
+    """True once `need` consecutive readings are >= minimum within the deadline."""
+    end, good, last = clock() + within_s, 0, None
+    while True:
+        last = _rpm_or_none(hw)
+        if clock() > end:  # a reading completed after the deadline does not count
+            return False, last
+        good = good + 1 if last is not None and last >= minimum else 0
+        if good >= need:
+            return True, last
+        sleep(1)
+
+
+def write_status(obj):
+    try:
+        write_json_atomic(STATUS, obj)
+    except OSError:
+        pass
+
+
+def recover(hw):
+    """protect(), verify full speed, re-read FanCtrlOvrd. Uses no config. True only with manual control released
+    (or never held), full speed verified and FanCtrlOvrd read back Enabled. Otherwise writes the inhibit file."""
+    r = protect(hw)
+    spun, rpm = wait_rpm(hw, FULL_RPM_MIN, FULL_VERIFY_S)
+    try:
+        final = hw.get_ovr()
+    except (OSError, ValueError):
+        final = None
+    ok = spun and r["release_ok"] and final is True
+    log(f"recover: full speed {'verified' if spun else 'NOT verified'} ({rpm} RPM); release "
+        f"{'ok' if r['release_ok'] else 'UNRESOLVED'}; FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
+    if not ok:
+        set_inhibit(f"recovery unresolved (rpm {rpm}, override {final}, release {r['release_ok']})")
+    write_status({"mode": "stopped", "recovered": ok, "by": os.environ.get("INVOCATION_ID"), "time": now_utc(),
+                  "wall": time.time()})
+    return ok
+
+
+def systemctl(*args, timeout=SYSTEMCTL_TIMEOUT_S):
+    """Bounded systemctl call. None if it could not run or timed out."""
+    try:
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"systemctl {' '.join(args)}: {e}")
+        return None
+
+
+def kill_units(units, timeout=SYSTEMCTL_TIMEOUT_S):
+    """Only a request: whether the processes are gone is established by writers_quiet()/busy_cgroups()."""
+    r = systemctl("kill", "--signal=KILL", *units, timeout=timeout)
+    log(f"kill {units}: {'no answer' if r is None else r.returncode}")
+    return r is not None and r.returncode == 0
+
+
+def writers_active(timeout=SYSTEMCTL_TIMEOUT_S):
+    """Active, starting or stopping load/probe/calibration/controller units, or None if systemd did not answer."""
+    r = systemctl("list-units", "--all", "--no-legend", "--plain",
+                  "--state=active,activating,deactivating,reloading", *(LOAD_UNITS + OWNER_UNITS), timeout=timeout)
+    if r is None or r.returncode != 0:
+        return None
+    return [line.split()[0] for line in r.stdout.splitlines() if line.strip()]
+
+
+CGROUP_ROOT = "/sys/fs/cgroup"
+
+
+def busy_cgroups(owners=True, root=None):
+    """Load (and, with owners, probe/calibration/controller) unit cgroups that still contain processes, or None
+    if cgroup v2 cannot be read. A unit can be failed or inactive with processes left; this sees them."""
+    base = root or CGROUP_ROOT
+    if not os.path.exists(base + "/cgroup.controllers"):
+        return None
+    # The load slice's own `populated` covers every instance below it; known paths only, no directory scans.
+    dirs = [base + "/system.slice/system-prox\\x2dfan\\x2dload.slice"]
+    if owners:
+        dirs += [f"{base}/system.slice/{u}" for u in OWNER_UNITS]
+    busy = []
+    for d in dirs:
+        try:
+            lines = [l for l in read(d + "/cgroup.events").splitlines() if l.startswith("populated ")]
+        except FileNotFoundError:
+            if os.path.lexists(d):
+                log(f"cgroup {d} has no cgroup.events")
+                return None
+            continue  # no such cgroup: nothing left in it
+        except OSError as e:
+            log(f"cgroup read failed: {e}")
+            return None
+        if lines == ["populated 1"]:
+            busy.append(os.path.basename(d))
+        elif lines != ["populated 0"]:
+            log(f"cgroup {d}: unexpected cgroup.events {lines}")
+            return None
+    return busy
+
+
+def writers_quiet(timeout=SYSTEMCTL_TIMEOUT_S):
+    """No owner or load unit active or queued, and none of their cgroups holds a process."""
+    return writers_active(timeout) == [] and writer_jobs(timeout) == [] and busy_cgroups() == []
+
+
+def unit_invocation(unit, timeout=SYSTEMCTL_TIMEOUT_S):
+    """The unit's current InvocationID, or None."""
+    r = systemctl("show", "-p", "InvocationID", "--value", unit, timeout=timeout)
+    v = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+    return v or None
+
+
+def loads_quiet(timeout=SYSTEMCTL_TIMEOUT_S):
+    """No load instance active, transitioning or queued, and the load slice holds no process; the controller
+    and the guard may run (T7 admits each stage with it). Unavailable evidence is failure."""
+    r = systemctl("list-units", "--all", "--no-legend", "--plain",
+                  "--state=active,activating,deactivating,reloading", *LOAD_UNITS, timeout=timeout)
+    jobs = writer_jobs(timeout)
+    if r is None or r.returncode != 0 or jobs is None:
+        return False
+    loads = [l for l in r.stdout.splitlines() if l.strip()]
+    return loads == [] and [j for j in jobs if j.startswith("prox-fan-load@")] == [] \
+        and busy_cgroups(owners=False) == []
+
+
+def writer_jobs(timeout=SYSTEMCTL_TIMEOUT_S):
+    """Queued jobs for those units, or None if systemd did not answer."""
+    r = systemctl("list-jobs", "--no-legend", "--plain", timeout=timeout)
+    if r is None or r.returncode != 0:
+        return None
+    jobs = []
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) > 1 and (parts[1].startswith("prox-fan-load@") or parts[1] in OWNER_UNITS):
+            jobs.append(parts[1])
+    return jobs
+
+
+def pid_alive(pid):
+    try:
+        return os.path.isdir(f"/proc/{int(pid)}")
+    except (ValueError, TypeError):
+        return False
+
+
+FRESH_S = 3  # status records are written every second
+
+
+def fresh(rec):
+    """Written within FRESH_S by a live process (CLOCK_MONOTONIC is system-wide on Linux)."""
+    return 0 <= time.monotonic() - rec["mono"] < FRESH_S and pid_alive(rec["pid"])
+
+
+def guard_healthy(inv=None):
+    """The current guard invocation, with no emergency, reported a valid, safe temperature and fan-speed pair in
+    its latest cycle, within the last FRESH_S. The manager is asked first; freshness is judged after it answers."""
+    try:
+        if inv is None:
+            inv = unit_invocation("prox-fan-guard.service")
+        g = read_json(GUARD_STATUS)
+        return (inv is not None and g.get("invocation") == inv and g.get("emergency") is None
+                and g.get("healthy") is True and fresh(g))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def qualify(hw, cfg, ident):
+    """Read-only: why curve control may not run here (empty = qualified). Shared by run, resume and validate."""
+    reasons = []
+    if os.path.exists(HB_FAILED):
+        reasons.append(f"unresolved experimental handback: {read(HB_FAILED)}")
+    if cfg["levels"] is None:
+        reasons.append("no calibrated levels")
+    for key, field in (("qualified_kernel", "kernel"), ("qualified_srcversion", "srcversion"),
+                       ("qualified_fan_control", "fan_control")):
+        if cfg[key] != ident[field]:
+            reasons.append(f"{field} {ident[field]} is not the qualified {cfg[key]}")
+    try:
+        c = read_json(CALIB)
+        keys = ("kernel", "srcversion", "fan_control", "boot_id")
+        if not (c["ok"] is True and c["handback_ok"] is True and all(c[k] == ident[k] for k in keys)):
+            reasons.append("calibration.json is not a passing calibration of this boot, kernel, driver and "
+                           "command pair")
+        elif cfg["levels"] is not None and (sorted(c["levels"]) != cfg["levels"]
+                                            or c["ec_auto_rpm"] != cfg["ec_auto_rpm"]):
+            reasons.append("configured levels or ec_auto_rpm differ from calibration.json")
+        else:
+            p = read_json(PROBE)
+            if not (p["ok"] is True and p["handback_ok"] is True and p["run"] == c["probe_run"]
+                    and all(p[k] == ident[k] for k in keys) and p["ec_auto_rpm"] == c["ec_auto_rpm"]):
+                reasons.append("probe.json is not the passing probe this calibration was made from")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        reasons.append(f"no usable calibration.json and probe.json ({e!r})")
+    cap = hw.capability()
+    if cap != "manual":
+        reasons.append(f"driver capability is {cap}, not manual")
+    try:
+        if hw.max_state() != 2:
+            reasons.append(f"driver max_state {hw.max_state()} is not 2")
+    except (OSError, ValueError, RuntimeError) as e:
+        reasons.append(f"max_state unreadable ({e})")
+    return reasons
+
+
+class Controller:
+    def __init__(self, hw, cfg, ident):
+        self.hw, self.cfg = hw, cfg
+        reasons = qualify(hw, cfg, ident)
+        if reasons:
+            raise Refuse("; ".join(reasons))
+        self.levels = cfg["levels"]
+        self.valid, self.nonce, self.wfail_since, self.now, self.v_last = False, None, None, None, None
+        now = clock()
+        self.last_t = now
+        self.temp = self.ema = self.rpm = self.meas_ema = None
+        self.temp_ok_at = self.rpm_ok_at = self.ovr_ok_at = now
+        self.hot_since = self.floor_since = self.short_since = self.v_since = self.obs_mono = None
+        self.zero_reads = 0
+        self.verified = False
+        self.target = self.prev_target = None
+        self.err, self.idx = 0.0, 1
+        self.cur_state = self.cur_level_rpm = self.exp_ema = None
+        self.started_at = self.manual_at = None
+
+    def start(self, auth_max_age_s=60):
+        """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
+        authorisation, FanCtrlOvrd Disabled (readback), ownership held, manual control at state 2. Everything
+        before the override write raises Refuse; anything after it is a Fault."""
+        c = self.cfg
+        if os.path.exists(INHIBIT):
+            raise Refuse(f"inhibited: {read(INHIBIT)}")
+        if c["require_guard"] and not guard_healthy():
+            raise Refuse("prox-fan-guard is not running healthy")
+        t, r = self.hw.temp(), self.hw.rpm()
+        if t > c["start_max_c"]:
+            raise Refuse(f"CPU at {t:.0f}C, above start_max_c")
+        if r < c["min_safe_rpm"]:
+            raise Refuse(f"fan at {r} RPM before start")
+        top_state, top_rpm = self.levels[1]
+        with hw_lock(5, required=True):
+            if os.path.exists(INHIBIT):
+                raise Refuse(f"inhibited: {read(INHIBIT)}")
+            try:
+                auth = read_json(RESUME_AUTH)
+                remove(RESUME_AUTH)
+                age = time.time() - auth["wall"]
+            except (OSError, ValueError, KeyError, TypeError):
+                raise Refuse("no resume authorisation; start with `prox-fan resume`")
+            if not 0 <= age <= auth_max_age_s:
+                raise Refuse("resume authorisation is stale")
+            self.nonce = auth.get("nonce")
+            if self.hw.get_ovr():
+                self.hw.set_ovr(False)
+                if self.hw.get_ovr() is not False:
+                    raise Fault("FanCtrlOvrd did not read back Disabled")
+                log("FanCtrlOvrd -> Disabled")
+            set_owner("held", "controller")
+            self.hw.set_manual()
+            self.hw.set_state(top_state)  # hold the top state until verified, then slew down
+        self.cur_state, self.cur_level_rpm, self.exp_ema = top_state, top_rpm, top_rpm
+        self.target = self.prev_target = top_rpm
+        now = clock()
+        self.started_at = self.manual_at = self.last_t = now
+        log(f"curve control started at state {top_state}; levels {self.levels}")
+
+    def step(self):
+        now = clock()
+        dt = max(0.0, now - self.last_t)
+        self.last_t = now
+        if os.path.exists(INHIBIT):
+            raise Fault("inhibit file present")
+        self._advance(dt)  # integration uses the cycle start; every judgement below the observation's completion
+        self.valid = valid = self._read(now, dt)
+        now = self.obs_mono = clock()
+        self._check(now)
+        if not valid:
+            self.v_since = None
+            return  # no manual write without current temperature, fan speed and FanCtrlOvrd Disabled
+        if not self.verified:
+            self._verify(now)
+            return
+        self.now = now
+        if now - self.manual_at >= self.cfg["reassert_manual_s"]:
+            st = self.cur_state  # firmware may drop back to auto on its own
+            if not self._write(lambda: (self.hw.set_manual(), self.hw.set_state(st))):
+                return
+            self.manual_at = now
+        self._modulate(dt)
+        self._check(clock())  # a blocking write must not leave stale observations behind a valid record
+
+    def _write(self, fn):
+        """An operating write after the locked re-check. If FanCtrlOvrd cannot be read at that moment the cycle
+        becomes invalid (no further write; load-ok fails); sustained for ovr_timeout_s it is a fault."""
+        self._check(clock())  # observations still within their deadlines when a write (perhaps lowering) starts
+        if guarded_write(self.hw, fn, skip_unreadable=True):
+            self.wfail_since = None
+            return True
+        self.valid = False
+        self.wfail_since = self.wfail_since if self.wfail_since is not None else self.now
+        if self.now - self.wfail_since >= self.cfg["ovr_timeout_s"]:
+            raise Fault("FanCtrlOvrd unreadable at write time")
+        return False
+
+    def _advance(self, dt):
+        """Expected speed and modulation error over the interval just ended, at the state and target that held
+        during it, whether or not this cycle may write."""
+        self.exp_ema += (self.cur_level_rpm - self.exp_ema) * (1 - math.exp(-dt / 5.0))
+        self.err += (self.prev_target - self.cur_level_rpm) * dt
+
+    def _read(self, now, dt):
+        c, valid = self.cfg, True
+        try:
+            self.temp = self.hw.temp()
+            self.temp_ok_at = clock()  # each at its read's completion
+            k = 1 - math.exp(-dt / c["ema_tau_s"])
+            self.ema = self.temp if self.ema is None else self.ema + (self.temp - self.ema) * k
+        except (OSError, ValueError, RuntimeError):
+            self.temp, valid = None, False
+        try:
+            self.rpm = self.hw.rpm()
+            self.rpm_ok_at = clock()
+            k = 1 - math.exp(-dt / 5.0)
+            self.meas_ema = self.rpm if self.meas_ema is None else self.meas_ema + (self.rpm - self.meas_ema) * k
+        except (OSError, ValueError, RuntimeError):
+            self.rpm, valid = None, False
+        try:
+            on = self.hw.get_ovr()
+        except (OSError, ValueError):
+            return False
+        if on:
+            raise Fault("FanCtrlOvrd turned on outside prox-fan")
+        self.ovr_ok_at = clock()
+        return valid
+
+    def _check(self, now):
+        c = self.cfg
+        if now - self.temp_ok_at >= c["temp_timeout_s"]:
+            raise Fault("temperature unreadable")
+        if now - self.rpm_ok_at >= c["rpm_timeout_s"]:
+            raise Fault("fan speed unreadable")
+        if now - self.ovr_ok_at >= c["ovr_timeout_s"]:
+            raise Fault("FanCtrlOvrd unreadable")
+        if not self.verified and now - self.started_at >= 2 * c["manual_verify_s"]:
+            raise Fault(f"top state not verified ({self.rpm} RPM)")
+        if self.temp is not None:
+            if self.temp >= c["crit_c"]:
+                raise Fault(f"critical {self.temp:.0f}C")
+            if self.temp >= c["hot_c"]:
+                self.hot_since = self.hot_since or now
+                if now - self.hot_since >= c["hot_hold_s"]:
+                    raise Fault(f"{self.temp:.0f}C >= hot_c: full speed")
+            else:
+                self.hot_since = None
+        if self.rpm is not None:  # missing samples never clear the timers below; only good readings do
+            self.zero_reads = self.zero_reads + 1 if self.rpm == 0 else 0
+            if self.zero_reads >= c["zero_rpm_reads"]:
+                raise Fault("fan stopped")
+            if self.rpm < c["min_safe_rpm"]:
+                self.floor_since = self.floor_since or now
+            else:
+                self.floor_since = None
+            if self.verified and self.meas_ema < c["shortfall_ratio"] * self.exp_ema:
+                self.short_since = self.short_since or now
+            elif self.verified:
+                self.short_since = None
+        if self.floor_since is not None and now - self.floor_since >= c["floor_s"]:
+            raise Fault(f"fan under min_safe_rpm ({self.rpm} RPM)")
+        if self.short_since is not None and now - self.short_since >= c["shortfall_s"]:
+            raise Fault(f"fan below expected speed ({self.rpm} RPM, expected about {self.exp_ema:.0f})")
+
+    def _verify(self, now):
+        """Top state confirmed by consecutive good readings for manual_verify_s."""
+        c, (lo, hi) = self.cfg, self.levels
+        # sustained rotation, and clearly the high state: above the EC-auto band and the low/high midpoint
+        band = high_min(c) if c["ec_auto_rpm"] is not None else hi[1]
+        if self.rpm >= max(c["min_safe_rpm"], c["shortfall_ratio"] * hi[1], band, (lo[1] + hi[1]) / 2):
+            if self.v_since is None or now - self.v_last > 3:  # a gap breaks the run of consecutive readings
+                self.v_since = now
+            self.v_last = now
+            if now - self.v_since >= c["manual_verify_s"]:
+                self.verified = True
+                log(f"top state verified at {self.rpm} RPM")
+        else:
+            self.v_since = None
+
+    def _modulate(self, dt):
+        c, (lo, hi) = self.cfg, self.levels
+        if self.ema is not None:
+            want = min(max(interp(c["curve"], self.ema), lo[1]), hi[1])
+            self.target = max(self.target - c["slew_down_rpm_s"] * dt,
+                              min(self.target + c["slew_up_rpm_s"] * dt, want))
+        tgt = self.target
+        if c["modulation"] == "step":
+            h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
+            if self.idx == 1 and tgt < mid - h:
+                self.idx = 0
+            elif self.idx == 0 and tgt > mid + h:
+                self.idx = 1
+            state, rpm = self.levels[self.idx]
+        else:
+            bound = (hi[1] - lo[1]) * 2 * c["tick_s"]
+            self.err = max(-bound, min(bound, self.err))
+            e_hi = self.err + (tgt - hi[1]) * c["tick_s"]
+            e_lo = self.err + (tgt - lo[1]) * c["tick_s"]
+            state, rpm = hi if abs(e_hi) <= abs(e_lo) else lo
+        self.prev_target = tgt
+        if state != self.cur_state:
+            if not self._write(lambda: self.hw.set_state(state)):
+                return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what is integrated
+            self.cur_state = state
+        self.cur_level_rpm = rpm
+
+    def status(self):
+        return {
+            "mode": "curve" if self.verified else "verifying", "valid": self.valid,
+            "ovr": False if self.valid else None,  # Disabled only as read, and re-read at every write, this cycle
+            "pid": os.getpid(), "invocation": os.environ.get("INVOCATION_ID"), "nonce": self.nonce,
+            "time": now_utc(), "wall": time.time(), "mono": time.monotonic(), "obs_mono": self.obs_mono,
+            "temp_c": self.temp, "ema_c": None if self.ema is None else round(self.ema, 1), "rpm": self.rpm,
+            "target_rpm": None if self.target is None else round(self.target), "state": self.cur_state,
+        }
+
+
+def notify(msg):
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode(), addr)
+    except OSError as e:
+        log(f"notify {msg}: {e}")
+
+
+def in_unit(unit):
+    """True when this process runs in the named systemd unit's cgroup."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            return any(line.rstrip().endswith("/" + unit) for line in f)
+    except OSError:
+        return False
+
+
+_lock_fd = None
+
+
+def acquire_lock(path=None):
+    """One manual-control owner at a time (controller, probe or calibration). Recovery never takes it."""
+    global _lock_fd
+    import fcntl
+    path = path or LOCK
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Refuse("another prox-fan owner holds the lock")
+    _lock_fd = fd
+
+
+def on_signals(handler):
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        s = getattr(signal, name, None)
+        if s is not None:
+            signal.signal(s, handler)
+
+
+def _stop(_signum, _frame):
+    raise SystemExit(EXIT_STOPPED)
+
+
+def end_of_control(hw, reason, fault):
+    """Every end of curve control: tell systemd we are stopping (its running watchdog ends), inhibit on a fault,
+    stop any test load, then recover."""
+    on_signals(signal.SIG_IGN)  # a second signal must not interrupt recovery
+    notify("STOPPING=1")
+    log(f"ending: {reason}")
+    if fault:
+        set_inhibit(reason)
+    kill_units(LOAD_UNITS)
+    end, gone = clock() + 3, False  # a short wait: cooling must not depend on it
+    while True:
+        gone = busy_cgroups(owners=False) == []
+        if gone or clock() >= end:
+            break
+        sleep(0.2)
+    ok = recover(hw)
+    if not gone:
+        set_inhibit("test load processes still present after kill")
+        log("ending: test load NOT confirmed gone")
+    return ok and gone
+
+
+def run():
+    if not in_unit("prox-fan.service"):
+        log("run: only as prox-fan.service")
+        return EXIT_REFUSED
+    try:
+        cfg = load_config()
+    except (OSError, ValueError) as e:
+        log(f"config: {e}")
+        return EXIT_CONFIG
+    hw = Hw()
+    on_signals(_stop)
+    try:
+        acquire_lock()
+        ctl = Controller(hw, cfg, identity(hw))
+        ctl.start()
+    except Refuse as e:
+        log(f"refused: {e}")
+        return EXIT_REFUSED
+    except SystemExit:
+        reason, code = "stopped during start", EXIT_STOPPED
+    except Exception as e:  # the override may have been turned off or manual control taken
+        reason, code = f"start failed: {e!r}", EXIT_FAULT
+    else:
+        reason, code = None, EXIT_STOPPED
+        try:
+            next_t, ready = clock(), False
+            while True:
+                next_t += cfg["tick_s"]
+                delay = next_t - clock()
+                if delay > 0:
+                    sleep(delay)
+                elif delay < -5 * cfg["tick_s"]:
+                    next_t = clock()  # resynchronise after a long stall
+                ctl.step()
+                write_status(ctl.status())
+                if ctl.verified and not ready:
+                    notify("READY=1")
+                    ready = True
+                if ready:
+                    notify("WATCHDOG=1")
+        except Fault as e:
+            reason, code = str(e), EXIT_FAULT
+        except SystemExit:
+            reason = "stopped"
+        except Exception as e:  # anything unforeseen still ends in recovery
+            reason, code = f"controller error: {e!r}", EXIT_ERROR
+    ok = end_of_control(hw, reason, code != EXIT_STOPPED)
+    return code if ok else EXIT_UNVERIFIED
+
+
+def _sample(hw, cfg, st):
+    """One reading during an experiment. Raises ExperimentAbort on anything unsafe or unexpected."""
+    try:
+        if os.path.exists(INHIBIT):
+            raise ExperimentAbort("inhibit file present")
+        if hw.get_ovr():
+            raise ExperimentAbort("FanCtrlOvrd turned on")
+        t = hw.temp()
+        tt = clock()
+        st["temps"] = (st["temps"] + [(tt, t)])[-20:]
+        if t >= cfg["calib_abort_c"]:
+            raise ExperimentAbort(f"{t:.0f}C in state {st['state']}")
+        old = [x for x in st["temps"] if tt - x[0] >= 3]
+        if old and t >= cfg["guard_rise_min_c"] and (t - old[-1][1]) / (tt - old[-1][0]) >= cfg["guard_rise_c_s"]:
+            raise ExperimentAbort(f"temperature rising fast ({t:.0f}C)")
+        r = hw.rpm()
+        now = clock()  # the sample counts at its completion
+    except (OSError, ValueError, RuntimeError) as e:
+        raise ExperimentAbort(f"reading failed: {e}")
+    if r == 0:
+        raise ExperimentAbort(f"fan stopped in state {st['state']}")
+    if now - st["since"] >= 4 and r < cfg["min_safe_rpm"]:
+        raise ExperimentAbort(f"{r} RPM in state {st['state']}, under min_safe_rpm")
+    return now, r
+
+
+def _enter(hw, st, state):
+    guarded_write(hw, hw.set_auto if state == "auto" else (lambda: hw.set_state(state)))
+    st["state"], st["since"] = state, clock()
+
+
+def _segment(hw, cfg, st, state, seconds):
+    """Hold `state` for `seconds`, sampling at once and then every second. Returns the mean of the last 5 s."""
+    _enter(hw, st, state)
+    samples = [_sample(hw, cfg, st)]
+    while clock() - st["since"] < seconds:
+        sleep(1)
+        samples.append(_sample(hw, cfg, st))
+    end = samples[-1][0]
+    tail = [r for t, r in samples if end - t < 5]
+    if len(tail) < 3:
+        raise ExperimentAbort(f"only {len(tail)} readings in the last 5 s of state {state}")
+    return sum(tail) / len(tail)
+
+
+def _dwell(hw, cfg, st, good, need, within):
+    """True once `need` consecutive samples satisfy `good` within `within` seconds of the current state."""
+    n, r, last = 0, None, None
+    while True:
+        now, r = _sample(hw, cfg, st)
+        if now - st["since"] > within:  # a sample completed after the deadline does not count
+            return False, r
+        if last is not None and now - last > 3:  # a long gap breaks the run of consecutive readings
+            n = 0
+        last = now
+        n = n + 1 if good(r) else 0
+        if n >= need:
+            return True, r
+        sleep(1)
+
+
+def high_min(cfg):
+    """State 2 must run clearly above the EC-auto band, or a handback could not be told apart."""
+    return cfg["ec_auto_rpm"] * (1 + cfg["handback_tolerance"]) + 200
+
+
+def _handback(hw, cfg, st, result):
+    """From any state: state 2, confirmed clearly above the EC-auto band; then EC auto, which must bring the fan
+    into the band within handback_s. Returns True only when both are observed."""
+    _enter(hw, st, 2)
+    ok_hi, r = _dwell(hw, cfg, st, lambda x: x >= high_min(cfg), 5, cfg["high_confirm_s"])
+    if not ok_hi:
+        raise ExperimentAbort(f"state 2 not confirmed before handback ({r} RPM)")
+    base, tol = cfg["ec_auto_rpm"], cfg["handback_tolerance"]
+    result["handback_started"] = True
+    _enter(hw, st, "auto")
+    ok, r = _dwell(hw, cfg, st, lambda x: abs(x - base) <= tol * base, 5, cfg["handback_s"])
+    result.update(handback_ok=ok, handback_rpm=r, handback_s=round(clock() - st["since"]))
+    if not ok:
+        result["handback_failed"] = True
+        raise ExperimentAbort(f"EC did not take the fan back (last {r} RPM, baseline {base})")
+    return True
+
+
+def _experiment_pre(hw, cfg, ident):
+    if os.path.exists(INHIBIT):
+        raise Refuse(f"inhibited: {read(INHIBIT)}")
+    if os.path.exists(HB_FAILED):
+        raise Refuse(f"an earlier handback failed: {read(HB_FAILED)}")
+    if cfg["require_guard"] and not guard_healthy():
+        raise Refuse("prox-fan-guard is not running healthy")
+    if hw.capability() != "manual":
+        raise Refuse(f"driver capability is {hw.capability()} (load dell_smm_hwmon with fan_control=2)")
+    if hw.max_state() != 2:
+        raise Refuse(f"driver max_state {hw.max_state()} is not 2")
+    if cfg["qualified_fan_control"] is not None and cfg["qualified_fan_control"] != ident["fan_control"]:
+        raise Refuse(f"command pair {ident['fan_control']} is not the configured {cfg['qualified_fan_control']}")
+    if hw.get_ovr():
+        raise Refuse("FanCtrlOvrd is Enabled")
+    if cfg["ec_auto_rpm"] is None:
+        raise Refuse("ec_auto_rpm is not set (test T2d)")
+    t, r = hw.temp(), hw.rpm()
+    if t > cfg["calib_max_start_c"]:
+        raise Refuse(f"CPU at {t:.0f}C, above calib_max_start_c")
+    if r < cfg["min_safe_rpm"]:
+        raise Refuse(f"fan at {r} RPM before start")
+
+
+def _experiment(name, out, body, hw, cfg, ident, pre=None):
+    result = dict(ident, experiment=name, run=os.environ.get("INVOCATION_ID"), time=now_utc(),
+                  ec_auto_rpm=cfg["ec_auto_rpm"], ok=False)
+    remove(out)  # a failed or refused run must never leave an older success behind
+    _experiment_pre(hw, cfg, ident)
+    if pre:
+        pre(result)
+    st = {"temps": [], "state": None, "since": clock(), "name": name}
+    acquired = proven = False
+    try:
+        with hw_lock(2, required=True):
+            if os.path.exists(INHIBIT):
+                raise ExperimentAbort("inhibit file present")
+            if hw.get_ovr():
+                raise ExperimentAbort("FanCtrlOvrd turned on")
+            # Pending from before the first manual command until physical handback is proven; any other end
+            # (cleanup that may not have worked, stop, signal, crash) leaves it for the operator.
+            write_sync(HB_FAILED, f"{now_utc()} {name}: manual control taken, EC handback not proven\n")
+            result["handback_pending"] = True
+            set_owner("held", name)
+            acquired = True  # from here manual control may have been requested
+            hw.set_manual()
+            hw.set_state(2)
+        st["state"], st["since"] = 2, clock()
+        body(st, result)
+        proven = _handback(hw, cfg, st, result)
+    except (ExperimentAbort, Interrupted, Fault) as e:
+        result["reason"] = f"aborted: {e}"
+    except Exception as e:
+        result["reason"] = f"error: {e!r}"
+    finally:
+        on_signals(signal.SIG_IGN)  # cleanup must not be interrupted
+        if acquired and not proven:
+            _release(hw, name, result)
+    if proven:
+        try:
+            with hw_lock(5, required=True):  # one locked finalisation: ownership first, then the marker
+                remove(OWNER)
+                remove(HB_FAILED)
+            result["ok"], result["reason"], result["handback_pending"] = True, "passed", False
+        except (OSError, LockBusy) as e:
+            result["reason"] = f"handback proven, but state files not updated: {e}"
+    else:
+        log(f"{name}: {result['reason']}")
+        if result.get("handback_pending"):
+            try:
+                if acquired:
+                    write_sync(HB_FAILED, f"{now_utc()} {name}: {result['reason']}\n")
+                else:  # ownership never recorded, so no SMM command was sent (_experiment_pre: the marker was ours)
+                    remove(HB_FAILED)
+            except OSError as e:
+                log(f"{name}: cannot update {HB_FAILED} (the pending marker stays): {e}")
+    try:
+        write_json_atomic(out, result)
+    except OSError as e:
+        log(f"{name}: cannot save {out}: {e}")
+        result["ok"] = False
+    print(json.dumps(result), flush=True)
+    return 0 if result["ok"] else 2
+
+
+def _release(hw, name, result):
+    """Unsuccessful experiment: highest state, then EC auto, under the hardware lock. Ownership becomes released
+    only on an acknowledged auto command under the lock; it stays held otherwise. Proof is not claimed."""
+    with hw_lock(5, required=False) as locked:
+        if not locked:  # a hung holder: override only; ownership and the pending marker stay for recovery
+            result["cleanup_skipped"] = "hardware lock busy"
+            try:
+                _protect(hw, False)
+            except Exception as e:
+                log(f"{name}: override-only protection failed: {e!r}")
+            return
+        for key, op in (("cleanup_state_ok", lambda: hw.set_state(2)), ("cleanup_auto_ok", hw.set_auto)):
+            try:
+                op()
+                result[key] = True
+            except Exception as e:
+                result[key] = False
+                log(f"{name}: cleanup {key[8:-3]} write failed: {e}")
+        if result["cleanup_auto_ok"]:
+            try:
+                set_owner("released", name)
+            except OSError as e:
+                log(f"{name}: cannot update ownership marker: {e}")
+
+
+def probe(hw, cfg, ident, out=None):
+    """T4a: manual control at state 2 only, then proven handback."""
+    def body(st, result):
+        top = _segment(hw, cfg, st, 2, cfg["probe_hold_s"])
+        result["state2_rpm"] = round(top)
+        if top < high_min(cfg):
+            raise ExperimentAbort(f"state 2 ({round(top)} RPM) is not clearly faster than EC auto")
+    return _experiment("probe", out or PROBE, body, hw, cfg, ident)
+
+
+def calibrate(hw, cfg, ident, out=None, probe_path=None, max_probe_age_s=86400):
+    """T4b: states 2, 1, 2, 1, then proven handback. Needs a passing probe from this boot, kernel, driver,
+    command pair and baseline."""
+    probe_rec = {}
+
+    def pre(result):
+        try:
+            p = read_json(probe_path or PROBE)
+            age = (datetime.datetime.now(datetime.timezone.utc)
+                   - datetime.datetime.fromisoformat(p["time"])).total_seconds()
+            same = all(p[k] == ident[k] for k in ("kernel", "srcversion", "fan_control", "boot_id"))
+            if not (p["ok"] and p["handback_ok"] and same and p["ec_auto_rpm"] == cfg["ec_auto_rpm"]
+                    and 0 <= age <= max_probe_age_s):
+                raise ValueError("probe failed, stale, or from another boot, kernel, driver or baseline")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise Refuse(f"no usable probe result: {e}")
+        probe_rec.update(p)
+        result["probe_run"] = p["run"]
+
+    def body(st, result):
+        runs = {1: [], 2: []}
+        p2 = probe_rec["state2_rpm"]
+        for state in (2, 1, 2, 1):
+            x = _segment(hw, cfg, st, state, cfg["calib_settle_s"])
+            runs[state].append(x)
+            result["runs"] = {str(s): [round(v) for v in vs] for s, vs in runs.items()}
+            log(f"state {state}: {round(x)} RPM")
+            # judged before the next state-1 command is sent
+            if state == 2 and (x < high_min(cfg) or abs(x - p2) > cfg["calib_high_match"] * p2):
+                raise ExperimentAbort(f"state 2 ran {round(x)} RPM; probe measured {p2}")
+        levels = [[s, round(sum(v) / len(v))] for s, v in sorted(runs.items())]
+        result["levels"] = levels
+        noisy = [s for s, v in runs.items() if max(v) - min(v) > 0.1 * max(v)]
+        if noisy:
+            raise ExperimentAbort(f"states {noisy} not repeatable within 10 %")
+        try:
+            validate(dict(cfg, levels=[list(l) for l in levels], curve=[[0, levels[0][1]], [100, levels[1][1]]]))
+        except ValueError as e:
+            raise ExperimentAbort(f"levels unusable: {e}")
+    return _experiment("calibrate", out or CALIB, body, hw, cfg, ident, pre=pre)
+
+
+def result_ok(name):
+    """For ExecStopPost: 0 only if this invocation's experiment record passed with proven handback."""
+    try:
+        r = read_json(PROBE if name == "probe" else CALIB)
+        ok = r["ok"] is True and r["handback_ok"] is True and r["run"] == os.environ.get("INVOCATION_ID")
+    except (OSError, ValueError, KeyError, TypeError):
+        ok = False
+    return 0 if ok else 1
+
+
+def abort(reason, hw=None, progress=None):
+    """Inhibit; stop the load; protect at once; kill every manual owner; wait, against an absolute 60 s
+    deadline set before the first kill, until no owner or load unit is active or queued and none of their
+    cgroups holds a process; protect again; verify full speed. Owner locks are not taken, so it acts even when
+    an owner is hung. `progress` is called around every blocking step (the guard pings its watchdog there).
+    Returns 0 only when all of that is confirmed."""
+    tick = progress or (lambda: None)
+    hw = hw or Hw()
+    deadline = clock() + 60
+
+    def budget():  # the true remaining time, at most one manager call's worth
+        return max(0.0, min(SYSTEMCTL_TIMEOUT_S, deadline - clock()))
+
+    ok = set_inhibit(f"abort: {reason}")
+    tick()
+    # The kill requests are essential: each gets at least 1 s even if an earlier step used the budget.
+    kill_units(LOAD_UNITS, timeout=max(1.0, budget()))
+    tick()
+    try:
+        protect(hw)
+    except Exception as e:
+        log(f"abort: protect failed: {e!r}")
+    tick()
+    kill_units(OWNER_UNITS, timeout=max(1.0, budget()))
+    tick()
+    left = jobs = procs = None
+    while True:
+        if budget() <= 0:
+            log(f"abort: not quiet by the deadline: active {left}, jobs {jobs}, processes in {procs} "
+                "(None = no answer)")
+            ok = False
+            break
+        left = writers_active(timeout=budget())
+        tick()
+        jobs = writer_jobs(timeout=budget()) if budget() > 0 else None
+        tick()
+        procs = busy_cgroups() if budget() > 0 else None
+        if clock() > deadline:  # an answer that arrives after the deadline is not accepted
+            continue
+        if left == [] and jobs == [] and procs == []:
+            break
+        sleep(min(1.0, budget()))
+        tick()
+    r = protect(hw)
+    tick()
+    spun, rpm = wait_rpm(hw, FULL_RPM_MIN, FULL_VERIFY_S)
+    try:
+        final = hw.get_ovr()
+    except (OSError, ValueError):
+        final = None
+    ok = ok and spun and r["release_ok"] and final is True
+    log(f"abort: full speed {'verified' if spun else 'NOT verified'} ({rpm} RPM); release {r['release_ok']}; "
+        f"FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
+    return 0 if ok else EXIT_UNVERIFIED
+
+
+def guard_reason_temp(cfg, now, temps, temp_ok_at):
+    if now - temp_ok_at >= cfg["temp_timeout_s"]:
+        return "guard: temperature unreadable"
+    if temps:
+        t_now, t = temps[-1]
+        if t >= cfg["guard_abort_c"]:
+            return f"guard: {t:.0f}C >= {cfg['guard_abort_c']}C"
+        old = [x for x in temps if t_now - x[0] >= 3]
+        if old and t >= cfg["guard_rise_min_c"] and (t - old[-1][1]) / (t_now - old[-1][0]) >= cfg["guard_rise_c_s"]:
+            return f"guard: temperature rising fast ({t:.0f}C)"
+    return None
+
+
+def guard_reason_rpm(cfg, now, rpm, low_since, rpm_ok_at):
+    if now - rpm_ok_at >= cfg["rpm_timeout_s"]:
+        return "guard: fan speed unreadable"
+    if low_since is not None and now - low_since >= cfg["guard_min_rpm_s"]:
+        return f"guard: fan at {rpm} RPM, under {cfg['guard_min_rpm']}"
+    return None
+
+
+class Guard:
+    """Decision state of the test guard, separate from its loop so it can be tested. Once an emergency starts it
+    never clears in this invocation: the abort is retried every 30 s until confirmed. After any confirmed abort
+    the guard starts a fresh observation and keeps watching the full speed it established: lost protection
+    (FanCtrlOvrd Disabled, fan under full speed for 5 s) aborts again at once, lost monitoring (temperature or fan
+    speed unreadable) with the 30 s spacing. With guard_max_w set, package power above it over a 5 s window, or
+    unreadable for 5 s, is an emergency too."""
+
+    def __init__(self, cfg, hw, abort_fn):
+        self.cfg, self.hw, self.abort_fn = cfg, hw, abort_fn
+        now = clock()
+        self.temps, self.rpm, self.low_since, self.full_low_since = [], None, None, None
+        self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = now
+        self.energy, self.watts, self.window = [], None, None
+        self.energy_last_at = None  # the last real energy sample (energy_ok_at is also the post-abort grace start)
+        self.emergency, self.resolved, self.aborted_ok, self.next_try, self.ready = None, False, False, 0.0, False
+        self.lost_now = False  # a loss of protection already escalated since the last confirmed abort
+        self.healthy = False  # this cycle: no emergency and a valid, safe temperature and fan-speed pair
+
+    def _raise(self, reason):
+        if reason and self.emergency is None:
+            self.emergency = reason
+            log(f"GUARD EMERGENCY: {reason}")
+
+    def _act(self):
+        if self.emergency and not self.resolved and clock() >= self.next_try:
+            self.resolved = self.abort_fn(self.emergency) == 0
+            self.next_try = clock() + 30
+            if self.resolved:  # fresh observation: evidence from before the abort is not judged against its length
+                self.aborted_ok, self.lost_now = True, False
+                self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = clock()
+                self.full_low_since = None
+
+    def _power(self, now):
+        c = self.cfg
+        if c["guard_max_w"] is None:
+            return None
+        try:
+            e, rng = self.hw.energy()
+            now = clock()  # at read completion
+            if not (isinstance(e, int) and isinstance(rng, int) and rng > 0 and 0 <= e < rng):
+                raise ValueError(f"energy {e} / range {rng}")
+        except (OSError, ValueError, RuntimeError, TypeError):
+            self.watts = self.window = None
+            now = clock()  # a slow failure counts its whole duration
+            if now - self.energy_ok_at >= 5:
+                return "guard: package energy unreadable"
+            return None
+        self.energy = (self.energy + [(now, e)])[-12:]
+        self.energy_ok_at = self.energy_last_at = now
+        old = [x for x in self.energy if now - x[0] >= 5]
+        if old:
+            t0, e0 = old[-1]
+            self.window = now - t0  # the averaging interval actually used (5 s or more)
+            self.watts = ((e - e0) % rng) / 1e6 / self.window  # one wrap at most in 5-12 s
+            if self.watts > c["guard_max_w"]:
+                return f"guard: package power {self.watts:.0f} W over {c['guard_max_w']} W"
+        return None
+
+    def tick(self):
+        c, now = self.cfg, clock()
+        t = r = None
+        try:
+            t = self.hw.temp()
+            now = clock()
+            self.temps = (self.temps + [(now, t)])[-10:]
+            self.temp_ok_at = now
+        except (OSError, ValueError, RuntimeError):
+            now = clock()  # a slow failure counts its whole duration
+        self._raise(guard_reason_temp(c, now, self.temps, self.temp_ok_at))
+        self._act()  # act on heat before a fan-speed read that might block
+        try:
+            r = self.rpm = self.hw.rpm()
+            now = clock()
+            self.rpm_ok_at = now
+            self.low_since = (self.low_since or now) if r < c["guard_min_rpm"] else None
+        except (OSError, ValueError, RuntimeError):
+            now = clock()
+        self._raise(guard_reason_rpm(c, now, self.rpm, self.low_since, self.rpm_ok_at))
+        self._raise(self._power(now))
+        if self.aborted_ok:
+            try:
+                on = self.hw.get_ovr()
+            except (OSError, ValueError):
+                on = None
+            now = clock()  # judged when the whole observation, override read included, is complete
+            if r is not None:
+                self.full_low_since = (self.full_low_since or now) if r < FULL_RPM_MIN else None
+            lost = ("FanCtrlOvrd Disabled" if on is False
+                    else "fan under full speed for 5 s"
+                    if self.full_low_since is not None and now - self.full_low_since >= 5 else None)
+            blind = ("temperature unreadable" if now - self.temp_ok_at >= c["temp_timeout_s"]
+                     else "fan speed unreadable" if now - self.rpm_ok_at >= c["rpm_timeout_s"] else None)
+            if lost and not self.lost_now:  # at once, even while a monitoring-loss retry is pending
+                self.lost_now, self.resolved, self.next_try, self.full_low_since = True, False, 0.0, None
+                self.emergency += f"; after abort: {lost}"
+                log(f"GUARD EMERGENCY: {self.emergency}")
+            elif blind and self.resolved:  # lost monitoring keeps the 30 s spacing
+                self.resolved = False
+                self.emergency += f"; after abort: {blind}"
+                log(f"GUARD EMERGENCY: {self.emergency}")
+        now = clock()  # judge every observation's age when the whole observation is complete
+        self._raise(guard_reason_temp(c, now, self.temps, self.temp_ok_at))
+        self._raise(guard_reason_rpm(c, now, self.rpm, self.low_since, self.rpm_ok_at))
+        self._act()
+        self.healthy = (self.emergency is None and t is not None and r is not None
+                        and t < c["guard_abort_c"] and r >= c["guard_min_rpm"]
+                        and now - self.temp_ok_at < c["temp_timeout_s"] and now - self.rpm_ok_at < c["rpm_timeout_s"])
+        self.ready = self.ready or self.healthy  # READY=1 once; current health is `healthy`
+        return t, r
+
+
+def guard():
+    """prox-fan-guard.service (Type=notify, WatchdogSec 20). Exits 0 only after a matching `guard-disarm` and
+    with no emergency; any other end makes its unit run `abort`."""
+    if not in_unit("prox-fan-guard.service"):
+        log("guard: only as prox-fan-guard.service")
+        return EXIT_REFUSED
+    try:
+        cfg = load_config()
+    except (OSError, ValueError) as e:  # never armed with a policy other than the configured one
+        log(f"guard: config unusable ({e}); not starting (the stop hook protects)")
+        return EXIT_ERROR
+    me = os.environ.get("INVOCATION_ID")
+    remove(DISARM)
+
+    def stop(_signum, _frame):
+        try:
+            d = read_json(DISARM)
+            ok = (me is not None and d["invocation"] == me and 0 <= time.time() - d["wall"] <= 120
+                  and gref and gref[0].emergency is None)  # never a clean exit during an emergency
+            remove(DISARM)
+            if ok:  # handed to ExecStopPost's `guard-ack`, which acknowledges only after a clean exit
+                write_json_atomic(DISARM_USED, {"invocation": me, "nonce": d["nonce"]})
+        except (OSError, ValueError, KeyError, TypeError):
+            ok = False
+        raise SystemExit(0 if ok else 7)
+
+    gref = []
+    on_signals(stop)
+
+    def keepalive():
+        notify("WATCHDOG=1")  # abort() runs up to about 100 s; the watchdog must not kill it meanwhile
+
+    def keepalive_sleep(s):
+        keepalive()
+        time.sleep(s)
+
+    def do_abort(reason):
+        global sleep
+        saved, sleep = sleep, keepalive_sleep
+        try:
+            return abort(reason, progress=keepalive)
+        finally:
+            sleep = saved
+
+    g = Guard(cfg, Hw(), do_abort)
+    gref.append(g)
+    last_log, sent_ready = 0.0, False
+    while True:
+        t, r = g.tick()
+        if g.ready and not sent_ready:
+            notify("READY=1")
+            sent_ready = True
+        try:
+            write_json_atomic(GUARD_STATUS, {"pid": os.getpid(), "invocation": me, "wall": time.time(),
+                                             "mono": time.monotonic(), "ready": g.ready, "healthy": g.healthy,
+                                             "emergency": g.emergency, "resolved": g.resolved,
+                                             "temp_c": t, "rpm": r, "watts": g.watts,
+                                             "power_window_s": None if g.window is None else round(g.window, 1),
+                                             "guard_max_w": cfg["guard_max_w"],
+                                             "energy_age_s": None if g.energy_last_at is None
+                                             else round(clock() - g.energy_last_at, 1)})
+        except OSError as e:
+            log(f"guard: status: {e}")
+        notify("WATCHDOG=1")
+        if clock() - last_log >= 10:
+            last_log = clock()
+            w = "-" if g.watts is None else f"{g.watts:.1f} W over {g.window:.1f} s"
+            log(f"guard: {t}C {r} RPM {w} emergency={g.emergency} resolved={g.resolved}")
+        time.sleep(1)
+
+
+def guard_disarm(hw=None):
+    """Clean end of a test session: refuses unless no owner or load is active, queued or left in a cgroup, the
+    current guard invocation is active and healthy, and full speed is verified. Then authorises exactly that
+    invocation to exit 0, and succeeds only on its ExecStopPost acknowledgement (written after systemd reported
+    a clean exit) with this nonce, a successful stop and an inactive unit."""
+    hw = hw or Hw()
+    if not writers_quiet():
+        raise Refuse("an owner or load is still active, queued or has processes left, or systemd did not answer")
+    s = systemctl("show", "-p", "ActiveState", "-p", "InvocationID", "prox-fan-guard.service")
+    props = dict(l.split("=", 1) for l in s.stdout.splitlines() if "=" in l) if s is not None else {}
+    inv = props.get("InvocationID", "")
+    if props.get("ActiveState") != "active" or not inv:
+        raise Refuse(f"guard is not active ({props})")
+    if not guard_healthy():
+        raise Refuse("guard is not reporting healthy for its current invocation")
+    if not recover(hw):
+        raise Refuse("full speed not verified")
+    # recover can take seconds: the same invocation must still be healthy and nothing may have started since
+    if not writers_quiet() or unit_invocation("prox-fan-guard.service") != inv or not guard_healthy(inv):
+        raise Refuse("guard health, identity or writer quiescence changed during recovery")
+    nonce = uuid.uuid4().hex
+    remove(DISARM_ACK)
+    write_json_atomic(DISARM, {"invocation": inv, "nonce": nonce, "wall": time.time()})
+    st = systemctl("stop", "prox-fan-guard.service", timeout=180)
+    remove(DISARM)
+    try:
+        a = read_json(DISARM_ACK)
+        acked = a["invocation"] == inv and a["nonce"] == nonce
+    except (OSError, ValueError, KeyError, TypeError):
+        acked = False
+    remove(DISARM_ACK)
+    act = systemctl("is-active", "prox-fan-guard.service")
+    inactive = act is not None and act.stdout.strip() == "inactive"
+    clean = st is not None and st.returncode == 0 and acked and inactive
+    log(f"guard-disarm: stop {'ok' if st is not None and st.returncode == 0 else 'FAILED'}, acknowledged {acked}, "
+        f"inactive {inactive}: {'clean' if clean else 'NOT clean (its abort hook ran or the stop failed)'}")
+    return 0 if clean else EXIT_ERROR
+
+
+def owner_ok():
+    """For uninstall.sh: 0 only when no ownership record exists or it decodes as released."""
+    return 0 if owner_state() in (None, "released") else 1
+
+
+def guard_ack():
+    """prox-fan-guard ExecStopPost, clean branch only: acknowledge the disarm this invocation consumed."""
+    try:
+        u = read_json(DISARM_USED)
+        remove(DISARM_USED)
+        if u["invocation"] != os.environ.get("INVOCATION_ID"):
+            return 1
+        write_json_atomic(DISARM_ACK, {"invocation": u["invocation"], "nonce": u["nonce"], "wall": time.time()})
+        return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1
+
+
+def load_ok():
+    """For prox-fan-load@: 0 only while no inhibit, a healthy guard, and the current controller invocation
+    reporting, within FRESH_S, verified curve control from a cycle with all its readings valid."""
+    try:
+        ginv, cinv = unit_invocation("prox-fan-guard.service"), unit_invocation("prox-fan.service")
+        if ginv is None or cinv is None:
+            return 1
+        s = read_json(STATUS)  # every record judged after the blocking manager calls
+        ok = (cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"
+              and s.get("valid") is True and s.get("ovr") is False and fresh(s)
+              and guard_healthy(ginv) and not os.path.exists(INHIBIT))
+        return 0 if ok else 1
+    except (OSError, ValueError, KeyError, TypeError):
+        return 1
+
+
+def resume(hw=None):
+    """Operator start of curve control. Writes nothing to hardware itself: it leaves a one-use authorisation and
+    starts the service, which disables FanCtrlOvrd under the hardware lock and recovers on any failure. Returns 0
+    only when the new invocation reports verified curve control carrying this authorisation's nonce. Once the
+    start was submitted, any other outcome runs `abort`, so no unverified curve control is left running."""
+    hw = hw or Hw()
+    cfg = load_config()
+    if os.path.exists(INHIBIT):
+        raise Refuse(f"inhibited: {read(INHIBIT)}; review, then `prox-fan clear-inhibit`")
+    reasons = qualify(hw, cfg, identity(hw))
+    if reasons:
+        raise Refuse("; ".join(reasons))
+    if cfg["require_guard"] and not guard_healthy():
+        raise Refuse("prox-fan-guard is not running healthy")
+    t = hw.temp()
+    if t > cfg["start_max_c"] - 10:
+        raise Refuse(f"CPU at {t:.0f}C; wait until it is under {cfg['start_max_c'] - 10}C")
+    a = systemctl("is-active", "prox-fan.service")
+    if a is None or a.stdout.strip() not in ("inactive", "failed"):
+        raise Refuse(f"prox-fan.service is {a.stdout.strip() if a else 'unknown'}")
+    nonce = uuid.uuid4().hex
+
+    def interrupted(_signum, _frame):
+        raise Interrupted("signal during resume")
+
+    on_signals(interrupted)  # before submission: a signal from here on ends in abort, never a bare exit
+    ok = False
+    try:
+        write_json_atomic(RESUME_AUTH, {"wall": time.time(), "nonce": nonce})
+        r = systemctl("start", "prox-fan.service", timeout=90)  # from here the service may hold manual control
+        remove(RESUME_AUTH)  # consumed by the service, or no longer wanted
+        ok = r is not None and r.returncode == 0 and curve_verified(nonce)
+    except BaseException as e:  # Interrupted, KeyboardInterrupt, anything: abort below
+        log(f"resume: {e!r}")
+    finally:
+        if not ok:
+            on_signals(signal.SIG_IGN)  # the abort must not be interrupted
+            try:
+                remove(RESUME_AUTH)
+            except OSError:
+                pass
+    if ok:
+        log("resume: curve control verified")
+        return 0
+    log("resume: NOT verified; aborting (see journalctl -u prox-fan)")
+    return EXIT_ERROR if abort("resume not verified") == 0 else EXIT_UNVERIFIED
+
+
+def curve_verified(nonce, wait_s=5):
+    """The active controller invocation reports, within FRESH_S, verified curve control from a valid cycle with
+    FanCtrlOvrd Disabled, carrying this nonce, with no inhibit."""
+    end = clock() + wait_s
+    while True:
+        left = end - clock()
+        if left <= 0:
+            return False
+        try:
+            a = systemctl("is-active", "prox-fan.service", timeout=min(SYSTEMCTL_TIMEOUT_S, left))
+            left = end - clock()
+            if left <= 0:
+                return False  # an answer after the deadline does not count
+            inv = unit_invocation("prox-fan.service", timeout=min(SYSTEMCTL_TIMEOUT_S, left))
+            if clock() > end:
+                return False
+            st = read_json(STATUS)  # judged after the manager answered
+            if (a is not None and a.stdout.strip() == "active" and inv is not None and st.get("invocation") == inv
+                    and st.get("mode") == "curve" and st.get("valid") is True and st.get("ovr") is False
+                    and st.get("nonce") == nonce and fresh(st) and not os.path.exists(INHIBIT)
+                    and clock() <= end):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        sleep(min(0.5, max(0.0, end - clock())))
+
+
+def validate_qualified(hw):
+    """Config valid and qualified (kernel, driver, command pair, levels and baseline equal to a passing
+    calibration of this kernel, driver and command pair; no unresolved handback). Writes nothing."""
+    reasons = qualify(hw, load_config(), identity(hw))
+    if reasons:
+        raise Refuse("; ".join(reasons))
+    log("config valid and qualified for this kernel, driver and command pair")
+    return 0
+
+
+def restore_cmd(hw=None):
+    """`prox-fan restore`. If an owner is still running (an operator call, not ExecStopPost), write the inhibit
+    file first: under the hardware lock the owner then sees it before any further manual write."""
+    if owner_running():
+        set_inhibit("restore while a manual owner was running")
+    return 0 if recover(hw or Hw()) else EXIT_UNVERIFIED
+
+
+POWERCAP_ROOT = "/sys/class/powercap"
+MSR_PATH = "/dev/cpu/0/msr"
+
+
+def _msr(fd, reg):
+    b = os.pread(fd, 8, reg)
+    if len(b) != 8:
+        raise OSError(f"MSR {reg:#x}: read {len(b)} bytes, not 8")
+    return int.from_bytes(b, "little")
+
+
+def package_zones(root=None):
+    """Top-level powercap zones whose name is package-N (intel-rapl:N and intel-rapl-mmio:N), never subzones."""
+    root = root or POWERCAP_ROOT
+    out = []
+    for d in sorted(os.listdir(root)):
+        if d.startswith("intel-rapl") and d.count(":") == 1 and read(f"{root}/{d}/name").startswith("package"):
+            out.append(f"{root}/{d}")
+    return out
+
+
+NO_TURBO = "/sys/devices/system/cpu/intel_pstate/no_turbo"
+
+
+def rapl_info(seconds=0, root=None, msr=None, no_turbo=None):
+    """Package power limits as programmed in MSR 0x610 (needs `modprobe msr`), every package zone's constraints
+    (an attribute the kernel cannot report, such as the peak_power window, is shown as unavailable) and, with
+    seconds > 0, the measured package power over that interval."""
+    fd = os.open(msr or MSR_PATH, os.O_RDONLY)
+    try:
+        units, lim = _msr(fd, 0x606), _msr(fd, 0x610)
+    finally:
+        os.close(fd)
+    pu, tu = 1.0 / (1 << (units & 0xF)), 1.0 / (1 << ((units >> 16) & 0xF))
+
+    def pl(v):
+        w = (v >> 17) & 0x7F
+        return {"watts": round((v & 0x7FFF) * pu, 3), "raw": v & 0x7FFF, "unit_w": pu,
+                "enabled": bool(v >> 15 & 1), "clamp": bool(v >> 16 & 1),
+                "window_s": round((1 << (w & 0x1F)) * (1 + ((w >> 5) & 3) / 4) * tu, 4)}
+    out = {"msr_0x610": hex(lim), "pl1": pl(lim), "pl2": pl(lim >> 32), "locked": bool(lim >> 63), "zones": {}}
+    for z in package_zones(root):
+        zone = {"name": read(z + "/name"), "enabled": read(z + "/enabled")}
+        for i in range(8):
+            pre = f"{z}/constraint_{i}_"
+            if not os.path.exists(pre + "name"):
+                continue
+            c = {}
+            for k in ("power_limit_uw", "time_window_us"):
+                try:
+                    c[k] = int(read(pre + k))
+                except (OSError, ValueError) as e:
+                    c[k] = f"unavailable ({e.__class__.__name__}: {getattr(e, 'strerror', None) or e})"
+            zone[read(pre + "name")] = c
+        out["zones"][os.path.basename(z)] = zone
+    try:
+        out["no_turbo"] = read(no_turbo or NO_TURBO)
+    except OSError:
+        out["no_turbo"] = None
+    if seconds > 0:
+        z = (root or POWERCAP_ROOT) + "/intel-rapl:0"
+        e0, t0 = int(read(z + "/energy_uj")), time.monotonic()
+        time.sleep(seconds)
+        e1, t1 = int(read(z + "/energy_uj")), time.monotonic()
+        rng = int(read(z + "/max_energy_range_uj"))
+        out["package_watts"] = round(((e1 - e0) % rng) / 1e6 / (t1 - t0), 1)
+    return out
+
+
+def rapl_caps_ok(info, pl1_w, pl2_w):
+    """Reasons the session caps are not in force (empty = in force): PL1 and PL2 both enabled at or under the
+    caps in the MSR, and every package zone either enabled with its long_term and short_term limits at or under
+    them, or disabled (left as found: an extra limit interface only ever lowers power) with both limits readable
+    and at or under them, 0 included."""
+    bad = []
+    for key, cap in (("pl1", pl1_w), ("pl2", pl2_w)):
+        p = info[key]
+        if not (p["enabled"] and 0 < p["raw"] * p["unit_w"] <= cap):  # unrounded, no allowance
+            bad.append(f"MSR {key} {p['watts']} W enabled={p['enabled']}, need enabled at or under {cap} W")
+    if not info["zones"]:
+        bad.append("no package powercap zone")
+    for zn, z in info["zones"].items():
+        if z["enabled"] not in ("0", "1"):
+            bad.append(f"{zn} enabled {z['enabled']!r} unreadable")
+        low = 0 if z["enabled"] == "0" else 1
+        for cname, cap in (("long_term", pl1_w), ("short_term", pl2_w)):
+            v = z.get(cname, {}).get("power_limit_uw")
+            if not (isinstance(v, int) and low <= v <= round(cap * 1_000_000)):
+                bad.append(f"{zn} {cname} {v}, need at or under {cap} W")
+    return bad
+
+
+def rapl(seconds=0, caps=None, root=None, msr=None):
+    """Read-only. With caps (pl1_w, pl2_w), exit 0 only when rapl_caps_ok finds nothing."""
+    info = rapl_info(seconds, root, msr)
+    if caps is not None:
+        info["caps_missing"] = rapl_caps_ok(info, *caps)
+    print(json.dumps(info, indent=1))
+    return 1 if info.get("caps_missing") else 0
+
+
+def show_status():
+    s = read_json(STATUS)
+    if s.get("mode") != "stopped":
+        inv = unit_invocation("prox-fan.service")
+        if not (s.get("invocation") == inv and fresh(s)):
+            s["mode"] = "STALE (controller not running or not updating)"
+    print(json.dumps(s, indent=1))
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "run"
+    try:
+        if cmd == "run":
+            return run()
+        if cmd in ("probe", "calibrate"):
+            out = PROBE if cmd == "probe" else CALIB
+            remove(out)  # before any check, so a refused or broken run leaves no older success
+            if not in_unit(f"prox-fan-{cmd}.service"):
+                log(f"{cmd}: only as prox-fan-{cmd}.service")
+                return EXIT_REFUSED
+
+            def interrupted(signum, _frame):
+                raise Interrupted(f"signal {signum}")
+            on_signals(interrupted)
+            acquire_lock()
+            hw, cfg = Hw(), load_config()
+            fn = probe if cmd == "probe" else calibrate
+            return fn(hw, cfg, identity(hw))
+        if cmd == "result-ok":
+            return result_ok(argv[2] if len(argv) > 2 else "")
+        if cmd == "restore":
+            return restore_cmd()
+        if cmd == "abort":
+            return abort(" ".join(argv[2:]) or "operator")
+        if cmd == "guard":
+            return guard()
+        if cmd == "guard-ack":
+            return guard_ack()
+        if cmd == "guard-disarm":
+            return guard_disarm()
+        if cmd == "load-ok":
+            return load_ok()
+        if cmd == "writers-quiet":
+            return 0 if writers_quiet() else 1
+        if cmd == "rapl":
+            return rapl(float(argv[2]) if len(argv) > 2 else 0)
+        if cmd == "loads-quiet":
+            return 0 if loads_quiet() else 1
+        if cmd == "owner-ok":
+            return owner_ok()
+        if cmd == "inhibit":  # prox-fan inhibit REASON (uninstall.sh)
+            return 0 if set_inhibit(" ".join(argv[2:]) or "operator") else 1
+        if cmd == "rapl-check":  # prox-fan rapl-check PL1_W PL2_W
+            return rapl(caps=(float(argv[2]), float(argv[3])))
+        if cmd == "resume":
+            return resume()
+        if cmd == "validate":
+            return validate_qualified(Hw())
+        if cmd == "clear-inhibit":
+            if os.path.exists(INHIBIT):
+                log(f"clearing: {read(INHIBIT)}")
+                os.remove(INHIBIT)
+            return 0
+        if cmd == "status":
+            return show_status()
+    except Refuse as e:
+        log(f"refused: {e}")
+        return EXIT_REFUSED
+    except Interrupted as e:
+        log(f"{cmd}: interrupted before manual control: {e}")
+        return EXIT_FAULT
+    except ValueError as e:
+        log(f"config: {e}")
+        return EXIT_CONFIG
+    except (OSError, KeyError, RuntimeError) as e:
+        log(f"{cmd}: {e!r}")
+        return EXIT_ERROR
+    sys.exit(f"usage: {argv[0]} [run|resume|restore|abort [reason]|probe|calibrate|result-ok NAME|guard|"
+             "guard-ack|guard-disarm|load-ok|writers-quiet|loads-quiet|owner-ok|inhibit REASON|rapl [seconds]|rapl-check PL1 PL2|validate|clear-inhibit|status]")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

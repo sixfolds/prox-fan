@@ -1,0 +1,31 @@
+--- a/drivers/hwmon/dell-smm-hwmon.c
++++ b/drivers/hwmon/dell-smm-hwmon.c
+@@ -144,6 +144,11 @@
+ module_param(fan_max, uint, 0);
+ MODULE_PARM_DESC(fan_max, "Maximum configurable fan speed (default: autodetect)");
+ 
++/* prox-fan: opt-in manual/auto commands for a machine missing from i8k_whitelist_fan_control */
++static uint fan_control;
++module_param_unsafe(fan_control, uint, 0444);
++MODULE_PARM_DESC(fan_control, "Use manual/auto fan control commands on an unlisted machine: 1 = 0x30a3/0x31a3, 2 = 0x34a3/0x35a3 (default: 0, whitelist only)");
++
+ static bool disallow_fan_type_call, disallow_fan_support;
+ 
+ static unsigned int manual_fan, auto_fan;
+@@ -1784,6 +1789,16 @@
+ 
+ 		pr_info("Enabling support for setting automatic/manual fan control\n");
+ 	}
++
++	if (!auto_fan && (fan_control == 1 || fan_control == 2)) {
++		const struct i8k_fan_control_data *forced =
++			&i8k_fan_control_data[fan_control == 1 ? I8K_FAN_30A3_31A3 : I8K_FAN_34A3_35A3];
++
++		manual_fan = forced->manual_fan;
++		auto_fan = forced->auto_fan;
++		pr_warn("Forcing automatic/manual fan control commands 0x%04x/0x%04x\n",
++			manual_fan, auto_fan);
++	}
+ }
+ 
+ static int __init dell_smm_legacy_check(void)

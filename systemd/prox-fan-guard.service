@@ -1,0 +1,21 @@
+[Unit]
+Description=prox-fan test guard (independent abort on heat, fast rise, low or unreadable fan speed)
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/sbin/prox-fan guard
+# abort() pings the watchdog around every blocking step and sleep. Hardware and filesystem calls have no
+# enforced bound: one blocking past 20 s ends in the watchdog kill, and ExecStopPost runs abort.
+WatchdogSec=20
+TimeoutStartSec=20
+TimeoutAbortSec=10
+# A clean exit 0 only follows `prox-fan guard-disarm` for this invocation; only then is the disarm
+# acknowledged. Any other end (or a failed acknowledgement) aborts the test.
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && /usr/local/sbin/prox-fan guard-ack || /usr/local/sbin/prox-fan abort "guard ended: $$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS"'
+TimeoutStopSec=150
+Restart=no
+RuntimeMaxSec=8h
+RuntimeDirectory=prox-fan
+RuntimeDirectoryPreserve=yes
+StateDirectory=prox-fan

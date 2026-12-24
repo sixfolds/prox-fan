@@ -1,0 +1,1815 @@
+"""Offline tests for prox-fan. Nothing here touches hardware or systemd.
+Run: python3 -m unittest tests/test_prox_fan.py -v
+
+Most tests drive a FakeHw whose fan follows what the firmware was told, records every hardware write (and,
+where patched in, every systemctl call) in order, and can be told to fail or ignore any operation. A fake clock
+replaces time. A few tests use the real Hw class against a fake sysfs tree."""
+import errno
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_loader = importlib.machinery.SourceFileLoader("prox_fan", os.path.join(HERE, "..", "bin", "prox-fan"))
+_spec = importlib.util.spec_from_loader("prox_fan", _loader)
+pf = importlib.util.module_from_spec(_spec)
+_loader.exec_module(pf)
+pf.log = lambda msg: None
+
+KERNEL, SRCV, BOOT = "7.0.14-33-pve", "PATCHED123", "BOOT1"
+IDENT = {"kernel": KERNEL, "srcversion": SRCV, "fan_control": 2, "boot_id": BOOT}
+LEVELS = [[1, 1000], [2, 4000]]
+WRITES = ("set_state", "set_manual", "set_auto", "set_ovr")
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class FakeHw:
+    """Firmware model: FanCtrlOvrd Enabled -> 5600 RPM; manual -> state RPM; EC auto -> 1800 RPM.
+    `fan` replaces the model (int or callable). `fail` maps an operation to the exception it raises.
+    `freeze_after` makes state and auto writes return success but do nothing after that many state writes."""
+
+    def __init__(self, ovr=False, cap="manual", temp=50.0):
+        self.ovr, self.cap, self.temp_c = ovr, cap, temp
+        self.mode, self.state, self.max_st = "auto", 2, 2
+        self.state_rpm = {1: 1000, 2: 4000}
+        self.ec_ignores_auto = self.ovr_sticky = self.rejects_state_in_auto = False
+        self.freeze_after = None
+        self.fan, self.fail, self.events = None, {}, []
+        self.state_writes = 0
+
+    def _op(self, name, *args):
+        if name in WRITES:
+            self.events.append((name,) + args)
+        exc = self.fail.get(name)
+        if exc is not None:
+            raise exc
+
+    def frozen(self):
+        return self.freeze_after is not None and self.state_writes > self.freeze_after
+
+    def model_rpm(self):
+        if self.ovr:
+            return 5600
+        if self.mode == "manual":
+            return self.state_rpm[self.state]
+        return 1800
+
+    def firmware_rpm(self):
+        if self.fan is not None:
+            return self.fan() if callable(self.fan) else self.fan
+        return self.model_rpm()
+
+    def capability(self):
+        return self.cap
+
+    def fan_control(self):
+        return 2 if self.cap == "manual" else None
+
+    def max_state(self):
+        return self.max_st
+
+    def temp(self):
+        self._op("temp")
+        return self.temp_c() if callable(self.temp_c) else self.temp_c
+
+    def rpm(self):
+        self._op("rpm")
+        return self.firmware_rpm()
+
+    def set_state(self, s):
+        self._op("set_state", s)
+        if type(s) is not int or s not in (1, 2):
+            raise ValueError(s)
+        if self.rejects_state_in_auto and self.mode == "auto":
+            raise OSError("EINVAL")
+        self.state_writes += 1
+        if not self.frozen():
+            self.state = s
+
+    def set_manual(self):
+        self._op("set_manual")
+        self.mode = "manual"
+
+    def set_auto(self):
+        self._op("set_auto")
+        if not self.ec_ignores_auto and not self.frozen():
+            self.mode = "auto"
+
+    def get_ovr(self):
+        self._op("get_ovr")
+        return self.ovr
+
+    def set_ovr(self, on):
+        self._op("set_ovr", on)
+        if not self.ovr_sticky:
+            self.ovr = on
+
+    def srcversion(self):
+        return SRCV
+
+    def boot_id(self):
+        return BOOT
+
+    def writes(self):
+        return [e for e in self.events if e[0] in WRITES]
+
+
+def cfg(**kw):
+    c = dict(pf.DEFAULTS)
+    c.update(levels=[list(l) for l in LEVELS], qualified_kernel=KERNEL, qualified_srcversion=SRCV,
+             qualified_fan_control=2, ec_auto_rpm=1800, curve=[[40, 1000], [80, 4000]], require_guard=False)
+    c.update(kw)
+    return pf.validate(c)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        pf.set_paths(os.path.join(self.dir, "state"), os.path.join(self.dir, "run"))
+        os.makedirs(pf.STATE_DIR)
+        os.makedirs(pf.RUN_DIR)
+        self.clock = Clock()
+        pf.clock, pf.sleep = self.clock, self.clock.sleep
+        self._saved_fns = pf.on_signals, pf.unit_invocation
+        pf.on_signals = lambda handler: None
+        pf.unit_invocation = lambda unit, timeout=None: "GUARDINV" if "guard" in unit else "CTLINV"
+        pf._BLIND[0] = -1e9
+        # The passing probe and the calibration made from it (no probe time: calibrate itself needs a real probe)
+        pf.write_json_atomic(pf.PROBE, dict(IDENT, ok=True, handback_ok=True, run="PROBERUN", ec_auto_rpm=1800))
+        pf.write_json_atomic(pf.CALIB, dict(IDENT, ok=True, handback_ok=True, levels=LEVELS, ec_auto_rpm=1800,
+                                            probe_run="PROBERUN"))
+        self.hw = FakeHw()
+
+    def tearDown(self):
+        pf.set_paths()
+        pf.clock, pf.sleep = time.monotonic, time.sleep
+        pf.on_signals, pf.unit_invocation = self._saved_fns
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def authorise(self, age=0):
+        pf.write_json_atomic(pf.RESUME_AUTH, {"wall": time.time() - age, "nonce": "n"})
+
+    def ctl(self, ident=IDENT, **kw):
+        return pf.Controller(self.hw, cfg(**kw), ident)
+
+    def started(self, **kw):
+        c = self.ctl(**kw)
+        self.authorise()
+        c.start()
+        return c
+
+    def tick(self, c, n=1):
+        for _ in range(n):
+            self.clock.t += 1
+            c.step()
+
+    def hold(self):
+        pf.set_owner("held", "test")
+
+
+class TestConfig(unittest.TestCase):
+    def test_defaults_valid(self):
+        pf.validate(dict(pf.DEFAULTS))
+
+    def test_good_calibrated_config(self):
+        self.assertEqual(cfg()["levels"], LEVELS)
+
+    def test_rejects(self):
+        bad = [
+            dict(levels=[[0, 0], [2, 4000]]),             # state 0
+            dict(levels=[[1, 1000], [2, 4000], [3, 5000]]),
+            dict(levels=[[1.0, 1000], [2, 4000]]),        # non-integer state
+            dict(levels=[[True, 1000], [2, 4000]]),
+            dict(levels=[[1, 700], [2, 4000]]),           # under min_safe_rpm
+            dict(levels=[[1, 3800], [2, 4000]]),          # too close
+            dict(curve=[[40, 500], [80, 4000]]),          # curve below state 1
+            dict(curve=[[40, 1000], [80, 4500]]),         # curve above state 2
+            dict(curve=[[80, 1000], [40, 4000]]),
+            dict(step_hyst_rpm=1500),                     # not under half the separation
+            dict(calib_settle_s=20.5),
+            dict(calib_settle_s=30, handback_s=90),       # does not fit the unit's 240 s
+            dict(calib_abort_c=60),                       # not above calib_max_start_c
+            dict(crit_c=88),                              # not above hot_c
+            dict(tick_s=True),
+            dict(tick_s=float("nan")),
+            dict(ec_auto_rpm=100),
+            dict(qualified_kernel=7),
+            dict(qualified_fan_control=3),
+            dict(qualified_fan_control=True),
+            dict(require_guard=1),
+            dict(modulation="pwm"),
+        ]
+        for kw in bad:
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                cfg(**kw)
+
+    def test_load_config_rejects_unknown_key_and_non_object(self):
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "c.json")
+            for body in ('{"tick": 1}', '{"full_rpm_min": 4000}', "[]"):
+                with open(p, "w") as f:
+                    f.write(body)
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    pf.load_config(p)
+            with open(p, "w") as f:
+                f.write("{}")
+            self.assertIsNone(pf.load_config(p)["levels"])
+        finally:
+            shutil.rmtree(d)
+
+
+class TestPure(unittest.TestCase):
+    def test_interp(self):
+        curve = [[40, 1000], [80, 4000]]
+        self.assertEqual(pf.interp(curve, 20), 1000)
+        self.assertEqual(pf.interp(curve, 60), 2500)
+        self.assertEqual(pf.interp(curve, 99), 4000)
+
+    def test_guard_temp(self):
+        c = dict(pf.DEFAULTS)
+        self.assertIsNone(pf.guard_reason_temp(c, 10, [(9, 70)], 10))
+        self.assertIn("85", pf.guard_reason_temp(c, 10, [(10, 85)], 10))
+        self.assertIn("unreadable", pf.guard_reason_temp(c, 10, [(5, 50)], 5))
+        rising = [(t, 70 + 3.5 * t) for t in range(5)]  # 3.5 C/s reaching 84 C
+        self.assertIn("rising", pf.guard_reason_temp(c, 4, rising, 4))
+
+    def test_guard_rpm(self):
+        c = dict(pf.DEFAULTS)
+        self.assertIsNone(pf.guard_reason_rpm(c, 10, 1800, None, 10))
+        self.assertIn("unreadable", pf.guard_reason_rpm(c, 10, None, None, 4))
+        self.assertIsNone(pf.guard_reason_rpm(c, 10, 500, 7, 10))
+        self.assertIn("500", pf.guard_reason_rpm(c, 12, 500, 7, 12))
+
+
+class TestStart(Base):
+    def test_qualification_refusals_take_no_control(self):
+        cases = [
+            ("no levels", lambda: pf.Controller(self.hw, cfg(levels=None, curve=pf.DEFAULTS["curve"]), IDENT)),
+            ("kernel", lambda: self.ctl(ident=dict(IDENT, kernel="7.0.15-1-pve"))),
+            ("driver", lambda: self.ctl(ident=dict(IDENT, srcversion="OTHER"))),
+            ("command pair", lambda: self.ctl(ident=dict(IDENT, fan_control=1))),
+            ("levels not calibrated", lambda: self.ctl(levels=[[1, 1100], [2, 4000]], curve=[[40, 1100], [80, 4000]])),
+            ("baseline not calibrated", lambda: self.ctl(ec_auto_rpm=1700)),
+        ]
+        for name, make in cases:
+            with self.subTest(name), self.assertRaises(pf.Refuse):
+                make()
+        calib, probe = pf.read_json(pf.CALIB), pf.read_json(pf.PROBE)
+        for setup in (lambda: setattr(self.hw, "cap", "stock"), lambda: setattr(self.hw, "max_st", 3),
+                      lambda: pf.write(pf.HB_FAILED, "x"), lambda: pf.remove(pf.CALIB),
+                      lambda: pf.remove(pf.PROBE),
+                      lambda: pf.write_json_atomic(pf.CALIB, dict(calib, boot_id="BOOT0")),
+                      lambda: pf.write_json_atomic(pf.PROBE, dict(probe, run="OTHERRUN")),
+                      lambda: pf.write_json_atomic(pf.PROBE, dict(probe, handback_ok=False))):
+            self.hw = FakeHw()
+            pf.remove(pf.HB_FAILED)
+            pf.write_json_atomic(pf.CALIB, calib)
+            pf.write_json_atomic(pf.PROBE, probe)
+            setup()
+            with self.assertRaises(pf.Refuse):
+                self.ctl()
+            self.assertEqual(self.hw.writes(), [])
+        pf.remove(pf.HB_FAILED)
+
+    def test_inhibit_appearing_before_the_transaction_refuses_without_writes(self):
+        self.hw = FakeHw(ovr=True)
+        c = self.ctl()
+        self.authorise()
+        self.hw.fan = lambda: (pf.set_inhibit("guard"), self.hw.model_rpm())[1]  # during the start's speed read
+        with self.assertRaises(pf.Refuse):
+            c.start()
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_start_refusals_write_nothing(self):
+        cases = [("hot", lambda: setattr(self.hw, "temp_c", 81.0), {}, 0),
+                 ("slow fan", lambda: setattr(self.hw, "fan", 600), {}, 0),
+                 ("inhibit", lambda: pf.set_inhibit("x"), {}, 0),
+                 ("no authorisation", lambda: None, {}, None),
+                 ("stale authorisation", lambda: None, {}, 120),
+                 ("guard not healthy", lambda: None, {"require_guard": True}, 0)]
+        for name, setup, kw, age in cases:
+            with self.subTest(name):
+                self.hw = FakeHw(ovr=True)
+                pf.remove(pf.INHIBIT)
+                pf.remove(pf.RESUME_AUTH)
+                setup()
+                if age is not None:
+                    self.authorise(age)
+                with self.assertRaises(pf.Refuse):
+                    self.ctl(**kw).start()
+                self.assertEqual(self.hw.writes(), [])
+                self.assertIsNone(pf.owner_state())
+
+    def test_start_disables_override_before_manual(self):
+        self.hw = FakeHw(ovr=True)
+        c = self.started()
+        self.assertEqual(self.hw.writes(), [("set_ovr", False), ("set_manual",), ("set_state", 2)])
+        self.assertEqual(pf.owner_state(), "held")
+        self.assertFalse(os.path.exists(pf.RESUME_AUTH))  # consumed
+        self.assertEqual(c.status()["nonce"], "n")
+
+    def test_start_with_override_already_off(self):
+        self.started()
+        self.assertEqual(self.hw.writes(), [("set_manual",), ("set_state", 2)])
+
+    def test_override_that_stays_on_is_a_fault_before_manual(self):
+        self.hw = FakeHw(ovr=True)
+        self.hw.ovr_sticky = True
+        c = self.ctl()
+        self.authorise()
+        with self.assertRaises(pf.Fault):
+            c.start()
+        self.assertEqual(self.hw.writes(), [("set_ovr", False)])
+
+
+class TestCurve(Base):
+    def run_steady(self, temp, ticks, **kw):
+        self.hw.temp_c = temp
+        c = self.started(**kw)
+        rpms = []
+        for _ in range(ticks):
+            self.tick(c)
+            rpms.append(self.hw.firmware_rpm())
+        return c, rpms
+
+    def test_holds_top_until_verified_then_stays_top_for_small_drop(self):
+        c, rpms = self.run_steady(79.5, 40)  # target 3962: a small drop
+        self.assertTrue(c.verified)
+        self.assertEqual(rpms, [4000] * 40)
+
+    def test_verification_needs_consecutive_good_readings(self):
+        n = {"i": 0}
+
+        def fan():
+            n["i"] += 1
+            return 0 if n["i"] == 10 else self.hw.model_rpm()
+        self.hw.fan = fan
+        c = self.started()
+        self.tick(c, 20)
+        self.assertFalse(c.verified)
+        self.tick(c, 6)
+        self.assertTrue(c.verified)
+
+    def test_startup_verification_needs_readings_without_gaps(self):
+        c = self.ctl()
+        self.authorise()
+        c.start()
+        self.tick(c)
+        self.clock.t += 15  # stalled: the next satisfactory reading comes 16 s later
+        c.step()
+        self.assertFalse(c.verified)
+
+    def test_startup_verification_judges_the_observation_at_its_completion(self):
+        for name, stall in (("gap over 3 s", 4), ("past the startup deadline", 40)):
+            with self.subTest(name):
+                self.hw = FakeHw()
+                c = self.ctl()
+                self.authorise()
+                c.start()
+                self.tick(c, 15)  # 14 s of good readings since the first: the next one would verify
+                real, n = self.hw.rpm, {"i": 0}
+
+                def slow_rpm(real=real, n=n, stall=stall):
+                    n["i"] += 1
+                    if n["i"] == 1:
+                        self.clock.t += stall  # the decisive reading completes late
+                    return real()
+                self.hw.rpm = slow_rpm
+                try:
+                    self.tick(c)
+                except pf.Fault:
+                    pass  # a stale reading is also a fault: full speed
+                self.assertFalse(c.verified)
+
+    def test_startup_rejects_a_speed_inside_the_ec_auto_band(self):
+        levels = [[1, 2000], [2, 3000]]
+        pf.write_json_atomic(pf.CALIB, dict(pf.read_json(pf.CALIB), levels=levels))
+        for rpm, ok in ((1800, False), (3000, True)):  # threshold max(high_min 2540, midpoint 2500)
+            with self.subTest(rpm=rpm):
+                self.hw = FakeHw()
+                self.hw.fan = rpm
+                c = self.ctl(levels=levels, ec_auto_rpm=1800, curve=[[40, 2000], [80, 3000]])
+                self.authorise()
+                c.start()
+                self.tick(c, 20)
+                self.assertEqual(c.verified, ok)
+
+    def test_sigma_delta_average(self):
+        c, rpms = self.run_steady(60, 400)  # target 2500 between 1000 and 4000
+        self.assertAlmostEqual(sum(rpms[-200:]) / 200, 2500, delta=80)
+        self.assertEqual(c.target, 2500)
+
+    def test_step_mode_hysteresis(self):
+        c, rpms = self.run_steady(60.5, 200, modulation="step", step_hyst_rpm=100)  # target 2537, mid 2500
+        self.assertEqual(set(rpms[-50:]), {4000})
+        self.hw.temp_c = 57  # target 2275, under mid - hyst
+        self.tick(c, 60)
+        self.assertEqual(self.hw.firmware_rpm(), 1000)
+
+    def test_never_requests_state_zero(self):
+        temps = iter([45 + (i % 40) for i in range(1000)])
+        self.hw.temp_c = lambda: next(temps)
+        c = self.started()
+        self.tick(c, 600)
+        self.assertTrue(all(e[1] in (1, 2) for e in self.hw.writes() if e[0] == "set_state"))
+
+    def test_emergency_between_read_and_write_stops_the_write(self):
+        """The guard's abort (inhibit, then protect) lands after the controller's read and before its write."""
+        c, _ = self.run_steady(60, 100)  # alternating states: a write almost every tick
+        real_get_ovr, fired = self.hw.get_ovr, {"n": 0}
+
+        def get_ovr():
+            fired["n"] += 1
+            v = real_get_ovr()
+            if fired["n"] == 1:  # the cycle's own read has seen Disabled; the guard acts before the write
+                pf.set_inhibit("guard")
+                pf.protect(self.hw)
+            return v
+        self.hw.get_ovr = get_ovr
+        self.hw.events.clear()
+        with self.assertRaises(pf.Fault) as cm:
+            self.tick(c)
+        self.assertIn("inhibit", str(cm.exception))
+        self.assertEqual(self.hw.writes(), [("set_state", 2), ("set_auto",), ("set_ovr", True)])
+        self.assertEqual(pf.owner_state(), "released")
+
+    def failing_write_time_check(self):
+        calls = []
+
+        def gw(hw, fn, skip_unreadable=False):
+            calls.append(skip_unreadable)
+            return False  # FanCtrlOvrd unreadable under the lock
+        saved = pf.guarded_write
+        pf.guarded_write = gw
+        self.addCleanup(setattr, pf, "guarded_write", saved)
+        return calls
+
+    def test_failed_recheck_at_reassert_invalidates_the_cycle(self):
+        c, _ = self.run_steady(60, 100)
+        self.assertTrue(c.status()["valid"])
+        calls = self.failing_write_time_check()
+        c.manual_at = -1e9  # reassert due this cycle
+        st = c.cur_state
+        self.hw.events.clear()
+        self.tick(c)
+        self.assertEqual(len(calls), 1)  # no state change attempted after the failed reassert
+        self.assertEqual((c.status()["valid"], c.status()["ovr"], c.cur_state), (False, None, st))
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_failed_recheck_on_upward_transition_invalidates_and_then_faults(self):
+        c, _ = self.run_steady(60, 100)  # alternating states
+        calls = self.failing_write_time_check()
+        for _ in range(4):
+            c.manual_at = self.clock.t + 1  # no reassert: only the state change writes
+            st = c.cur_state
+            self.tick(c)
+            if calls:
+                break
+        self.assertTrue(calls)
+        self.assertEqual((c.status()["valid"], c.cur_state), (False, st))
+        with self.assertRaises(pf.Fault) as cm:
+            for _ in range(int(pf.DEFAULTS["ovr_timeout_s"]) + 5):
+                c.manual_at = self.clock.t + 1
+                self.tick(c)
+        self.assertIn("write time", str(cm.exception))
+
+    def test_slow_write_with_stale_observations_faults(self):
+        c, _ = self.run_steady(60, 100)
+        saved = pf.guarded_write
+
+        def slow(hw, fn, skip_unreadable=False):
+            self.clock.t += 4  # the locked FanCtrlOvrd check blocks for 4 s
+            return saved(hw, fn, skip_unreadable=skip_unreadable)
+        pf.guarded_write = slow
+        self.addCleanup(setattr, pf, "guarded_write", saved)
+        c.manual_at = -1e9  # reassert due this cycle
+        with self.assertRaises(pf.Fault) as cm:
+            self.tick(c)
+        self.assertIn("unreadable", str(cm.exception))
+        self.assertIsNotNone(c.status()["obs_mono"])
+
+    def test_reasserts_manual(self):
+        c = self.started()
+        self.tick(c, 70)
+        self.assertGreaterEqual(sum(1 for e in self.hw.writes() if e == ("set_manual",)), 3)
+
+    def test_no_writes_without_current_evidence(self):
+        c, _ = self.run_steady(60, 100)  # alternating states: a write almost every tick
+        for op, exc in (("get_ovr", ValueError("odd")), ("temp", OSError("gone")), ("rpm", OSError("gone"))):
+            with self.subTest(op):
+                n = len(self.hw.writes())
+                self.hw.fail[op] = exc
+                self.tick(c, 2)
+                self.assertEqual(len(self.hw.writes()), n)
+                del self.hw.fail[op]
+                self.tick(c, 3)
+
+
+class TestFaults(Base):
+    def assert_fault(self, c, ticks, text):
+        with self.assertRaises(pf.Fault) as cm:
+            self.tick(c, ticks)
+        self.assertIn(text, str(cm.exception))
+
+    def test_external_override_ends_control_before_any_write(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.ovr = True
+        n = len(self.hw.writes())
+        self.assert_fault(c, 1, "outside")
+        self.assertEqual(len(self.hw.writes()), n)
+
+    def test_hot_then_recovery_releases_manual_before_override(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.temp_c = 89
+        self.assert_fault(c, 12, "hot_c")
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(self.hw.writes()[-3:], [("set_state", 2), ("set_auto",), ("set_ovr", True)])
+        self.assertEqual(pf.owner_state(), "released")
+
+    def test_critical_is_immediate(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.temp_c = 95
+        self.assert_fault(c, 1, "critical")
+
+    def test_temperature_unreadable(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.fail["temp"] = OSError("gone")
+        self.assert_fault(c, 3, "temperature unreadable")
+
+    def test_fan_speed_unreadable(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.fail["rpm"] = OSError("gone")
+        self.assert_fault(c, 5, "fan speed unreadable")
+
+    def test_override_unreadable(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.fail["get_ovr"] = ValueError("odd")
+        self.assert_fault(c, 3, "FanCtrlOvrd unreadable")
+
+    def test_fan_stopped(self):
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.fan = 0
+        self.assert_fault(c, 2, "stopped")
+
+    def test_intermittent_low_speed_still_faults(self):
+        c = self.started()
+        self.tick(c, 20)
+        reads = iter(range(10 ** 6))
+
+        def flaky():
+            if next(reads) % 2:
+                raise OSError("blip")
+            return 600
+        self.hw.fan = flaky
+        self.assert_fault(c, 6, "min_safe_rpm")
+
+    def test_shortfall(self):
+        self.hw.temp_c = 80
+        c = self.started()
+        self.tick(c, 20)
+        self.hw.fan = 1500  # above the floor, far below the 4000 expected
+        self.assert_fault(c, 30, "expected")
+
+    def test_top_state_not_verified(self):
+        self.hw.state_rpm[2] = 1200
+        c = self.started()
+        self.assert_fault(c, 31, "not verified")
+
+    def test_inhibit_file_stops_control(self):
+        c = self.started()
+        self.tick(c, 20)
+        pf.set_inhibit("test")
+        self.assert_fault(c, 1, "inhibit")
+
+
+class TestRecover(Base):
+    def test_before_any_manual_session_only_the_override_is_written(self):
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(self.hw.writes(), [("set_ovr", True)])
+
+    def test_held_manual_is_released_first(self):
+        self.hold()
+        self.hw.mode, self.hw.state = "manual", 1
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(self.hw.writes(), [("set_state", 2), ("set_auto",), ("set_ovr", True)])
+        self.assertEqual(pf.owner_state(), "released")
+        self.assertFalse(os.path.exists(pf.INHIBIT))
+
+    def test_held_is_released_by_acknowledged_auto_even_if_state_is_rejected(self):
+        self.hold()
+        self.hw.fail["set_state"] = OSError("EINVAL")
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(pf.owner_state(), "released")
+
+    @unittest.skipUnless(os.name == "posix", "needs fcntl")
+    def test_busy_hardware_lock_never_counts_as_released(self):
+        import fcntl
+        self.hold()
+        fd = os.open(pf.HW_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # a hung holder
+            r = pf.protect(self.hw)
+        finally:
+            os.close(fd)
+        self.assertFalse(r["locked"] or r["release_ok"])
+        self.assertEqual(pf.owner_state(), "held")
+        self.assertEqual(self.hw.writes(), [("set_ovr", True)])  # the override only: no SMM call that may block
+        self.assertTrue(pf.protect(self.hw)["release_ok"])  # once the holder is gone
+        self.assertEqual(pf.owner_state(), "released")
+
+    @unittest.skipUnless(os.name == "posix", "needs fcntl")
+    def test_unlocked_protection_with_unreadable_override_reads_no_fan_speed(self):
+        import fcntl
+        self.hold()
+        self.hw.fail["get_ovr"] = ValueError("odd")
+        reads = []
+        self.hw.rpm = lambda: reads.append(1) or 1000
+        fd = os.open(pf.HW_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.hw.events.clear()
+            pf.protect(self.hw)
+        finally:
+            os.close(fd)
+        self.assertEqual(self.hw.writes(), [("set_ovr", True)])  # one spaced blind write, nothing else
+        self.assertEqual(reads, [])  # no fan-speed read through the driver either
+
+    @unittest.skipUnless(os.name == "posix", "needs fcntl")
+    def test_unlocked_experiment_cleanup_sends_no_smm_command(self):
+        import fcntl
+        self.hold()
+        result = {}
+        fd = os.open(pf.HW_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.hw.events.clear()
+            pf._release(self.hw, "probe", result)
+        finally:
+            os.close(fd)
+        self.assertEqual(result.get("cleanup_skipped"), "hardware lock busy")
+        self.assertEqual(self.hw.writes(), [("set_ovr", True)])
+        self.assertEqual(pf.owner_state(), "held")
+
+    def test_owner_ok(self):
+        self.assertEqual(pf.owner_ok(), 0)
+        for text in ("", "{", '{"state": "held"}', '{"x": "\\"state\\": \\"released\\""}'):
+            with self.subTest(text=text):
+                pf.write(pf.OWNER, text)
+                self.assertEqual(pf.owner_ok(), 1)
+        pf.set_owner("released", "test")
+        self.assertEqual(pf.owner_ok(), 0)
+
+    @unittest.skipUnless(os.name == "posix", "needs fcntl")
+    def test_operating_write_refused_while_lock_busy(self):
+        import fcntl
+        fd = os.open(pf.HW_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with self.assertRaises(pf.LockBusy):
+                pf.guarded_write(self.hw, lambda: self.hw.set_state(1))
+        finally:
+            os.close(fd)
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_restore_while_an_owner_runs_inhibits_first(self):
+        saved = pf.owner_running
+        pf.owner_running = lambda: True
+        try:
+            self.assertEqual(pf.restore_cmd(self.hw), 0)
+        finally:
+            pf.owner_running = saved
+        self.assertIn("owner was running", pf.read(pf.INHIBIT))
+
+    def test_inhibit_keeps_earlier_reasons(self):
+        pf.set_inhibit("first")
+        pf.set_inhibit("second")
+        lines = pf.read(pf.INHIBIT).splitlines()
+        self.assertTrue(lines[0].endswith("second") and lines[1].endswith("first"))
+        for i in range(20):
+            pf.set_inhibit(f"again {i}")
+        lines = pf.read(pf.INHIBIT).splitlines()
+        self.assertEqual(len(lines), 10)
+        self.assertTrue(lines[-1].endswith("first"))
+
+    def test_unknown_ownership_value_counts_as_held(self):
+        pf.write_json_atomic(pf.OWNER, {"state": "maybe"})
+        self.assertEqual(pf.owner_state(), "held")
+        pf.write_json_atomic(pf.OWNER, {"state": None})
+        self.assertEqual(pf.owner_state(), "held")
+
+    def test_release_not_recorded_is_not_released(self):
+        self.hold()
+        saved = pf.set_owner
+
+        def broken(*a):
+            raise OSError("disk full")
+        pf.set_owner = broken
+        try:
+            self.assertFalse(pf.protect(self.hw)["release_ok"])
+        finally:
+            pf.set_owner = saved
+        self.assertEqual(pf.owner_state(), "held")
+
+    def test_blind_writes_are_spaced_without_the_stamp(self):
+        self.hw.fail["get_ovr"] = ValueError("odd")
+        self.hw.fan = 1000
+        saved = pf.write
+
+        def write(path, text):
+            if path == pf.OVR_STAMP:
+                raise OSError("read-only")
+            saved(path, text)
+        pf.write = write
+        try:
+            pf.protect(self.hw)
+            pf._BLIND[0] = -1e9  # a second process: only the shared /run stamp can suppress its write
+            pf.protect(self.hw)
+        finally:
+            pf.write = saved
+        self.assertEqual(self.hw.writes().count(("set_ovr", True)), 1)
+
+    def test_released_tolerates_a_rejected_state_write(self):
+        pf.set_owner("released", "test")
+        self.hw.fail["set_state"] = OSError("EINVAL in auto")
+        self.assertTrue(pf.recover(self.hw))
+
+    def test_failed_auto_is_unresolved_but_full_speed_goes_on(self):
+        self.hold()
+        self.hw.fail["set_auto"] = OSError("no")
+        self.assertFalse(pf.recover(self.hw))
+        self.assertIn(("set_ovr", True), self.hw.writes())
+
+    def test_unknown_capability_is_unresolved(self):
+        self.hw.cap = "unknown"
+        self.assertFalse(pf.recover(self.hw))
+        self.assertIn(("set_ovr", True), self.hw.writes())
+        self.assertTrue(os.path.exists(pf.INHIBIT))
+
+    def test_stock_driver_with_held_manual_is_unresolved(self):
+        self.hold()
+        self.hw.cap = "stock"
+        self.assertFalse(pf.recover(self.hw))
+
+    def test_stock_driver_never_held_is_fine(self):
+        self.hw.cap = "stock"
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(self.hw.writes(), [("set_ovr", True)])
+
+    def test_no_redundant_override_write(self):
+        self.hw.ovr = True
+        self.assertTrue(pf.recover(self.hw))
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_unreadable_override_at_full_speed_gets_no_blind_write(self):
+        self.hw.ovr = True
+        self.hw.fail["get_ovr"] = ValueError("odd")
+        self.assertFalse(pf.recover(self.hw))  # readback never confirmed
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_blind_writes_are_spaced(self):
+        self.hw.fail["get_ovr"] = ValueError("odd")
+        self.hw.fan = 1000
+        pf.protect(self.hw)
+        pf.protect(self.hw)
+        self.assertEqual(self.hw.writes().count(("set_ovr", True)), 1)
+
+    def test_fan_stuck_slow_is_unresolved(self):
+        self.hw.fan = 1000
+        self.assertFalse(pf.recover(self.hw))
+        self.assertTrue(os.path.exists(pf.INHIBIT))
+
+    def test_override_write_fails(self):
+        self.hw.fail["set_ovr"] = OSError("wmi")
+        self.assertFalse(pf.recover(self.hw))
+
+    def test_override_lost_during_verification(self):
+        reads = {"n": 0}
+
+        def get_ovr_then_lost():
+            reads["n"] += 1
+            return reads["n"] < 2  # the final re-read sees Disabled
+        self.hw.ovr = True
+        self.hw.get_ovr = get_ovr_then_lost
+        self.assertFalse(pf.recover(self.hw))
+
+    def test_without_coretemp(self):
+        self.hw.fail["temp"] = RuntimeError("no coretemp")
+        self.assertTrue(pf.recover(self.hw))
+
+
+class TestAbort(Base):
+    def setUp(self):
+        super().setUp()
+        self.left, self.jobs, self.procs = [["prox-fan.service"], []], [[], []], []
+        self._saved = pf.systemctl, pf.writers_active, pf.writer_jobs, pf.busy_cgroups
+
+        def fake_systemctl(*a, **kw):
+            self.hw.events.append(("systemctl",) + a)
+            return subprocess.CompletedProcess(a, 0, "", "")
+        pf.systemctl = fake_systemctl
+        pf.writers_active = lambda **kw: self.left.pop(0) if self.left else []
+        pf.writer_jobs = lambda **kw: self.jobs.pop(0) if self.jobs else []
+        pf.busy_cgroups = lambda owners=True: self.procs.pop(0) if self.procs else []
+
+    def tearDown(self):
+        pf.systemctl, pf.writers_active, pf.writer_jobs, pf.busy_cgroups = self._saved
+        super().tearDown()
+
+    def test_order_and_success(self):
+        self.hold()
+        self.hw.mode, self.hw.state = "manual", 1
+        self.assertEqual(pf.abort("test", self.hw), 0)
+        self.assertTrue(os.path.exists(pf.INHIBIT))
+        names = [e[0] if e[0] != "systemctl" else "kill " + e[-1] for e in self.hw.events
+                 if e[0] in WRITES or e[0] == "systemctl"]
+        load_kill = names.index("kill prox-fan-load@*.service")
+        owner_kill = names.index("kill prox-fan.service")
+        self.assertLess(load_kill, names.index("set_state"))
+        self.assertLess(names.index("set_ovr"), owner_kill)
+
+    def test_units_that_never_stop_fail_the_abort(self):
+        self.left = [["prox-fan.service"]] * 100
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.assertTrue(self.hw.ovr)
+
+    def test_silent_systemd_fails_the_abort(self):
+        self.left = [None] * 100
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.assertTrue(self.hw.ovr)
+
+    def test_queued_job_is_waited_for(self):
+        self.left, self.jobs = [[]] * 10, [["prox-fan.service"], ["prox-fan.service"], []]
+        t0 = self.clock.t
+        self.assertEqual(pf.abort("test", self.hw), 0)
+        self.assertGreaterEqual(self.clock.t - t0, 2)
+
+    def test_processes_left_in_a_cgroup_are_waited_for_and_fail_at_the_deadline(self):
+        self.left = [[]] * 200
+        self.procs = [["prox-fan.service"]] * 200
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.procs = [None] * 200  # cgroups unreadable
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+
+    def test_an_answer_after_the_deadline_is_not_accepted(self):
+        def late(**kw):
+            self.clock.t += 70
+            return []
+        pf.writers_active = late
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.assertTrue(self.hw.ovr)  # protection still acted
+
+    def test_no_query_starts_after_the_deadline(self):
+        timeouts = []
+
+        def slow(timeout=None):
+            timeouts.append(timeout)
+            self.clock.t += timeout  # every manager call uses its whole budget
+            return ["prox-fan.service"]
+        pf.writers_active = slow
+        cg = []
+        pf.busy_cgroups = lambda owners=True: cg.append(self.clock.t) or []
+        t0 = self.clock.t
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.assertTrue(all(0 < t <= pf.SYSTEMCTL_TIMEOUT_S for t in timeouts))
+        self.assertTrue(cg and all(t < t0 + 60 for t in cg))  # never queried at or after the deadline
+        self.assertLessEqual(self.clock.t - t0, 60 + pf.FULL_VERIFY_S + 1)
+        self.assertTrue(self.hw.ovr)
+
+    def record_abort_calls(self):
+        calls = []
+        saved = pf.kill_units
+
+        def kill(units, timeout=None):
+            calls.append(("kill", self.clock.t, timeout))
+            return True
+        pf.kill_units = kill
+        self.addCleanup(setattr, pf, "kill_units", saved)
+        wa, wj, bc = pf.writers_active, pf.writer_jobs, pf.busy_cgroups
+        pf.writers_active = lambda timeout=None: calls.append(("active", self.clock.t, timeout)) or wa()
+        pf.writer_jobs = lambda timeout=None: calls.append(("jobs", self.clock.t, timeout)) or wj()
+        pf.busy_cgroups = lambda owners=True: calls.append(("cgroups", self.clock.t, None)) or bc()
+        return calls
+
+    def test_no_optional_query_after_a_call_that_uses_the_remainder(self):
+        calls = self.record_abort_calls()
+        t0 = self.clock.t
+        inner = pf.writer_jobs
+
+        def jobs(timeout=None):
+            inner(timeout=timeout)
+            self.clock.t = t0 + 60  # this answer used everything left
+            return ["prox-fan.service"]
+        pf.writer_jobs = jobs
+        self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        self.assertEqual([c for c in calls if c[0] == "cgroups" and c[1] >= t0 + 60], [])
+        self.assertEqual(len([c for c in calls if c[0] == "jobs"]), 1)
+        self.assertTrue(self.hw.ovr)  # final protection still ran
+
+    def test_kill_requests_get_at_least_a_second(self):
+        calls = self.record_abort_calls()
+        t0, saved = self.clock.t, pf.protect
+
+        def slow_protect(hw):
+            self.clock.t = max(self.clock.t, t0 + 70)  # the first protection overruns the deadline
+            return saved(hw)
+        pf.protect = slow_protect
+        try:
+            self.assertEqual(pf.abort("test", self.hw), pf.EXIT_UNVERIFIED)
+        finally:
+            pf.protect = saved
+        kills = [c for c in calls if c[0] == "kill"]
+        self.assertEqual(len(kills), 2)
+        self.assertTrue(all(c[2] >= 1.0 for c in kills))
+        self.assertEqual([c for c in calls if c[0] in ("active", "jobs", "cgroups")], [])
+
+    def test_progress_is_called_around_every_blocking_step(self):
+        calls = []
+        self.assertEqual(pf.abort("test", self.hw, progress=lambda: calls.append(self.clock.t)), 0)
+        self.assertGreaterEqual(len(calls), 8)
+
+
+class TestGuard(Base):
+    def setUp(self):
+        super().setUp()
+        self.aborts, self.abort_rc = [], 4
+
+        def fake_abort(reason):
+            self.aborts.append((self.clock.t, reason))
+            if self.abort_rc == 0:
+                self.hw.ovr = True
+            return self.abort_rc
+        self.g = pf.Guard(dict(pf.DEFAULTS), self.hw, fake_abort)
+
+    def run_g(self, n):
+        for _ in range(n):
+            self.clock.t += 1
+            self.g.tick()
+
+    def test_ready_needs_a_fresh_safe_pair(self):
+        self.hw.fan = 500
+        self.run_g(1)
+        self.assertFalse(self.g.ready)
+        self.hw.fan = None
+        self.run_g(1)
+        self.assertTrue(self.g.ready)
+
+    def test_failed_abort_is_retried_after_the_trigger_is_gone(self):
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.assertEqual(len(self.aborts), 1)
+        self.run_g(35)
+        self.assertEqual(len(self.aborts), 2)
+        self.assertFalse(self.g.ready is True and self.g.emergency is None)
+
+    def test_never_ready_after_an_emergency(self):
+        self.hw.temp_c = 86
+        self.run_g(3)
+        self.assertFalse(self.g.ready)
+
+    def test_lost_override_after_abort_re_escalates(self):
+        self.abort_rc = 0
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.assertTrue(self.g.resolved)
+        self.hw.ovr = False
+        self.run_g(1)
+        self.assertEqual(len(self.aborts), 2)
+        self.assertIn("after abort: FanCtrlOvrd Disabled", self.aborts[-1][1])
+
+    def test_lost_monitoring_after_abort_re_escalates_with_spacing(self):
+        self.abort_rc = 0
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.hw.fail["temp"] = OSError("gone")
+        self.run_g(5)
+        self.assertFalse(self.g.resolved)
+        self.assertIn("temperature unreadable", self.g.emergency)
+        self.assertEqual(len(self.aborts), 1)
+        self.run_g(30)
+        self.assertEqual(len(self.aborts), 2)
+
+    def test_long_successful_abort_is_not_a_monitoring_loss(self):
+        self.abort_rc = 0
+        real = self.g.abort_fn
+
+        def slow_abort(reason):
+            self.clock.t += 12  # override RPM rising and being verified
+            return real(reason)
+        self.g.abort_fn = slow_abort
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.assertTrue(self.g.resolved)
+        self.assertNotIn("after abort", self.g.emergency)
+        self.run_g(1)  # fresh telemetry after the abort
+        self.assertTrue(self.g.resolved)
+        self.hw.ovr = False
+        self.run_g(1)
+        self.assertEqual(len(self.aborts), 2)
+        self.assertIn("after abort: FanCtrlOvrd Disabled", self.aborts[-1][1])
+
+    def test_slow_energy_read_after_abort_is_a_monitoring_loss(self):
+        self.abort_rc = 0
+        self.power_guard([i * 10_000_000 for i in range(40)])
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.assertTrue(self.g.resolved)
+        self.run_g(1)
+        real = self.hw.energy
+
+        def slow():
+            self.clock.t += 6  # succeeds, leaving temperature and fan speed six seconds old
+            return real()
+        self.hw.energy = slow
+        self.run_g(1)
+        self.assertFalse(self.g.resolved)
+        self.assertIn("after abort: temperature unreadable", self.g.emergency)
+        self.assertEqual(len(self.aborts), 1)  # monitoring loss keeps the 30 s spacing
+
+    def test_abort_does_not_refresh_the_energy_sample_age(self):
+        self.abort_rc = 0
+        self.power_guard([OSError("EIO")] * 20)
+        self.run_g(6)  # no energy sample ever: monitoring-loss emergency, confirmed abort
+        self.assertTrue(self.g.resolved)
+        self.assertIsNone(self.g.energy_last_at)
+
+    def test_lost_protection_acts_at_once_while_a_monitoring_retry_is_pending(self):
+        self.abort_rc = 0
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.hw.fail["temp"] = OSError("gone")
+        self.run_g(5)
+        self.assertEqual(len(self.aborts), 1)  # monitoring loss: waits for the 30 s spacing
+        self.assertFalse(self.g.resolved)
+        self.hw.ovr = False
+        self.run_g(1)
+        self.assertEqual(len(self.aborts), 2)
+        self.assertIn("FanCtrlOvrd Disabled", self.aborts[-1][1])
+
+    def test_power_limit(self):
+        self.g = pf.Guard(dict(pf.DEFAULTS, guard_max_w=70), self.hw, self.g.abort_fn)
+        e = {"uj": 0}
+
+        def energy():
+            e["uj"] += 60_000_000  # 60 W at one sample a second
+            return e["uj"], 2 ** 40
+        self.hw.energy = energy
+        self.run_g(8)
+        self.assertIsNone(self.g.emergency)
+        self.assertAlmostEqual(self.g.watts, 60.0)
+        self.hw.energy = lambda: (e.__setitem__("uj", e["uj"] + 90_000_000) or e["uj"], 2 ** 40)
+        self.run_g(8)
+        self.assertIn("package power", self.g.emergency)
+        self.assertTrue(self.aborts)
+
+    def power_guard(self, energies):
+        """energies: one value per tick (an int counter, or an exception to raise)."""
+        self.g = pf.Guard(dict(pf.DEFAULTS, guard_max_w=70), self.hw, self.g.abort_fn)
+        it = iter(energies)
+
+        def energy():
+            v = next(it)
+            if isinstance(v, Exception):
+                raise v
+            return v, 2 ** 32
+        self.hw.energy = energy
+
+    def test_one_failed_energy_read_after_a_full_window(self):
+        e = [i * 60_000_000 for i in range(8)]
+        self.power_guard(e + [OSError("EIO")] + [9 * 60_000_000, 10 * 60_000_000])
+        self.run_g(8)
+        self.assertAlmostEqual(self.g.watts, 60.0)
+        self.run_g(1)  # the failure: no crash, no emergency
+        self.assertIsNone(self.g.watts)
+        self.assertIsNone(self.g.emergency)
+        self.run_g(2)  # recovery
+        self.assertAlmostEqual(self.g.watts, 60.0)
+        self.assertIsNone(self.g.emergency)
+
+    def test_slow_successful_reads_leave_the_guard_unhealthy(self):
+        for slow in ("energy", "rpm"):
+            with self.subTest(slow=slow):
+                self.hw = FakeHw()
+                self.power_guard([i * 60_000_000 for i in range(10)])
+                self.run_g(3)
+                self.assertTrue(self.g.healthy)
+                real = getattr(self.hw, slow)
+
+                def stall(real=real):
+                    self.clock.t += 6  # succeeds, but six seconds after the temperature reading
+                    return real()
+                setattr(self.hw, slow, stall)
+                self.run_g(1)
+                self.assertFalse(self.g.healthy)
+                self.assertIn("temperature unreadable", self.g.emergency)
+
+    def test_power_window_is_recorded_and_cleared(self):
+        self.power_guard([i * 60_000_000 for i in range(7)] + [OSError("EIO")])
+        self.run_g(7)
+        self.assertGreaterEqual(self.g.window, 5)
+        self.assertAlmostEqual(self.g.watts, 60.0, places=3)
+        self.run_g(1)
+        self.assertIsNone(self.g.window)
+        self.assertIsNone(self.g.watts)
+
+    def test_slow_failed_energy_read_counts_its_duration(self):
+        self.power_guard([0, 60_000_000, 120_000_000])
+        self.run_g(3)
+        self.assertIsNone(self.g.emergency)
+
+        def slow_fail():
+            self.clock.t += 6
+            raise OSError("EIO")
+        self.hw.energy = slow_fail
+        self.run_g(1)
+        self.assertIn("energy unreadable", self.g.emergency)
+
+    def test_five_seconds_of_failed_energy_reads(self):
+        self.power_guard([0, 60_000_000] + [OSError("EIO")] * 10)
+        self.run_g(2)
+        self.run_g(4)
+        self.assertIsNone(self.g.emergency)
+        self.run_g(2)
+        self.assertIn("energy unreadable", self.g.emergency)
+
+    def test_energy_counter_wrap(self):
+        start = 2 ** 32 - 120_000_000
+        self.power_guard([(start + i * 60_000_000) % 2 ** 32 for i in range(10)])
+        self.run_g(10)
+        self.assertAlmostEqual(self.g.watts, 60.0)
+        self.assertIsNone(self.g.emergency)
+
+    def test_health_is_per_cycle(self):
+        self.run_g(2)
+        self.assertTrue(self.g.ready and self.g.healthy)
+        for op in ("temp", "rpm"):
+            with self.subTest(op):
+                self.hw.fail[op] = OSError("blip")
+                self.run_g(1)
+                self.assertTrue(self.g.ready)
+                self.assertFalse(self.g.healthy)
+                del self.hw.fail[op]
+                self.run_g(1)
+                self.assertTrue(self.g.healthy)
+
+    def test_slow_fan_after_abort_re_escalates(self):
+        self.abort_rc = 0
+        self.run_g(2)
+        self.hw.temp_c = 86
+        self.run_g(1)
+        self.hw.temp_c = 50
+        self.hw.fan = 3000
+        self.run_g(7)
+        self.assertEqual(len(self.aborts), 2)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_guard_healthy(self):
+        def put(**kw):
+            pf.write_json_atomic(pf.GUARD_STATUS, dict({"pid": os.getpid(), "mono": time.monotonic(),
+                                                        "healthy": True, "emergency": None,
+                                                        "invocation": "GUARDINV"}, **kw))
+        put()
+        self.assertTrue(pf.guard_healthy())
+        for kw in ({"emergency": "x"}, {"healthy": False}, {"mono": time.monotonic() - 10}, {"pid": 2 ** 30},
+                   {"invocation": "OLD"}, {"invocation": None}):
+            with self.subTest(kw=kw):
+                put(**kw)
+                self.assertFalse(pf.guard_healthy())
+
+    def test_load_ok_needs_both_invocations(self):
+        for missing in ("guard", "prox-fan.service"):
+            with self.subTest(missing=missing):
+                pf.unit_invocation = (lambda unit, timeout=None, m=missing:
+                                      None if m in unit else ("GUARDINV" if "guard" in unit else "CTLINV"))
+                self.assertEqual(pf.load_ok(), 1)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_load_ok(self):
+        pf.write_json_atomic(pf.GUARD_STATUS, {"pid": os.getpid(), "mono": time.monotonic(), "healthy": True,
+                                               "emergency": None, "invocation": "GUARDINV"})
+
+        def put(**kw):
+            pf.write_json_atomic(pf.STATUS, dict({"mode": "curve", "valid": True, "ovr": False, "pid": os.getpid(),
+                                                  "mono": time.monotonic(), "invocation": "CTLINV"}, **kw))
+        put()
+        self.assertEqual(pf.load_ok(), 0)
+        pf.set_inhibit("x")
+        self.assertEqual(pf.load_ok(), 1)
+        pf.remove(pf.INHIBIT)
+        for kw in ({"mode": "verifying"}, {"valid": False}, {"ovr": None}, {"mono": time.monotonic() - 10},
+                   {"invocation": "OLD"}):
+            with self.subTest(kw=kw):
+                put(**kw)
+                self.assertEqual(pf.load_ok(), 1)
+
+
+class TestResume(Base):
+    def setUp(self):
+        super().setUp()
+        self.calls, self.aborted = [], []
+        self._saved_r = pf.systemctl, pf.abort, pf.load_config, pf.curve_verified, pf.identity
+        pf.load_config, pf.identity = (lambda: cfg()), (lambda hw: dict(IDENT))
+        pf.abort = lambda reason, hw=None, progress=None: self.aborted.append(reason) or 0
+        self.start = lambda: subprocess.CompletedProcess([], 0, "", "")
+
+        def fake(*a, **kw):
+            self.calls.append(a)
+            if a[0] == "start":
+                return self.start()
+            return subprocess.CompletedProcess(a, 0, "inactive\n", "")
+        pf.systemctl = fake
+
+    def tearDown(self):
+        pf.systemctl, pf.abort, pf.load_config, pf.curve_verified, pf.identity = self._saved_r
+        super().tearDown()
+
+    def test_interrupt_during_start_aborts(self):
+        def start():
+            raise KeyboardInterrupt
+        self.start = start
+        self.assertEqual(pf.resume(self.hw), pf.EXIT_ERROR)
+        self.assertEqual(self.aborted, ["resume not verified"])
+        self.assertFalse(os.path.exists(pf.RESUME_AUTH))
+
+    def test_unverified_start_aborts_and_verified_does_not(self):
+        pf.curve_verified = lambda nonce, wait_s=5: False
+        self.assertEqual(pf.resume(self.hw), pf.EXIT_ERROR)
+        self.assertEqual(len(self.aborted), 1)
+        pf.curve_verified = lambda nonce, wait_s=5: True
+        self.assertEqual(pf.resume(self.hw), 0)
+        self.assertEqual(len(self.aborted), 1)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_curve_verified_rejects_answers_after_the_deadline_or_stale_records(self):
+        pf.curve_verified = self._saved_r[3]
+        pf.write_json_atomic(pf.STATUS, {"mode": "curve", "valid": True, "ovr": False, "nonce": "N",
+                                         "pid": os.getpid(), "mono": time.monotonic() - 2.5, "invocation": "CTLINV"})
+
+        def slow(*a, **kw):
+            self.clock.t += 6  # beyond the 5 s confirmation deadline
+            return subprocess.CompletedProcess(a, 0, "active\n", "")
+        pf.systemctl = slow
+        self.assertFalse(pf.curve_verified("N"))
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_curve_verified_needs_every_condition(self):
+        pf.curve_verified = self._saved_r[3]
+
+        def put(**kw):
+            pf.write_json_atomic(pf.STATUS, dict({"mode": "curve", "valid": True, "ovr": False, "nonce": "N",
+                                                  "pid": os.getpid(), "mono": time.monotonic(),
+                                                  "invocation": "CTLINV"}, **kw))
+        pf.systemctl = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "active\n", "")
+        put()
+        self.assertTrue(pf.curve_verified("N", wait_s=1))
+        for kw in ({"nonce": "M"}, {"valid": False}, {"ovr": None}, {"mode": "verifying"},
+                   {"mono": time.monotonic() - 10}, {"invocation": "OLD"}):
+            with self.subTest(kw=kw):
+                put(**kw)
+                self.assertFalse(pf.curve_verified("N", wait_s=1))
+        put()
+        pf.set_inhibit("x")
+        self.assertFalse(pf.curve_verified("N", wait_s=1))
+
+
+class TestLoadsQuiet(Base):
+    def setUp(self):
+        super().setUp()
+        self.units, self.jobs, self.cg = "", [], []
+        self._saved_q = pf.systemctl, pf.writer_jobs, pf.busy_cgroups
+        pf.systemctl = lambda *a, **kw: (None if self.units is None
+                                         else subprocess.CompletedProcess(a, 0, self.units, ""))
+        pf.writer_jobs = lambda timeout=None: self.jobs
+        pf.busy_cgroups = lambda owners=True: self.cg if not owners else ["prox-fan.service"]
+
+    def tearDown(self):
+        pf.systemctl, pf.writer_jobs, pf.busy_cgroups = self._saved_q
+        super().tearDown()
+
+    def test_running_controller_without_load_is_quiet(self):
+        self.jobs = ["prox-fan.service"]  # the controller's own job does not matter here
+        self.assertTrue(pf.loads_quiet())
+
+    def test_load_active_queued_populated_or_unknown_is_not_quiet(self):
+        for name, setup in (("active", lambda: setattr(self, "units", "prox-fan-load@4.service loaded active\n")),
+                            ("queued", lambda: setattr(self, "jobs", ["prox-fan-load@8.service"])),
+                            ("populated", lambda: setattr(self, "cg", ["system-prox\\x2dfan\\x2dload.slice"])),
+                            ("no cgroup answer", lambda: setattr(self, "cg", None)),
+                            ("no manager answer", lambda: setattr(self, "units", None)),
+                            ("no job answer", lambda: setattr(self, "jobs", None))):
+            with self.subTest(name):
+                self.units, self.jobs, self.cg = "", [], []
+                setup()
+                self.assertFalse(pf.loads_quiet())
+
+
+class TestRapl(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        cap = os.path.join(self.root, "powercap")
+        for zone, name in (("intel-rapl:0", "package-0"), ("intel-rapl:0:0", "core"),
+                           ("intel-rapl-mmio:0", "package-0"), ("intel-rapl:1", "psys")):
+            z = os.path.join(cap, zone)
+            os.makedirs(z)
+            self.put(z, "name", name)
+            self.put(z, "enabled", "1")
+        z = os.path.join(cap, "intel-rapl:0")
+        for i, (cname, uw, tw) in enumerate((("long_term", 45000000, 28000000), ("short_term", 65000000, 2440),
+                                             ("peak_power", 280000000, None))):
+            self.put(z, f"constraint_{i}_name", cname)
+            self.put(z, f"constraint_{i}_power_limit_uw", str(uw))
+            self.put(z, f"constraint_{i}_time_window_us", "" if tw is None else str(tw))
+        zm = os.path.join(cap, "intel-rapl-mmio:0")
+        for i, (cname, uw) in enumerate((("long_term", 45000000), ("short_term", 65000000))):
+            self.put(zm, f"constraint_{i}_name", cname)
+            self.put(zm, f"constraint_{i}_power_limit_uw", str(uw))
+            self.put(zm, f"constraint_{i}_time_window_us", "1000")
+        self.cap = cap
+        # MSR 0x606: power unit 1/8 W, time unit 1/1024 s. MSR 0x610: PL1 45 W, PL2 65 W, both enabled.
+        self.msr = os.path.join(self.root, "msr")
+        self.write_msr(units=0x000A0E03, lim=(1 << 15 | 65 * 8) << 32 | (1 << 15 | 45 * 8))
+        saved = pf.read
+
+        def read(path):
+            if path.endswith("constraint_2_time_window_us"):
+                raise OSError(errno.ENODATA, "No data available")
+            return saved(path)
+        pf.read = read
+        self.addCleanup(setattr, pf, "read", saved)
+
+    def put(self, d, f, v):
+        with open(os.path.join(d, f), "w") as fh:
+            fh.write(v)
+
+    def write_msr(self, units, lim, short=False):
+        b = bytearray(0x620)
+        b[0x606:0x60E] = units.to_bytes(8, "little")
+        b[0x610:0x618] = lim.to_bytes(8, "little")
+        with open(self.msr, "wb") as fh:
+            fh.write(bytes(b[:0x614] if short else b))
+
+    def info(self):
+        nt = os.path.join(self.root, "no_turbo")
+        self.put(self.root, "no_turbo", "0")
+        return pf.rapl_info(root=self.cap, msr=self.msr, no_turbo=nt)
+
+    @unittest.skipUnless(hasattr(os, "pread"), "needs os.pread")
+    def test_package_zones_and_unavailable_pl4_window(self):
+        i = self.info()
+        self.assertEqual(sorted(i["zones"]), ["intel-rapl-mmio:0", "intel-rapl:0"])  # no subzone, no psys
+        self.assertEqual((i["pl1"]["watts"], i["pl1"]["enabled"], i["pl2"]["watts"], i["pl2"]["enabled"]),
+                         (45.0, True, 65.0, True))
+        pl4 = i["zones"]["intel-rapl:0"]["peak_power"]
+        self.assertEqual(pl4["power_limit_uw"], 280000000)
+        self.assertIn("unavailable", pl4["time_window_us"])
+        self.assertEqual(pf.rapl_caps_ok(i, 45, 65), [])
+
+    @unittest.skipUnless(hasattr(os, "pread"), "needs os.pread")
+    def test_caps_missing(self):
+        self.write_msr(units=0x000A0E03, lim=(65 * 8) << 32 | (1 << 15 | 45 * 8))  # PL2 not enabled
+        self.assertTrue(any("pl2" in r for r in pf.rapl_caps_ok(self.info(), 45, 65)))
+        self.write_msr(units=0x000A0E03, lim=(1 << 15 | 65 * 8) << 32 | (1 << 15 | 45 * 8))
+        self.put(os.path.join(self.cap, "intel-rapl-mmio:0"), "constraint_1_power_limit_uw", "120000000")
+        self.assertTrue(any("mmio" in r for r in pf.rapl_caps_ok(self.info(), 45, 65)))
+
+    @unittest.skipUnless(hasattr(os, "pread"), "needs os.pread")
+    def test_cap_boundaries_are_exact(self):
+        units, en = 0x000A0E03, 1 << 15
+        for pl1, pl2, ok in ((360, 520, True), (300, 400, True), (361, 520, False), (360, 521, False)):
+            with self.subTest(pl1=pl1, pl2=pl2):  # MSR units of 1/8 W: 360 = 45 W, 520 = 65 W
+                self.write_msr(units=units, lim=(en | pl2) << 32 | (en | pl1))
+                self.assertEqual(pf.rapl_caps_ok(self.info(), 45, 65) == [], ok)
+        self.write_msr(units=units, lim=(en | 520) << 32 | (en | 360))
+        z = os.path.join(self.cap, "intel-rapl:0")
+        for f, v, ok in (("constraint_0_power_limit_uw", "45000001", False),
+                         ("constraint_0_power_limit_uw", "40000000", True),
+                         ("constraint_1_power_limit_uw", "65000001", False)):
+            with self.subTest(f=f, v=v):
+                self.put(z, "constraint_0_power_limit_uw", "45000000")
+                self.put(z, "constraint_1_power_limit_uw", "65000000")
+                self.put(z, f, v)
+                self.assertEqual(pf.rapl_caps_ok(self.info(), 45, 65) == [], ok)
+
+    @unittest.skipUnless(hasattr(os, "pread"), "needs os.pread")
+    def test_disabled_zone_left_as_found(self):
+        zm = os.path.join(self.cap, "intel-rapl-mmio:0")
+        self.put(zm, "enabled", "0")
+        for v0, v1, ok in (("0", "0", True), ("40000000", "0", True), ("50000000", "0", False),
+                           ("0", "70000000", False)):
+            with self.subTest(v0=v0, v1=v1):
+                self.put(zm, "constraint_0_power_limit_uw", v0)
+                self.put(zm, "constraint_1_power_limit_uw", v1)
+                self.assertEqual(pf.rapl_caps_ok(self.info(), 45, 65) == [], ok)
+        self.put(zm, "enabled", "1")  # an enabled zone still needs real limits
+        for v0, v1, which in (("0", "65000000", "long_term"), ("45000000", "0", "short_term")):
+            with self.subTest(enabled_zero=which):
+                self.put(zm, "constraint_0_power_limit_uw", v0)
+                self.put(zm, "constraint_1_power_limit_uw", v1)
+                bad = pf.rapl_caps_ok(self.info(), 45, 65)
+                self.assertEqual(len(bad), 1)
+                self.assertIn(f"intel-rapl-mmio:0 {which} 0", bad[0])
+        self.put(zm, "constraint_0_power_limit_uw", "45000000")
+        self.put(zm, "constraint_1_power_limit_uw", "65000000")
+        self.assertEqual(pf.rapl_caps_ok(self.info(), 45, 65), [])
+        self.put(zm, "enabled", "x")
+        self.assertTrue(any("unreadable" in r for r in pf.rapl_caps_ok(self.info(), 45, 65)))
+
+    @unittest.skipUnless(hasattr(os, "pread"), "needs os.pread")
+    def test_short_msr_read_fails(self):
+        self.write_msr(units=0x000A0E03, lim=0, short=True)
+        with self.assertRaises(OSError):
+            self.info()
+
+
+class TestExperiments(Base):
+    def setUp(self):
+        super().setUp()
+        self._inv = os.environ.get("INVOCATION_ID")
+        os.environ["INVOCATION_ID"] = "INV1"
+
+    def tearDown(self):
+        if self._inv is None:
+            os.environ.pop("INVOCATION_ID", None)
+        else:
+            os.environ["INVOCATION_ID"] = self._inv
+        super().tearDown()
+
+    def probe(self, **kw):
+        return pf.probe(self.hw, cfg(**kw), IDENT)
+
+    def calibrate(self, ident=IDENT, **kw):
+        return pf.calibrate(self.hw, cfg(**kw), ident)
+
+    def result(self, path):
+        return pf.read_json(path)
+
+    def states(self):
+        return [e[1] for e in self.hw.writes() if e[0] == "set_state"]
+
+    def test_probe_passes_without_state_1(self):
+        self.assertEqual(self.probe(), 0)
+        r = self.result(pf.PROBE)
+        self.assertTrue(r["ok"] and r["handback_ok"])
+        self.assertIs(r["handback_pending"], False)
+        self.assertEqual((r["state2_rpm"], r["run"], r["fan_control"], r["boot_id"]), (4000, "INV1", 2, BOOT))
+        self.assertNotIn(1, self.states())
+        self.assertEqual(self.hw.writes()[:2], [("set_manual",), ("set_state", 2)])
+        self.assertEqual(self.hw.writes()[-1], ("set_auto",))
+        self.assertEqual(self.hw.mode, "auto")
+        self.assertIsNone(pf.owner_state())  # handback proven
+        self.assertEqual(pf.result_ok("probe"), 0)
+
+    def test_result_ok_needs_this_invocation(self):
+        self.assertEqual(self.probe(), 0)
+        os.environ["INVOCATION_ID"] = "INV2"
+        self.assertEqual(pf.result_ok("probe"), 1)
+
+    def test_probe_fails_when_ec_keeps_manual(self):
+        self.hw.ec_ignores_auto = True
+        self.assertEqual(self.probe(), 2)
+        self.assertIn("EC did not", self.result(pf.PROBE)["reason"])
+        self.assertIn("EC did not", pf.read(pf.HB_FAILED))
+        self.assertEqual(pf.owner_state(), "released")  # the cleanup auto was acknowledged; proof was not
+        self.assertEqual(pf.result_ok("probe"), 1)
+        with self.assertRaises(pf.Refuse):  # no further experiment until the operator resolves it
+            self.probe()
+
+    def test_fan_stopping_after_auto_leaves_the_failed_marker(self):
+        real_auto, after = self.hw.set_auto, {"auto": False}
+
+        def auto():
+            after["auto"] = True
+            real_auto()
+        self.hw.set_auto = auto
+        self.hw.fan = lambda: 0 if after["auto"] else self.hw.model_rpm()
+        self.assertEqual(self.probe(), 2)
+        self.assertIn("stopped", pf.read(pf.HB_FAILED))
+
+    def test_no_smm_command_when_ownership_cannot_be_recorded(self):
+        saved = pf.set_owner
+
+        def broken(*a):
+            raise OSError("disk full")
+        pf.set_owner = broken
+        try:
+            self.assertEqual(self.probe(), 2)
+        finally:
+            pf.set_owner = saved
+        self.assertEqual(self.hw.writes(), [])
+        self.assertFalse(os.path.exists(pf.HB_FAILED))  # nothing was sent, so nothing is pending
+
+    def test_interrupted_cleanup_then_independent_restore_with_ec_rejecting_states_in_auto(self):
+        self.hw.rejects_state_in_auto = True
+        n = {"i": 0}
+
+        def fan():
+            n["i"] += 1
+            if n["i"] == 8:
+                raise pf.Interrupted("signal 15")
+            return self.hw.model_rpm()
+        self.hw.fan = fan
+        self.assertEqual(self.probe(), 2)
+        self.assertEqual(pf.owner_state(), "released")
+        self.hw.fan = None
+        self.assertTrue(pf.recover(self.hw))  # the rejected state write does not block release
+
+    def test_probe_fails_when_state_2_is_slow(self):
+        self.hw.state_rpm[2] = 2000
+        self.assertEqual(self.probe(), 2)
+        self.assertEqual(self.hw.writes()[-2:], [("set_state", 2), ("set_auto",)])
+        self.assertIn("not clearly faster", pf.read(pf.HB_FAILED))  # cleanup sent, handback never proven
+        self.assertIs(self.result(pf.PROBE)["handback_pending"], True)
+
+    def test_proven_handback_clears_the_marker_and_ownership(self):
+        self.assertEqual(self.probe(), 0)
+        self.assertFalse(os.path.exists(pf.HB_FAILED))
+        self.assertIsNone(pf.owner_state())
+
+    def test_slow_sample_after_the_deadline_does_not_count(self):
+        n = {"auto": False, "i": 0}
+        real_auto = self.hw.set_auto
+
+        def auto():
+            n["auto"] = True
+            real_auto()
+
+        def fan():
+            if n["auto"]:
+                n["i"] += 1
+                if n["i"] == 5:
+                    self.clock.t += 100  # the fifth reading completes long after the handback deadline
+            return self.hw.model_rpm()
+        self.hw.set_auto, self.hw.fan = auto, fan
+        self.assertEqual(self.probe(), 2)
+        self.assertTrue(os.path.exists(pf.HB_FAILED))
+
+    def test_interrupted_probe_cleans_up_and_fails(self):
+        n = {"i": 0}
+
+        def fan():
+            n["i"] += 1
+            if n["i"] == 8:
+                raise pf.Interrupted("signal 15")
+            return self.hw.model_rpm()
+        self.hw.fan = fan
+        self.assertEqual(self.probe(), 2)
+        self.assertIn("signal 15", self.result(pf.PROBE)["reason"])
+        self.assertEqual(self.hw.writes()[-2:], [("set_state", 2), ("set_auto",)])
+        self.assertEqual(pf.result_ok("probe"), 1)
+
+    def test_refusal_removes_an_old_success(self):
+        self.assertEqual(self.probe(), 0)
+        self.hw = FakeHw(ovr=True)
+        with self.assertRaises(pf.Refuse):
+            self.probe()
+        self.assertFalse(os.path.exists(pf.PROBE))
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_probe_refusals(self):
+        for name, setup, kw in [("no baseline", lambda: None, dict(ec_auto_rpm=None)),
+                                ("max_state", lambda: setattr(self.hw, "max_st", 3), {}),
+                                ("hot", lambda: setattr(self.hw, "temp_c", 61.0), {}),
+                                ("stock driver", lambda: setattr(self.hw, "cap", "stock"), {}),
+                                ("guard", lambda: None, dict(require_guard=True)),
+                                ("failed handback before", lambda: pf.write(pf.HB_FAILED, "x"), {})]:
+            with self.subTest(name):
+                self.hw = FakeHw()
+                pf.remove(pf.HB_FAILED)
+                setup()
+                with self.assertRaises(pf.Refuse):
+                    self.probe(**kw)
+                self.assertEqual(self.hw.writes(), [])
+        pf.remove(pf.HB_FAILED)
+
+    def test_calibrate_needs_a_matching_probe(self):
+        with self.assertRaises(pf.Refuse):
+            self.calibrate()
+        self.assertEqual(self.probe(), 0)
+        for ident in (dict(IDENT, kernel="7.0.15-1-pve"), dict(IDENT, boot_id="BOOT2"), dict(IDENT, fan_control=1)):
+            with self.subTest(ident=ident), self.assertRaises(pf.Refuse):
+                self.calibrate(ident=ident)
+        with self.assertRaises(pf.Refuse):
+            self.calibrate(ec_auto_rpm=1700)
+
+    def test_calibrate_passes(self):
+        self.assertEqual(self.probe(), 0)
+        self.hw.events.clear()
+        self.assertEqual(self.calibrate(), 0)
+        self.assertEqual(self.result(pf.CALIB)["levels"], LEVELS)
+        self.assertEqual(self.states(), [2, 2, 1, 2, 1, 2])
+        self.assertEqual(self.hw.writes()[-1], ("set_auto",))
+        self.assertEqual(pf.result_ok("calibrate"), 0)
+
+    def test_calibrate_rejects_state_2_unlike_the_probe(self):
+        self.assertEqual(self.probe(), 0)
+        self.hw.events.clear()
+        self.hw.state_rpm[2] = 3000
+        self.assertEqual(self.calibrate(), 2)
+        self.assertIn("probe measured", self.result(pf.CALIB)["reason"])
+        self.assertNotIn(1, self.states())  # rejected before any state-1 command
+
+    def test_ineffective_final_commands_do_not_prove_handback(self):
+        self.hw.state_rpm[1] = 1800  # state 1 sits inside the EC-auto band
+        self.assertEqual(self.probe(), 0)
+        self.hw.events.clear()
+        self.hw.state_writes, self.hw.freeze_after = 0, 5  # the handback's state 2 and auto do nothing
+        self.assertEqual(self.calibrate(), 2)
+        self.assertIn("not confirmed before handback", self.result(pf.CALIB)["reason"])
+        self.assertEqual(pf.result_ok("calibrate"), 1)
+        self.assertEqual(self.hw.mode, "manual")  # the EC really is still in manual state 1
+        self.assertTrue(os.path.exists(pf.HB_FAILED))  # so uninstall.sh's hb_check refuses removal
+        pf.recover(self.hw)  # an independent restore establishes full speed
+        self.assertTrue(self.hw.ovr)
+        self.assertTrue(os.path.exists(pf.HB_FAILED))  # and still cannot clear the marker
+        self.assertFalse(os.path.exists(pf.INHIBIT))
+        self.hw.ovr = False  # every other admission input valid again
+        with self.assertRaises(pf.Refuse) as cm:
+            self.calibrate()
+        self.assertIn("earlier handback failed", str(cm.exception))
+        pf.write_json_atomic(pf.CALIB, dict(IDENT, ok=True, handback_ok=True, levels=LEVELS, ec_auto_rpm=1800,
+                                            probe_run=pf.read_json(pf.PROBE)["run"]))
+        with self.assertRaises(pf.Refuse) as cm:
+            pf.Controller(self.hw, cfg(), IDENT)
+        self.assertIn("unresolved experimental handback", str(cm.exception))
+
+    def test_calibrate_aborts_when_fan_stops_in_state_1(self):
+        self.assertEqual(self.probe(), 0)
+        self.hw.state_rpm[1] = 0
+        self.assertEqual(self.calibrate(), 2)
+        self.assertIn("stopped", self.result(pf.CALIB)["reason"])
+        self.assertEqual(self.hw.writes()[-2:], [("set_state", 2), ("set_auto",)])
+
+    def calibrate_with_trigger(self, trigger):
+        self.assertEqual(self.probe(), 0)
+        calls = iter(range(10 ** 6))
+
+        def rpm_then_trigger():
+            if next(calls) == 30:
+                trigger()
+            return self.hw.model_rpm()
+        self.hw.fan = rpm_then_trigger
+        self.assertEqual(self.calibrate(), 2)
+        self.assertIn("aborted", self.result(pf.CALIB)["reason"])
+        self.assertEqual(self.hw.writes()[-1], ("set_auto",))
+        self.assertTrue(os.path.exists(pf.HB_FAILED))  # cleanup sent, handback not proven
+
+    def test_calibrate_aborts_on_override(self):
+        self.calibrate_with_trigger(lambda: setattr(self.hw, "ovr", True))
+
+    def test_calibrate_aborts_on_inhibit(self):
+        self.calibrate_with_trigger(lambda: pf.set_inhibit("x"))
+
+    def test_calibrate_rejects_unrepeatable_states(self):
+        self.assertEqual(self.probe(), 0)
+        seen = {"n": 0}
+
+        def drifting():
+            seen["n"] += 1
+            r = self.hw.model_rpm()
+            return r + (800 if self.hw.mode == "manual" and self.hw.state == 1 and seen["n"] > 60 else 0)
+        self.hw.fan = drifting
+        self.assertEqual(self.calibrate(), 2)
+        self.assertIn("repeatable", self.result(pf.CALIB)["reason"])
+
+
+@unittest.skipUnless(os.name == "posix", "needs POSIX file modes")
+class TestHwSysfs(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.put("sys/class/hwmon/hwmon0/name", "coretemp")
+        self.put("sys/class/hwmon/hwmon0/temp1_label", "Core 0")
+        self.put("sys/class/hwmon/hwmon0/temp1_input", "99000")
+        self.put("sys/class/hwmon/hwmon0/temp2_label", "Package id 0")
+        self.put("sys/class/hwmon/hwmon0/temp2_input", "55000")
+        self.put("sys/class/hwmon/hwmon1/name", "dell_smm")
+        self.put("sys/class/hwmon/hwmon1/fan1_input", "1800")
+        self.put("sys/class/hwmon/hwmon1/pwm1_enable", "")
+        self.put("sys/class/thermal/cooling_device0/type", "dell-smm-fan1")
+        self.put("sys/class/thermal/cooling_device0/cur_state", "1")
+        self.put("sys/class/thermal/cooling_device0/max_state", "2")
+        self.hw = pf.Hw(self.root)
+        self.enable = os.path.join(self.root, "sys/class/hwmon/hwmon1/pwm1_enable")
+        self.param = os.path.join(self.root, "sys/module/dell_smm_hwmon/parameters/fan_control")
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def put(self, rel, value):
+        p = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(value)
+
+    def test_reads(self):
+        self.assertEqual(self.hw.temp(), 55.0)
+        self.assertEqual(self.hw.rpm(), 1800)
+        self.assertEqual(self.hw.max_state(), 2)
+
+    def test_capability(self):
+        os.chmod(self.enable, 0o644)
+        self.assertEqual(self.hw.capability(), "stock")
+        self.put("sys/module/dell_smm_hwmon/parameters/fan_control", "0")
+        self.assertEqual(self.hw.capability(), "stock")
+        os.chmod(self.enable, 0o200)
+        self.assertEqual(self.hw.capability(), "unknown")  # write-only but no command pair
+        self.put("sys/module/dell_smm_hwmon/parameters/fan_control", "2")
+        self.assertEqual(self.hw.capability(), "manual")
+        os.chmod(self.enable, 0o600)
+        self.assertEqual(self.hw.capability(), "unknown")
+        os.remove(self.enable)
+        self.assertEqual(self.hw.capability(), "unknown")
+
+    def test_set_state_refuses_bad_states_without_writing(self):
+        for s in (0, 3, 1.0, True):
+            with self.subTest(s=s), self.assertRaises(ValueError):
+                self.hw.set_state(s)
+        with open(os.path.join(self.root, "sys/class/thermal/cooling_device0/cur_state")) as f:
+            self.assertEqual(f.read(), "1")
+
+
+@unittest.skipUnless(os.name == "posix", "needs POSIX file names")
+class TestCgroups(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def events(self, rel, text):
+        os.makedirs(os.path.join(self.root, rel), exist_ok=True)
+        with open(os.path.join(self.root, rel, "cgroup.events"), "w") as f:
+            f.write(text)
+
+    def test_populated_writer_cgroups(self):
+        self.assertIsNone(pf.busy_cgroups(root=self.root))  # no cgroup v2
+        open(os.path.join(self.root, "cgroup.controllers"), "w").close()
+        self.assertEqual(pf.busy_cgroups(root=self.root), [])  # none of the cgroups exists
+        slice_ = "system.slice/system-prox\\x2dfan\\x2dload.slice"
+        for rel, pop in (("system.slice/prox-fan.service", 1), ("system.slice/prox-fan-probe.service", 0),
+                         ("system.slice/prox-fan-guard.service", 1), (slice_, 1)):
+            self.events(rel, f"populated {pop}\nfrozen 0\n")
+        load = "system-prox\\x2dfan\\x2dload.slice"
+        self.assertEqual(sorted(pf.busy_cgroups(root=self.root)), sorted([load, "prox-fan.service"]))
+        self.assertEqual(pf.busy_cgroups(owners=False, root=self.root), [load])
+
+    def test_malformed_or_missing_events_are_unknown(self):
+        open(os.path.join(self.root, "cgroup.controllers"), "w").close()
+        self.events("system.slice/prox-fan.service", "frozen 0\n")
+        self.assertIsNone(pf.busy_cgroups(root=self.root))
+        self.events("system.slice/prox-fan.service", "populated 2\n")
+        self.assertIsNone(pf.busy_cgroups(root=self.root))
+        os.remove(os.path.join(self.root, "system.slice/prox-fan.service/cgroup.events"))
+        self.assertIsNone(pf.busy_cgroups(root=self.root))  # the cgroup exists but cannot be read
+
+
+@unittest.skipUnless(os.name == "posix", "needs fcntl")
+class TestLock(unittest.TestCase):
+    def test_second_owner_refused(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "lock")
+            pf.acquire_lock(path)
+            code = ("import fcntl,os,sys; fd=os.open(sys.argv[1], os.O_RDWR)\n"
+                    "try: fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+                    "except BlockingIOError: sys.exit(9)\n")
+            self.assertEqual(subprocess.run([sys.executable, "-c", code, path]).returncode, 9)
+        finally:
+            shutil.rmtree(d)
+
+
+if __name__ == "__main__":
+    unittest.main()

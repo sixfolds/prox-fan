@@ -1,0 +1,344 @@
+# prox-fan: scope of work (revision 10)
+
+Host: prox, Dell OptiPlex Micro Plus 7010, i9-13900, BIOS 1.37.0, PVE 9.3, kernel 7.0.14-33-pve,
+systemd 257.13, python3 3.13, Secure Boot disabled, stock `dell_smm_hwmon` srcversion 8458A40D2AFB98EBD7A8045.
+Revision 8, 2026-12-23, after
+gpt-6.3-astra reviews 1-7 (review r1, `-r2-result.md`,
+`-r3-result.md`, `-r4.md`, `-r5.md`, `-r6.md`, `-r7.md`, all CHANGES REQUIRED; review 7 found no P0 and one
+test-plan P1). Review 8 (`-r8.md`) approved revision 8 with four P2s. T0, T1 and T2a then passed on prox; T2b
+found `intel-rapl-mmio:0` disabled with 0 W limits (finding 123's case). Revision 9 leaves such a zone as found
+and closes P2s 121, 122 and 124. Review 9 (`-r9.md`, CHANGES REQUIRED, no P0) agreed with leaving the zone;
+revision 10 fixes its P1s 125-127 (a test, the T2a and T2b criteria) and P2s 128-131. Goal (operator): a fan controller with a smooth fan curve that
+works on Proxmox/Debian. No test runs until gpt-6.3-astra approves.
+
+## 1. Research findings (unchanged)
+
+| Path | Finding | Usable? |
+|---|---|---|
+| ACPI embedded controller (0x930/0x934) | Fields `EC00`..`ECB0`, no fan semantics. | No |
+| Intel DPTF fans | TFN1..TFN3 defined in SSDT4, never created. | No |
+| Super I/O | Serial port only. | No |
+| BIOS `FanCtrlOvrd` (dell-wmi-sysman) | Enabled = full speed (about 5,600 RPM) in about 10 s. Writes BIOS NVRAM. | Yes, as the safe state |
+| Dell SMM (`dell_smm_hwmon`) | States 0..2, rejected while the EC is in auto. Manual/auto commands only for whitelisted models; this one is not listed. | Yes, with a patched driver |
+| RAPL (intel-rapl:0) | PL1 65 W / 80 s, PL2 175 W, writable. | Yes, temporarily |
+
+## 2. Design
+
+- **Curve control** is the only operating state: manual SMM states 1 and 2 (never 0), a smooth target from the
+  curve, sigma-delta (or stepped) modulation. It runs only as `prox-fan.service`.
+- **Full speed** is the only safe state (`protect` + `recover`): release manual control if prox-fan may hold it,
+  then `FanCtrlOvrd` Enabled with readback, then >= 4,500 RPM verified and `FanCtrlOvrd` re-read.
+- **Every end of curve control is the same** (`end_of_control`): `STOPPING=1` (its running watchdog ends),
+  inhibit on a fault, SIGKILL the test load and wait up to 3 s for its cgroup to empty, then recovery. A load
+  still present fails the recovery result and inhibits. `Restart=no`. Only `prox-fan resume` starts it again.
+- **One hardware lock** (`/run/prox-fan/hw.lock`) serialises every SMM write, every ownership change and every
+  `FanCtrlOvrd` transaction (read, decision, blind-write spacing, write, readback) between prox-fan processes.
+  Operating writes (controller start, modulation, manual re-assertion, experiment state changes and handback)
+  take it within 2-5 s or fail (`LockBusy`, a fault), and under it re-check the inhibit file and read
+  `FanCtrlOvrd` Disabled immediately before writing. Protective writes wait at most 5 s; without the lock they
+  write only `FanCtrlOvrd` and read no fan speed (a holder hung inside the driver could block any SMM call on the
+  driver and hwmon mutexes), and never count manual control as released: `abort` kills the holder and protects
+  again under the lock. An unsuccessful experiment's cleanup without the lock does the same and leaves ownership
+  `held` and the pending marker for that recovery. The guard's
+  abort writes the inhibit file before it protects, so an owner holding the lock sees it at its next write.
+- **Manual ownership** is a file, `/var/lib/prox-fan/manual-owner`, written (fsync) under the lock before any
+  manual command: `held` until EC auto is acknowledged under the lock and `released` is saved (a release that
+  cannot be saved is not a release), then `released`; any other value counts as `held`; removed only when an
+  experiment has proven the EC took the fan back. Without it, `protect` sends no SMM command, so before T4a the
+  only protective write is `FanCtrlOvrd`. The highest state is only a fallback in case auto fails: the EC rejects
+  state commands once in auto, so release rests on the acknowledged auto command.
+- **Experimental handback is pending from acquisition**: an experiment writes `handback-failed` ("manual control
+  taken, EC handback not proven", fsync) under the lock before the ownership file and before its first manual
+  command. Only proven physical handback removes it, in one locked transaction with the ownership file. Any other
+  end (cleanup sent but not proven, fan stopped, low speed, signal, crash, failed write) leaves it, rewritten with
+  the reason where possible; acknowledged cleanup auto still marks ownership `released`, but the marker stays. It
+  is removed without proof only when ownership was never recorded, so no SMM command was sent. It blocks
+  experiments, `resume`, the controller and uninstall until the operator reconciles it (section 4).
+
+### Driver: `dkms/` (dell-smm-hwmon-fanctl 7.0.14.1)
+Mainline v7.0.14 (sha256 `703b92df...612`) plus a 15-line patch: unsafe parameter `fan_control`, readable (mode
+0444, `/sys/module/dell_smm_hwmon/parameters/fan_control`), 1 = 0x30a3/0x31a3, 2 = 0x34a3/0x35a3.
+`SHA256SUMS` pins the three build inputs. Loading sends no manual/auto command; unloading does not restore auto.
+
+### Controller: `bin/prox-fan` (Python 3 standard library)
+- **Capability** is exact: `manual` = `pwm1_enable` mode 0200 and `fan_control` 1 or 2; `stock` = mode 0644 and no
+  command pair; anything else `unknown`, which recovery never treats as resolved.
+- **`protect`**: under the lock, with an ownership file and a manual driver, highest state then EC auto;
+  `release_ok` needs the lock, a known capability and, for `held`, a manual driver, an acknowledged auto and the
+  saved `released` record. Then `FanCtrlOvrd`: no write if already Enabled; write with readback; if unreadable, no
+  blind write while the fan runs >= 4,500 RPM (read only under the lock), and blind writes at most every 30 s
+  otherwise (by a stamp in `/var/lib/prox-fan` and one in `/run/prox-fan`, shared by every process, and in memory
+  when neither can be saved). The blind-write decision and its reservation are one step under
+  `/run/prox-fan/blind-write.lock` (1 s) for every caller, locked or not. Temporary files have unique names. Inhibit history updates are serialised by
+  `/run/prox-fan/inhibit.lock` (1 s); without it the reason is still written.
+- **`recover`**: `protect`, 3 readings >= 4,500 RPM within 30 s (a reading after the deadline does not count),
+  then `FanCtrlOvrd` re-read Enabled. Otherwise inhibit and exit 4. Writes a `stopped` status record.
+- **`restore`** (CLI and every ExecStopPost): if a manual owner still holds the owner lock (an operator call),
+  writes the inhibit file first; then `recover`.
+- **Qualification** (`qualify`, shared by `run`, `resume` and `validate`, read-only): no `handback-failed`; levels
+  configured; kernel, srcversion and command pair equal to the qualified ones; `calibration.json` passing for this
+  boot, kernel, srcversion and command pair, with levels and `ec_auto_rpm` equal to the configuration;
+  `probe.json` passing, for the same boot, kernel, srcversion, command pair and `ec_auto_rpm`, with its `run` equal
+  to the calibration's `probe_run`; capability manual; `max_state` 2. A reboot therefore needs a new probe and
+  calibration.
+- **`run`** (only in `prox-fan.service`): owner lock; qualification; then refuses before any write unless not
+  inhibited, guard healthy (`require_guard`, default true), CPU <= `start_max_c`, fan >= 800 RPM. Then one locked
+  transaction: inhibit re-check, the one-use authorisation from `resume` (< 60 s, consumed, its nonce kept),
+  `FanCtrlOvrd` Disabled with readback (failure is a fault), ownership `held`, manual mode, state 2. READY=1 only
+  after 15 s of consecutive readings >= max(800, 0.6 x state-2 RPM), a gap over 3 s between them restarting the
+  15 s; fault at 30 s. Each cycle's sensor timestamps are taken at each read's completion, and the cycle's checks
+  and startup verification use the time the observation completed (integration uses the cycle start). A
+  verifying reading must also be clearly the high state: at or above the EC-auto band (`high_min`) and the
+  midpoint of the calibrated low and high speeds, so an ignored manual acquisition cannot verify. Observation
+  ages are checked again before every operating write and after the cycle's writes (a blocking write that
+  leaves them past their deadlines is a fault); the record carries `obs_mono`, the observation's completion.
+- **Each 1 s cycle** first advances the expected-speed filter and the modulation error over the interval just
+  ended (also on cycles that may not write), then reads temperature, fan speed and `FanCtrlOvrd`; with any of them
+  missing or invalid it makes no hardware write that cycle. Faults: temperature unreadable 3 s, fan speed 5 s,
+  override 3 s, override Enabled, inhibit, 95 C, 88 C for 10 s, 2 zero readings, < 800 RPM for 3 s, measured
+  < 0.6 x expected for 20 s. Missing samples never clear a timer. The status record (every cycle) carries mode,
+  this cycle's validity, override state, PID, InvocationID, the authorisation nonce and a CLOCK_MONOTONIC stamp.
+- **Modulation**: EMA tau 10 s on measured dt; curve clamped to the levels; slew 500 up / 50 down RPM/s; stepped
+  mode hysteresis under half the separation; manual re-asserted every 30 s. If the override cannot be read under
+  the lock at a write (re-assertion or state change), the whole cycle becomes invalid: no further write that
+  cycle, the record shows `valid` false and the override unknown (so `load-ok` fails), and the running state stays
+  the one integrated. Write-time checks failing for `ovr_timeout_s` (3 s) without a success are a fault.
+- **`resume`**: no hardware write of its own. Refuses if inhibited, unqualified, guard unhealthy, CPU >
+  `start_max_c` - 10 or the service not inactive/failed. Then it installs a signal handler (a signal raises),
+  writes the authorisation with a fresh nonce and runs `systemctl start` (90 s) inside one exception-safe block.
+  Success needs, within one absolute 5 s deadline (manager calls get the remaining time, an answer after it does
+  not count, and the record is judged after the manager answered): the unit active, no inhibit, and a record
+  from the current invocation, < 3 s old by
+  CLOCK_MONOTONIC from a live PID, with mode `curve`, this cycle valid, the override read Disabled and this nonce.
+  Any other end once submission was possible (failure, timeout, signal, Ctrl-C, exception) removes the
+  authorisation, ignores further signals and runs `abort` (exit 1 if the abort verified full speed, 4 if not).
+- **`abort`** (no owner lock): sets a 60 s deadline first; inhibit (earlier reasons kept); SIGKILL the load;
+  `protect`; SIGKILL probe, calibration and controller; then waits until systemd reports none of them active and
+  no job queued, and none of their cgroups holds a process. Each systemctl call gets min(5 s, the true remaining
+  time); no call starts once the deadline has passed; sleeps are clamped to the remaining time; an answer after
+  the deadline does not count; no answer or unknown cgroups count as failure. Then `protect` again (always),
+  verify full speed, re-read the override. A `progress` callback runs around every blocking step. Exit 4 unless
+  all of that holds.
+- **Cgroups** (`busy_cgroups`): reads known paths only, no directory scans: the load slice's own
+  `cgroup.events` (its `populated` covers every instance) and each owner unit's. A cgroup that does not exist is
+  empty; one that exists without a readable `cgroup.events`, or without exactly `populated 0` or `populated 1`,
+  makes the answer unknown. No cgroup query or optional manager query starts after abort's deadline; its two
+  kill requests always get at least 1 s.
+- **Experiments** (`prox-fan-probe.service`, `prox-fan-calibrate.service`): the result file is deleted before any
+  check. Refuse before any write if inhibited, `handback-failed` exists, guard unhealthy, capability not manual,
+  `max_state` not 2, command pair not the configured `qualified_fan_control` (when set), override Enabled, no
+  `ec_auto_rpm`, CPU > 60 C or fan < 800 RPM. Acquisition is one locked transaction (inhibit and override
+  re-check, ownership `held`, manual, state 2); SMM cleanup runs only if the ownership file was written.
+  Every reading (immediately after each state change, then each second) checks inhibit, override, 85 C, a rise
+  >= 3 C/s over >= 3 s at >= 75 C, zero RPM at once and < 800 RPM after 4 s. A sample is timestamped when its
+  fan-speed read completes; one completed after a deadline never counts; a gap over 3 s restarts a run of
+  consecutive readings; a segment's final 5 s needs at least 3 readings.
+  - Probe: state 2 for 20 s; must run >= `ec_auto_rpm` x 1.3 + 200 (clearly above the EC-auto band).
+  - Calibration: needs a passing probe from the same boot, kernel, srcversion, command pair and `ec_auto_rpm`,
+    under a day old. States 2, 1, 2, 1 for 20 s each; each state-2 segment is judged as soon as it ends (above the
+    band and within 15 % of the probe's), so no state-1 command follows a bad one; each state must repeat within
+    10 %; levels must validate.
+  - Handback (both): state 2 confirmed by 5 consecutive readings above the band (within 20 s); EC auto must
+    bring 5 consecutive readings within 30 % of `ec_auto_rpm` (within 60 s). Only then are the ownership file and
+    the pending marker removed, together under the lock, and the run passed (`handback_pending` false in the
+    record; it stays true on every unproven end).
+  - Unsuccessful runs: highest state, then EC auto, under the lock; ownership becomes `released` only on an
+    acknowledged auto under the lock; the pending marker stays. A termination signal raises inside the experiment; cleanup runs with
+    signals ignored; exit code 2. The units skip `restore` only for `SERVICE_RESULT=success`,
+    `EXIT_CODE=exited`, `EXIT_STATUS=0` and `prox-fan result-ok` (record names this invocation, handback proven).
+  - Worst-case duration plus 40 s must fit the units' 240 s (probe 140 s, calibration 200 s at defaults).
+- **Guard** (`prox-fan-guard.service`, Type=notify, WatchdogSec 20): temperature, then fan speed, each second;
+  with `guard_max_w` set, also package power (`intel-rapl:0` energy, timestamped at read completion, positive
+  wrap range checked) over a 5 s window; a failed energy read clears the power value without ending the guard,
+  and a failed read (energy or temperature) is judged at its completion, so a slow failure counts in full.
+  Health and, after a confirmed abort, the lost and blind rules are judged at the completed observation's time.
+  `energy_age_s` is the age of the last real sample (null before one); the post-abort grace period is separate.
+  An invalid configuration stops the guard from starting (its stop hook protects); `guard.json` shows the
+  effective `guard_max_w` and the age of the last energy sample. The configuration is read once at start. Emergency on 85 C, fast
+  rise, < 700 RPM for 5 s, temperature unreadable 3 s, fan speed unreadable 5 s, power above `guard_max_w` or
+  energy unreadable 5 s. An emergency never clears in that invocation: `abort` is retried every 30 s until it
+  succeeds. A confirmed abort starts a fresh observation (its duration is not read as lost monitoring). After it,
+  the guard re-escalates at once if `FanCtrlOvrd` reads Disabled or the fan stays < 4,500 RPM for 5 s, also while
+  a monitoring-loss retry is pending, and, with the 30 s spacing, if temperature or fan speed become unreadable.
+  READY=1 is sent once; current health (`healthy`) is per cycle: no emergency and a valid, safe temperature and
+  fan-speed pair in that cycle. Abort pings the watchdog around every step and every sleep of its verification.
+  Blocking hardware and filesystem calls have no enforced bound; a call that blocks past 20 s ends in the
+  watchdog kill and the unit's abort hook. The stop handler refuses a clean exit during an emergency.
+- **`guard_healthy`**: the record is < 3 s old by CLOCK_MONOTONIC, its PID alive, its invocation the guard unit's
+  current InvocationID, `healthy` true and no emergency; the manager is asked first and the record judged after.
+- **`guard-disarm`**: refuses unless no owner or load unit is active, queued or left in a cgroup, the guard unit is
+  active and healthy for its current invocation, and `recover` verifies full speed; then checks quiescence, health
+  and the same invocation again, immediately before authorising. Writes an authorisation with
+  that invocation and a nonce; the guard's stop handler, only on a match, hands the nonce to ExecStopPost, whose
+  clean branch (`success`, `exited`, 0) runs `prox-fan guard-ack` to acknowledge it. Succeeds only with a
+  successful stop, that acknowledgement and `is-active` inactive. Unit garbage collection cannot hide the result.
+- **`load-ok`**: no inhibit, healthy guard, and a record from the controller's current invocation, < 3 s old,
+  with mode `curve`, this cycle valid and the override read Disabled; both manager calls come first, and both
+  records and the inhibit are judged after them. The load re-checks it every second and
+  ends at once when it fails.
+- **`writers-quiet`**: exit 0 only if no owner or load unit is active or queued and their cgroups are empty.
+- **`loads-quiet`**: exit 0 only if no load instance is active, transitioning or queued and the load slice is
+  empty; the controller and guard may run. T7 admits each stage with it. Unavailable evidence fails.
+- **`owner-ok`**: exit 0 only for no ownership record or one decoding as `released` (uninstall's gates).
+- **`inhibit REASON`**: the serialised inhibit update (uninstall uses it).
+- **`rapl [seconds]`** (read-only): MSR 0x606/0x610 decoded (each read must return 8 bytes; PL1 and PL2 watts,
+  enable, clamp, window, lock; needs `modprobe msr`), the package zones chosen by their `name` (`intel-rapl:N`
+  and `intel-rapl-mmio:N`, never subzones or psys) with every constraint by name (an attribute the kernel cannot
+  report, such as the Raptor Lake `peak_power` window, ENODATA, is shown as unavailable), `no_turbo`, and with
+  seconds the measured package power.
+- **`rapl-check PL1 PL2`** (read-only): exit 0 only if the MSR shows PL1 and PL2 both enabled at or under those
+  watts (unrounded, no allowance) and every package zone is either enabled with `long_term` and `short_term` at
+  or under them (integer microwatts, no allowance), or disabled with both limits readable and at or under them,
+  0 included. A disabled zone is left as found: a further limit interface can only lower package power, the MSR
+  carries the caps, and leaving it avoids an enable write that T9 might not reverse exactly.
+- **`status`**: marks a record stale unless it is the current invocation's, < 3 s old, from a live PID.
+- Known limit: `FanCtrlOvrd` turned on by someone outside prox-fan is detected at the next read (each cycle,
+  and again under the lock before each write), not atomically. The test plan never does this on purpose.
+
+### Units: `systemd/`
+- `prox-fan.service`: Type=notify, NotifyAccess=main, WatchdogSec 15, TimeoutStartSec 60, TimeoutAbortSec 20,
+  Restart=no, ExecStopPost `restore`, ConditionPathExists=!inhibit. Not enabled at boot in this run.
+- `prox-fan-probe.service` (`Conflicts=` controller and calibration, `After=` controller and guard) and
+  `prox-fan-calibrate.service` (`Conflicts=` controller and probe, `After=` controller, probe and guard): acyclic.
+  `Requisite=prox-fan-guard.service`. Type=exec, RuntimeMaxSec 240, conditional `restore` as above.
+- `prox-fan-guard.service`: WatchdogSec 20, Restart=no, RuntimeMaxSec 8 h, TimeoutAbortSec 10; ExecStopPost runs
+  `guard-ack` after a clean exit 0, and `abort` on any other end or a failed acknowledgement.
+- `prox-fan-load@.service`: sizes 4, 8, 16 only; `Requisite=` guard and controller; holds
+  `flock -n /run/prox-fan-load.lock` for its whole run; starts workers only after `load-ok` and re-checks it every
+  second; planned clean exit 0 at 290 s, exit 1 on lost protection; RuntimeMaxSec 300 ceiling;
+  KillMode=control-group.
+
+### Install and removal
+- **Stock rollback copy** (`stock_location`, in both scripts): exactly one verified stock module, srcversion
+  8458A40D2AFB98EBD7A8045, a supported suffix (none, .xz, .zst, .gz), either in place in `kernel/drivers/hwmon/`,
+  or where Debian DKMS 3.2.2 `do_install` moves it (`mv`): `/var/lib/dkms/dell-smm-hwmon-fanctl/original_module/
+  $KVER/x86_64/`, with the adjacent `<file>.origin` naming exactly its original path (DKMS writes the full path;
+  `dkms remove` moves the file back to it). No `collisions/` folder. Checked before install, after install and
+  before DKMS removal; after removal it must be in place.
+- `install.sh` (re-runnable): refuses unless root, this model, kernel 7.0.14-33-pve, Secure Boot disabled, no
+  prox-fan unit running, no prox-fan process (a `pgrep` error also refuses), `SHA256SUMS` matching, the initramfs
+  without the driver, and a verified stock rollback copy (archived only if this package is registered). Prints, never removes, any existing inhibit, ownership, failed-handback or
+  authorisation file. Installs the controller and units, then `systemd-analyze verify` on all five (the template as
+  `@4`) with the real executables; a failure stops the install before any driver change. A registered source
+  folder must be identical and is left untouched; otherwise the three files are staged in a temporary sibling
+  folder, compared, and moved into place whole (replacing any interrupted copy) before `dkms add`. Then the DKMS
+  module (skipped if already installed exactly); exact `installed` status, optionally with ` (Original modules
+  exist)`; path (one `depmod` refresh for the pinned kernel if it does not resolve to the DKMS module, for an
+  install interrupted between DKMS's link and its depmod), vermagic, the parameter, a non-stock srcversion equal to the built module's, the stock rollback
+  copy, and the initramfs again. Writes no module option; reloads and starts nothing.
+- `uninstall.sh` (re-runnable): no-op only if no DKMS entry, helper, unit file, source folder or module option is
+  left. Refuses after an unresolved handback, checked at start, after stopping experiments and before driver
+  removal. Inhibit (earlier reasons kept); stop load, probe, calibration, controller; `writers-quiet`; with a
+  driver loaded, `restore` must succeed; with none loaded, ownership must be absent or released. Disarm the
+  guard (or, with `--abnormal-guard` after an emergency, stop it through its abort hook, then `writers-quiet` and
+  `restore` again). Ownership absent or released; stock rollback copy verified. Remove option and DKMS module;
+  the stock copy must be back in place; the module must resolve to the stock file with the stock srcversion;
+  ownership gates use `prox-fan owner-ok`;
+  reload only if the loaded module is not already that one; wait for binding; loaded srcversion must be stock;
+  `restore` again. Then remove units and source, and the helper last. `FanCtrlOvrd` stays Enabled.
+
+### Tests: `tests/test_prox_fan.py` (offline)
+FakeHw with an ordered write log (systemctl calls too, where patched), firmware options (EC ignoring auto, EC
+rejecting state commands in auto, override that will not turn off, writes that succeed but do nothing) and fault
+injection per operation; fake clock. Covers the revision-4 cases plus: an emergency landing between the
+controller's read and its write (no write after the guard's protection); inhibit appearing before the start
+transaction; refusal on unresolved handback, missing or mismatched calibration; release by acknowledged auto with
+a rejected state write; a busy hardware lock (protection acts, nothing counted released; operating writes
+refused); restore while an owner runs; inhibit history; abort with processes left in a cgroup, unreadable cgroups,
+an answer after the deadline, and progress calls; guard health per cycle, re-escalation on lost monitoring with
+spacing; `guard_healthy` and `load_ok` freshness, validity and invocation; a degraded calibration state 2 with no
+state-1 command after it; the fan stopping after auto (failed marker); no SMM command when ownership cannot be
+recorded; interrupted cleanup followed by independent restore on an EC that rejects states in auto; cgroup
+detection. Revision 6 adds: the pending marker from acquisition (an ineffective cleanup leaves the EC in manual,
+and neither an independent restore, a new experiment nor the controller gets past it; no marker when nothing was
+sent; marker and ownership cleared on proof); a failed write-time override check at re-assertion and at an upward
+transition (cycle invalid, no further write, fault when sustained); a 12 s successful guard abort followed by
+valid telemetry and a Disabled override; lost protection while a monitoring retry is pending; the guard power
+limit; unknown ownership values; an unsaved release; blind-write spacing without the stamp; no SMM command
+without the lock; no abort query after the deadline; a sample completed after the handback deadline; the probe
+and boot linkage; `resume` interrupted during the start, unverified and verified, and every condition of its
+success check; `rapl` zone selection by name, an ENODATA `peak_power` window, missing caps and a short MSR read;
+cgroups read from known paths with malformed or unreadable events. Not covered offline: systemd itself, `run()`
+and `guard()` loops, `guard-disarm`, the shell scripts. Revision 7 adds: separate fixtures for the override and inhibit calibration aborts; specific refusal reasons
+after an ineffective handback; exact cap boundaries (one MSR unit and one microwatt over each cap); an injected
+`no_turbo` path; a failed energy read after a full window, recovery, 5 s of failures and a counter wrap; a startup
+gap; no fan-speed read and no SMM command without the lock (protection and experiment cleanup); `owner-ok` on
+empty, malformed and substring-only records; no cgroup query after abort's deadline; confirmation answers after
+the deadline; `loads-quiet` with a running controller, an active, queued or populated load and missing evidence.
+Revision 10 adds: the EC-auto-band startup test with a matching calibration and curve (no fault in 20 s);
+unmasked enabled-zone zero limits and an unreadable `enabled`; a 4 s blocking write leaving stale observations
+(fault); a slow energy read after a confirmed abort (unresolved, 30 s spacing kept); no energy-sample age after
+an abort when no sample ever arrived.
+Revision 9 adds: a disabled zone left as found (0 W and under-cap limits pass, over-cap fails, an enabled zone
+at 0 fails); startup at an EC-auto-band speed (refused) and at the high speed (verified); guard health after slow
+successful energy and fan-speed reads (unhealthy, temperature-age emergency); the recorded power window.
+Revision 8 adds: a stall inside the decisive startup reading (gap, and past the deadline); a slow failed energy
+read; `load-ok` without either invocation; blind-write suppression by the shared stamp alone; `handback_pending`
+in passing and failing records; abort with a manager answer that uses the remainder (no later optional query)
+and with the first protection overrunning the deadline (both kills still get at least 1 s).
+The steps below exercise those.
+
+## 3. Test plan (only after astra approval)
+
+Every step: 1-minute load under 2 and package under 60 C first (50 C before any `resume` with `start_max_c` 60).
+A workstation watcher logs temperature, fan speed, `FanCtrlOvrd` and package power (`energy_uj`) every 2 s
+throughout. `prox-fan abort` at any time. Stop the run on any unexpected fault, guard emergency, inhibit or failed
+check; never clear an unexpected inhibit without reporting it. A kernel hang is beyond any software path (power
+cycle). Abandoning the run at any point: stop loads, `prox-fan abort`, verified full speed, and only then restore
+the recorded power limits; keep the temporary limits if cooling is not verified.
+
+| Step | Action | Pass |
+|---|---|---|
+| T0 | Copy the folder to `/root/prox-fan`; `sha256sum -c SHA256SUMS`; `python3 -m unittest tests/test_prox_fan.py -v` on prox, and on the workstation | Checksums match; all tests pass on prox, none skipped; the workstation passes with only the POSIX tests (fcntl, `/proc`, `os.pread`, POSIX file names) skipped; no errors on either |
+| T1 | Read `/var/lib/prox-fan` and `/run/prox-fan` first: any `manual-owner`, `handback-failed`, `inhibit` or `resume-auth` stops the run for reconciliation (a fresh session has none). `/etc/prox-fan.json` absent or `{}` (session defaults), else review every key. `install.sh`; keep the DKMS `make.log` and the script output; record `dkms status`, the archived original (`ls -l /var/lib/dkms/dell-smm-hwmon-fanctl/original_module/$(uname -r)/x86_64/`) and its `.origin` | Every install check passes, unit verification and the stock rollback copy included; the `.origin` names `kernel/drivers/hwmon/dell-smm-hwmon.ko*`; srcversion recorded. A rerun of `install.sh` also passes: it re-copies the helper and units with the same contents and leaves the DKMS source and module untouched |
+| T2a | `FanCtrlOvrd` Enabled (now): 5 min of temperature and fan speed. Read `journalctl -k` since boot for thermal and throttling events. Record every coretemp `*_crit_alarm` without clearing it (coretemp shows the sticky critical-temperature log, bit 5). Read live critical status (bit 4) of IA32_PACKAGE_THERM_STATUS (0x1B1) and IA32_THERM_STATUS (0x19C) on every CPU, read-only. Record the entry conditions: load average, running guests, package power and temperature | Stable full speed; live critical status clear on the package and every CPU (an asserted live bit stops the run); a sticky log bit alone is recorded as a past event of unknown time, not a pass or a stop; no current or repeated kernel thermal event left unexplained; entry conditions recorded. Every later step's load stages add to that recorded baseline |
+| T2b | `modprobe msr`; `prox-fan rapl` and record all of it before any write (if any of the following cannot be read, stop): MSR PL1/PL2 watts, enable, clamp, window and lock; every package zone's `enabled` and its `long_term` and `short_term` limits and windows; the limit of a `peak_power` (PL4) constraint where one is exposed (its window may be unavailable, ENODATA, as on Raptor Lake: record it as unavailable and leave PL4 untouched); `no_turbo`. Write `power_limit_uw` 45 W to `long_term` and 65 W to `short_term` on every enabled package zone only where it differs, and never `enabled`: a zone that is disabled is left exactly as found (no write of any kind) and must read both limits at or under the caps, 0 included, or stop for the operator (on prox `intel-rapl-mmio:0` is disabled at 0 W, so only `intel-rapl:0` is written); `prox-fan rapl` again. Then set `guard_max_w` 70 in `/etc/prox-fan.json` (the guard reads it at start, T2c) | `prox-fan rapl-check 45 65` exits 0 (exact, no allowance). Both MSR limits enabled at or under 45/65 W (on prox, writing only the two wattage fields gives MSR 0x610 = `0x42820800618168`; any other value stops). Every enabled package zone has positive limits at or under the caps. Every zone that started disabled is unchanged, with both limits readable and within the caps, 0 included. Enable, clamp, lock, windows, PL4 and `no_turbo` as recorded. If it cannot be made to pass, stop the plan and report; `no_turbo` is not a substitute (a capped configuration qualified separately is the operator's decision). Re-run `rapl-check 45 65` before T4a, T6 and each T7 stage |
+| T3 | Override Enabled, guard not armed: `modprobe -r dell_smm_hwmon && modprobe dell_smm_hwmon fan_control=2`; wait up to 30 s for binding | dmesg "Forcing ... 0x34a3/0x35a3"; `pwm1_enable` 0200; parameter reads 2; one fan; `max_state` 2; srcversion = T1's; full speed unchanged. Interface only |
+| T2c | `systemctl start prox-fan-guard`; check READY and that `guard.json` is healthy for the unit's InvocationID, shows `guard_max_w` 70, a measured `watts` with its `power_window_s` (5 s or more) after its first 5 s and `energy_age_s` under 2. Then `systemctl kill -s KILL prox-fan-guard`: its abort must run and exit 0 | No ownership file existed, so the abort sent zero SMM control commands (fan-speed reads only) and wrote nothing (override already Enabled); full speed verified. Review the expected inhibit, `prox-fan clear-inhibit`, start a fresh guard and check it the same way (health, 70 W, live power) |
+| T2d | `FanCtrlOvrd` Disabled (readback) under the guard; 10 min EC-auto baseline; Enabled and time full speed; Disabled; wait for the baseline again. Write `ec_auto_rpm` and `qualified_fan_control` 2 to `/etc/prox-fan.json` | Repeatable baseline; full speed within 30 s; config written before T4a |
+| T4a | Record the guard's InvocationID; `systemctl start prox-fan-probe`; record the probe's InvocationID while active; wait until it is inactive | Unit result success; `probe.json` ok, its `run` equal to that InvocationID, state 2 clearly above the band, handback proven; no ownership and no `handback-failed` file; guard still healthy (same InvocationID). A failure ends manual testing (section 4: `handback-failed` stays after any unproven end) |
+| T4b | Only after T4a passes: the same with `prox-fan-calibrate` | Unit result success; `calibration.json` ok, bound to its invocation, this boot and T4a's `run`; levels repeatable; state-2 runs match the probe; handback proven; no ownership or `handback-failed` file. A failure ends the run; no try of `fan_control=1` |
+| T5 | Write `levels`, `qualified_kernel`, `qualified_srcversion` and a curve within the levels; `prox-fan validate`; persist `options dell_smm_hwmon fan_control=2` in `/etc/modprobe.d/dell-smm-fanctl.conf`; `modprobe -c \| grep fan_control`; initramfs still without the driver | Validate passes against `calibration.json` |
+| T6 | `FanCtrlOvrd` Enabled first (verified full speed); `prox-fan rapl-check 45 65`; `prox-fan resume`; 30 min, with `prox-fan status` logged every second | Resume exits 0 (active unit, fresh valid record of the current invocation, override Disabled, its nonce); every logged record valid; 5-minute mean RPM within 15 % of the mean target; no fault; guard healthy throughout; listen for pulsing; `journalctl -k` since T3 without "SMM call took" |
+| T8a | Current InvocationID and `systemctl show -p MainPID` (must be > 1), then `kill -KILL` that PID | ExecStopPost restore verified full speed; the service stays inactive or failed, no job, no restart; then `prox-fan resume` exits 0 |
+| T8b | Current InvocationID and MainPID (> 1), then `kill -STOP` | The journal shows the watchdog timeout; systemd sends its watchdog signal (SIGABRT by default) together with SIGCONT, so the process continues and ends; a final SIGKILL appears only if it survives TimeoutAbortSec 20 s. Record which happened. Restore verified full speed; stays stopped, no restart or job; then `resume` exits 0 |
+| T8c | `systemctl stop prox-fan` on the running controller | Release, then override, then full speed verified; inactive; no queued job; empty cgroup |
+| T8d | Override Enabled; invalid `/etc/prox-fan.json`; `systemctl start prox-fan` | `ExecMainStatus=6`, restore ran, no restart, no job; config restored; `systemctl reset-failed prox-fan` |
+| T7 | Set `hot_c` 70 and `start_max_c` 60; cool to <= 50 C; `resume`. Stages `prox-fan-load@4`, `@8`, `@16`, each started only when: `prox-fan loads-quiet` exits 0 (no load instance active, queued or with processes; the controller runs); guard healthy with `guard_max_w` 70 and a live power value; `prox-fan rapl-check 45 65` exits 0; `load-ok` passing (controller running and verified) | The guard trips automatically (guard emergency, stopping the run) when its package-power average over its last 5 s or longer window exceeds 70 W, hot-trip stages included. Separately, the operator aborts on a workstation 2 s reading above 75 W. Each reported peak names its interval (the guard's recorded `power_window_s`, watcher 2 s). Per stage, one of two outcomes. (a) Load exits 0 at 290 s with curve control still verified: record the stage's peak temperature and power; keep the running controller for the next stage. (b) Hot trip (70 C for 10 s): the inhibit names `hot_c`, the load was killed (`loads-quiet` exits 0), release then override, full speed verified, no guard emergency; `systemctl reset-failed` the load instance; review and clear only that inhibit; cool to <= 50 C; `resume` exits 0; then the next stage. A load ending with "protection lost" while the controller stayed verified is recorded and that stage may be repeated once. Anything else stops the run. After each stage `loads-quiet` exits 0 before anything else. Thresholds restored afterwards |
+| T9 | `systemctl stop prox-fan` (full speed on); `prox-fan writers-quiet` exits 0; ownership `released`; restore the recorded power limits (only the values T2b changed) and `no_turbo` under the guard, which keeps its 70 W policy until it is disarmed; `prox-fan rapl` and compare every field with the T2b record, with the same availability (a PL4 window unavailable at T2b is unavailable here too; `package_watts`, a measurement, is not compared); 5 min of stable temperature; then `prox-fan guard-disarm`; only then remove `guard_max_w` from `/etc/prox-fan.json` | Override Enabled, ownership released, every RAPL field (MSR enable, clamp, lock, window; zone enabled; each constraint's limit and window) and `no_turbo` as recorded, temperature stable, guard-disarm exits 0 (fresh health, acknowledged, inactive) |
+
+The run ends at full speed with curve control stopped and not enabled at boot. Unattended curve control, at full
+power and at boot, is a separate decision for the operator after these results.
+
+## 4. Rollback
+`prox-fan abort` at any time. Full removal: `uninstall.sh`.
+
+**Unresolved experimental handback** (`/var/lib/prox-fan/handback-failed` exists): the EC may still be in manual
+mode. Keep `FanCtrlOvrd` Enabled. Keep the patched driver loaded with `fan_control=2` and do not remove the
+module option or run `uninstall.sh`: the auto command can only be sent through it. Report to the operator. The
+operator decides whether to send EC auto again (`prox-fan restore`), check the fan with `FanCtrlOvrd` briefly
+Disabled under the guard, or power-cycle (a cold boot returns the EC to its own control); only after that is the
+file removed by hand and removal allowed.
+
+**After a guard emergency** the guard cannot be disarmed cleanly (its emergency is permanent for that invocation,
+and its stop handler refuses a clean exit). Removal then uses `uninstall.sh --abnormal-guard`: it stops the
+owners and the load, checks `writers-quiet`, runs `restore`, stops the guard so that its ExecStopPost runs
+`abort`, checks `writers-quiet` and `restore` again, requires the guard inactive or failed, and repeats the
+handback check before removing anything. Before using it: the emergency reviewed, full speed and cooling
+verified, no `handback-failed`.
+
+**Interrupted DKMS transaction.** `install.sh` refreshes depmod once when the installed module does not resolve.
+Other interruptions inside DKMS (for example the original archived while the replacement is not yet active)
+fail the identity checks and stop with the recovery helper in place; reconcile by hand with `dkms status`, the
+archive folder and its `.origin`, then re-run.
+
+Otherwise, if the module cannot be removed: delete `/etc/modprobe.d/dell-smm-fanctl.conf`; the next boot loads
+the patched module without the option, which behaves like stock. RAPL limits set through sysfs revert at reboot.
+
+## 5. Risks
+- The kernel doc warns the manual/auto commands cause "severe sideeffects" on some machines. T4a is the first
+  time this model receives them (before it, recovery sends no SMM control command): state 2 only, guard armed,
+  power capped, override available.
+- Sigma-delta between widely spaced states may pulse audibly; `modulation: "step"` is the fallback.
+- `FanCtrlOvrd` NVRAM wear is undocumented; this run makes about 15 writes.
+- SMM calls stall all cores briefly; the controller makes about 2 per second.
