@@ -27,30 +27,40 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   within 36 RPM (rms, revision 10's record, 293 cases) and 67 (revision 11's, 14 cases). Outside that range it is only
   approximate: alternating drifts up about 33 RPM/s under 2,000 RPM and down about 20 RPM/s over 3,500.
 - **Control** (`modulation` "ramp", replacing "sigma_delta" and every `fb_*` key; needs `tick_s` 1): each tick the speed
-  the fan is heading for is the measured speed plus what the last three commands have still to deliver (`RAMP_PENDING`,
-  the share of `ramp_rpm_s` 345 left after 1, 2 and 3 s). The states alternate while the mean of that alternation is within
+  the fan is heading for is the measured speed plus what the states held in the last three seconds have still to deliver
+  (`RAMP_PENDING`, the share of `ramp_rpm_s` 345 left after 1, 2 and 3 s; each state counts for the time it really held, from
+  the moment its write returned). A state is kept for at least half a tick, and missed cycle slots are skipped, not made up. The states alternate while the mean of that alternation is within
   `ramp_hold_rpm` 220 of the target; otherwise the state toward the target is commanded. At or beyond an end that end is
   held. Nothing is accumulated, so nothing has to be unwound.
+- **High band:** from a target of `ramp_high_rpm` 3,650 up, the top state is held until the target is under 3,550. Review 27
+  showed why: over 3,500 RPM the fan sinks 20-30 RPM/s while the states alternate, so a target of 3,730-3,950 needed a 345
+  RPM step about every 11 s for ever. The fan then runs at most 13 % over the target.
 - **Review 26** (CHANGES REQUIRED, no P0). Its P1: the first draft's estimate (a ramp with a 3 s lag, corrected by 0.4 of
   the error) could repeat a 400 RPM swing for ever at a constant target, because it mistimed the real response. Its
   suggested lag of 1.5 s still swung in some simulated cases, so the lag model was dropped for the estimate above. A search over
-  every target from 1,200 to 4,010 RPM with random starts leaves no swing over 60 RPM for a fan within 10 % of the
-  identified rate; at 20 % off, 2 of 6,768 runs, at 30 % faster 6 %. The other findings: `valid_timeout_s` 5 (no complete
+  every session target with random starts (21,840 runs: end drift 0-40 RPM/s, rate +/-20 %, high band included) leaves no
+  30 s swing median over 66 RPM and no mean error over 13.2 %; without drift a 30 % faster fan swings in 6 % of runs. The other findings: `valid_timeout_s` 5 (no complete
   valid cycle, whichever readings fail in turn, is a fault); session `shortfall_ratio` 0.75; tests of the T6 limits
   themselves; session records bound to the guard invocation; a T9 close when no controller ever resumed.
+- **Review 27** (CHANGES REQUIRED, no P0): the high band above; the valid-cycle deadline is checked before each write, so a
+  late success cannot clear it; the state record follows the real write times; T8d's own controller is recorded for
+  T9; the slow-SMM check covers the kernel journal back to the driver load (the driver warns once per load) at start and T6.
 - **Expected speed** for the shortfall fault: a fan ramping toward the demand at the same rate, with the 5 s lag of the
   measured average. It never uses the measured speed. A fan that stays slower than expected, but over
-  `shortfall_ratio` of it, is not a fault: at the session's 0.75 up to 25 % less airflow than asked (0.6 by default: 40 %)
-  is left to the temperature limits, which do not depend on it.
+  `shortfall_ratio` of it, is not a fault: at the session's 0.75 up to 25 % fewer RPM than asked (0.6 by default: 40 %)
+  is left to the temperature limits, which do not depend on it. Stuck at the firmware's 1,910 RPM it is found only while
+  more than about 2,550 RPM is asked (about 50 C on the session curve).
 - **Unchanged:** thermal priority, hot, critical, floor, reading timeouts, write-safety, recovery, guard, probe and
   calibration code; the driver; the units. T6 criteria unchanged.
 - **Session curve:** a straight line 45 C 2,200 RPM to 70 C 4,017 RPM with `ema_tau_s` 30, in place of the steep
   65-70 C segment, which turned 1.7 C of reading noise into large target movement. The low end is 2,200 because the fan
   drifts under 2,000 (at 1,570-1,790 RPM the simulated drifting fan exceeds the 300 RPM median); the firmware itself runs
   1,910 at idle. A quieter low end would need its own qualification.
-- **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): fourteen fans
-  (the fitted response with +/-10 %, +20 % rate and end drift; a plain ramp with rate, skew, lag, jitter and drift
-  variations) at five fixed temperatures and two heat loops: all 98 within the T6 limits. The heat loops are
+- **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): fifteen fans
+  (the fitted response with +/-10 %, +20 % rate and end drift of 20 and 30 RPM/s; a plain ramp with rate, skew, lag, jitter and
+  drift variations) at ten plateaus from 44 to 69 C, a 62-68 C wave and two heat loops: all 195 within the T6 limits. One
+  exploratory case, 60 C with 5 s at 70 C every 2 min, mostly exceeds them (medians up to 470 RPM): thermal priority must surge
+  the fan each time. If the host does that at 30 W, T6 fails. The heat loops are
   illustrations only: assumed time constant, no power input, one noise seed; they do not predict the host's temperature.
   One extra step is 345-415 RPM peak to peak, so 30 s windows with a step exceed 300; T6 fails if half of them have one.
 
@@ -185,18 +195,18 @@ Mainline v7.0.14 (sha256 `703b92df...612`) plus a 15-line patch: unsafe paramete
   inhibited, guard healthy (`require_guard`, default true), CPU <= `start_max_c`, fan >= 800 RPM. Then one locked
   transaction: inhibit re-check, the one-use authorisation from `resume` (< 60 s, consumed, its nonce kept),
   `FanCtrlOvrd` Disabled with readback (failure is a fault), ownership `held`, manual mode, state 2. READY=1 only
-  after 15 s of consecutive readings >= max(800, 0.6 x state-2 RPM), a gap over 3 s between them restarting the
+  after 15 s of consecutive readings >= max(800, 0.6 (session: 0.75) x state-2 RPM), a gap over 3 s between them restarting the
   15 s; fault at 30 s. Each cycle's sensor timestamps are taken at each read's completion, and the cycle's checks
   and startup verification use the time the observation completed (integration uses the cycle start). A
   verifying reading must also be clearly the high state: at or above the EC-auto band (`high_min`) and the
   midpoint of the calibrated low and high speeds, so an ignored manual acquisition cannot verify. Observation
   ages are checked again before every operating write and after the cycle's writes (a blocking write that
   leaves them past their deadlines is a fault); the record carries `obs_mono`, the observation's completion.
-- **Each 1 s cycle** first advances the expected-speed filter and the held-state record over the interval just
+- **Each 1 s cycle** first advances the expected-speed filter over the interval just
   ended (also on cycles that may not write), then reads temperature, fan speed and `FanCtrlOvrd`; with any of them
   missing or invalid it makes no hardware write that cycle. Faults: temperature unreadable 3 s, fan speed 5 s,
   override 3 s, override Enabled, inhibit, 95 C, 88 C for 10 s, 2 zero readings, < 800 RPM for 3 s, measured
-  < 0.6 x expected for 20 s. Missing samples never clear a timer. The status record (every cycle) carries mode,
+  < 0.6 x expected for 20 s (0.75 in the session), 5 s without one complete valid cycle. Missing samples never clear a timer. The status record (every cycle) carries mode,
   this cycle's validity, override state, PID, InvocationID, the authorisation nonce and a CLOCK_MONOTONIC stamp.
 - **Modulation**: EMA tau 10 s on measured dt; curve clamped to the levels; slew 500 up / 50 down RPM/s; stepped
   mode hysteresis under half the separation; manual re-asserted every 30 s. If the override cannot be read under
@@ -429,8 +439,9 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   writers quiet, ownership released, full speed; `install.sh`; installed helper equals the reviewed file;
   pre-session config kept; inhibit exactly the one recorded reason, moved aside atomically and compared; MMIO
   zone recorded; caps exactly 30/30 W (sysfs and `rapl-check 30 30`); session config pinned in full (curve
-  45 -> 1,200, 70 -> 4,017, `ema_tau_s` 30; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
-  `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, ramp 335/3/0.4/220,
+  45 -> 2,200, 70 -> 4,017, `ema_tau_s` 30; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
+  `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, ramp 345 RPM/s with a 220 hold band and
+  3,650 high band, `tick_s` 1, shortfall 0.75 for 20 s, combined validity 5 s,
   thermal 70/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
   policy, current energy; the watcher started and its invocation recorded. The 24 files (controller, tests,
   install.sh and its DKMS input manifest, the five units, the session scripts and fixtures) are checked against the manifest exactly (no

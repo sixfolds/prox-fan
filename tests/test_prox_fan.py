@@ -373,8 +373,8 @@ class TestCurve(Base):
         c = self.ctl()
         self.authorise()
         c.start()
-        self.tick(c)
-        self.clock.t += 15  # stalled: the next satisfactory reading comes 16 s later
+        self.tick(c, 12)
+        self.clock.t += 4  # stalled: the next satisfactory reading comes 4 s later, 15 s after the first
         c.step()
         self.assertFalse(c.verified)
 
@@ -667,11 +667,87 @@ class TestRevision12(Base):
         self.assertEqual((c.cur_state, c.target), (1, 1000))
         self.assertLess(max(r[0] for r in rec[300:]), 1005)
 
-    def test_a_late_cycle_counts_the_state_it_held(self):
+    def test_high_targets_settle_despite_the_sinking_fan(self):
+        """Review 27 finding 210: 55 C, then 1 C more every 5 s to a plateau, on the session curve."""
+        for drift in (20.0, 30.0):
+            for plateau in (63, 64, 65, 66, 67, 68, 69):
+                with self.subTest(drift=drift, plateau=plateau):
+                    self.tearDown()
+                    self.setUp()
+                    self.hw.fan = RecordedFan(self.hw, self.clock, drift=drift)
+                    self.hw.temp_c = 55
+                    c, rec = self.started(curve=[[45, 2200], [70, 4000]], ema_tau_s=30, shortfall_ratio=0.75), []
+                    for i in range(1200):
+                        self.tick(c)
+                        if c.verified:
+                            rec.append((self.hw.firmware_rpm(), c.target))
+                            self.hw.temp_c = min(plateau, 55 + len(rec) // 5)
+                    worst, med, p95 = self.judge(rec)
+                    self.assertLessEqual(worst, 0.15)
+                    self.assertLessEqual(med, 60)
+
+    def test_high_band_has_hysteresis_and_is_what_is_expected(self):
+        c, _ = self.ramp_run(60, 100, cls=RecordedFan, curve=[[40, 1000], [80, 4000]])
+        seen = []
+        for want in (3640, 3655, 3560, 3545):
+            c.target = want
+            c.cfg["slew_up_rpm_s"] = c.cfg["slew_down_rpm_s"] = 0
+            self.tick(c)
+            seen.append((c.high_band, c.demand))
+        self.assertEqual(seen, [(False, 3640), (True, 4000), (True, 4000), (False, 3545)])
+
+    def test_pending_counts_the_time_each_state_really_held(self):
         c, _ = self.ramp_run(60, 100, cls=RecordedFan)
-        c.cur_state, c.held = 2, [-1, -1, -1]
-        c._advance(2.0)
-        self.assertEqual(c.held, [1, 1, -1])
+        a, b, d = pf.RAMP_PENDING
+        c.writes = [(-math.inf, 1)]
+        self.assertAlmostEqual(c._pending(100.0), 345 * (a + b + d))
+        c.writes = [(-math.inf, 1), (98.0, -1), (99.9, 1)]  # a late write: +1 only for the last 0.1 s
+        self.assertAlmostEqual(c._pending(100.0), 345 * (a * (0.1 - 0.9) - b + d))
+        self.assertAlmostEqual(c._pending(100.5), 345 * (a * (0.6 - 0.4) - b + d * (0.5 - 0.5)))
+
+    def test_a_late_write_is_dated_when_it_landed_and_the_state_then_held(self):
+        c, _ = self.ramp_run(60, 100, cls=RecordedFan)
+        real = self.hw.set_state
+
+        def slow(s):
+            self.clock.t += 0.9
+            real(s)
+        self.hw.set_state, n = slow, c.transitions
+        self.tick(c)
+        self.hw.set_state = real
+        self.assertEqual((c.transitions - n, c.writes[-1][0]), (1, self.clock.t))
+        self.clock.t += 0.1  # the next slot
+        c.step()
+        self.assertEqual(c.transitions - n, 1)  # not reversed after 0.1 s
+        self.tick(c)
+        self.assertEqual(c.transitions - n, 2)
+
+    def test_a_write_that_was_not_made_is_not_counted(self):
+        c, _ = self.ramp_run(60, 100, cls=RecordedFan)
+        before, reads, real = list(c.writes), [0], self.hw.get_ovr
+
+        def second_read_fails():
+            reads[0] += 1
+            if reads[0] == 2:
+                raise OSError("blip")
+            return real()
+        self.hw.get_ovr = second_read_fails
+        self.tick(c)
+        self.assertEqual((c.writes, c.valid), (before, False))
+
+    def test_a_late_success_does_not_clear_an_expired_deadline(self):
+        c, _ = self.ramp_run(60, 100, cls=RecordedFan)
+        for i in range(4):
+            self.hw.fail.clear()
+            self.hw.fail["temp" if i % 2 else "rpm"] = OSError("blip")
+            self.tick(c)
+        self.hw.fail.clear()
+        self.hw.events.clear()
+        self.clock.t += 0.5  # 5.5 s after the last valid cycle
+        with self.assertRaises(pf.Fault) as cm:
+            self.tick(c)
+        self.assertIn("no complete valid cycle", str(cm.exception))
+        self.assertEqual(self.hw.events, [])
 
     def test_different_readings_failing_in_turn_are_a_fault(self):
         c, _ = self.ramp_run(60, 100, cls=RecordedFan)
@@ -1075,6 +1151,39 @@ class TestRevision11(Base):
             time.sleep(0.01)
         self.assertEqual(bad.errors, 1)
 
+    def run_loop(self, ctl, statuses, **patches):
+        patches = dict(dict(in_unit=lambda u: True, load_config=lambda: cfg(cycle_log=False), Hw=lambda: self.hw,
+                            on_signals=lambda f: None, acquire_lock=lambda: None, identity=lambda hw: {},
+                            Controller=ctl, notify=lambda m: None, write_status=statuses.append,
+                            end_of_control=lambda hw, reason, failed: True), **patches)
+        for k, v in patches.items():
+            self.addCleanup(setattr, pf, k, getattr(pf, k))
+            setattr(pf, k, v)
+        self.assertEqual(pf.run(), pf.EXIT_STOPPED)
+
+    def test_run_skips_missed_slots(self):
+        starts, took, t0 = [], [0.1, 1.9, 0.1, 7.3, 0.1, 0.1], self.clock()
+
+        class Ctl:
+            verified = True
+
+            def __init__(self, *a):
+                pass
+
+            def start(self):
+                pass
+
+            def step(ctl):
+                if len(starts) == len(took):
+                    raise SystemExit
+                starts.append(round(self.clock() - t0, 3))
+                self.clock.t += took[len(starts) - 1]
+
+            def status(self):
+                return {"mode": "curve", "valid": True}
+        self.run_loop(Ctl, [])
+        self.assertEqual(starts, [1, 2, 4, 5, 13, 14])
+
     def test_run_continues_when_the_cycle_log_cannot_be_created(self):
         statuses, steps = [], {"n": 0}
 
@@ -1098,14 +1207,7 @@ class TestRevision11(Base):
         class NoLog:
             def __init__(self, *a, **kw):
                 raise RuntimeError("can't start new thread")
-        patches = dict(in_unit=lambda u: True, load_config=lambda: cfg(cycle_log=True), Hw=lambda: self.hw,
-                       on_signals=lambda f: None, acquire_lock=lambda: None, identity=lambda hw: {},
-                       Controller=Ctl, CycleLog=NoLog, sleep=lambda s: None, notify=lambda m: None,
-                       write_status=statuses.append, end_of_control=lambda hw, reason, failed: True)
-        for k, v in patches.items():
-            self.addCleanup(setattr, pf, k, getattr(pf, k))
-            setattr(pf, k, v)
-        self.assertEqual(pf.run(), pf.EXIT_STOPPED)
+        self.run_loop(Ctl, statuses, load_config=lambda: cfg(cycle_log=True), CycleLog=NoLog, sleep=lambda s: None)
         self.assertEqual(steps["n"], 4)
         self.assertEqual(len(statuses), 3)
         self.assertTrue(all(s.get("cycle_log_unavailable") is True for s in statuses))

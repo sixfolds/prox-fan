@@ -59,6 +59,7 @@ setup() {  # a fresh fixture: capped RAPL, full speed, a fresh guard, running co
     echo $GINV > $FX/root/prox-fan-evidence/guard-invocation.txt; echo $WINV > $FX/root/prox-fan-evidence/watch-invocation.txt
     echo $CINV > $FX/root/prox-fan-evidence/r11-last-controller-$GINV.txt
     echo $WINV > $F/winv; echo 20 > $F/watts; echo 0.01 > $F/realsleep
+    echo "kernel: dell_smm_hwmon: Forcing automatic/manual fan control commands 0x34a3/0x35a3" > $F/journal.kernel
     unit prox-fan-guard active $GINV $$; unit prox-fan active $CINV $$; unit r11-watch active $WINV 1
     echo "$WINV 500000" > $FX/run/r11-watch.hb
     fresh_guard
@@ -324,9 +325,11 @@ touch $FX/fake/fail.journal.unit; status 430; checkno "failed unit journal read 
 check "unit journal failure reported" grep -qx "journal read failed" $FX/out
 rm $FX/fake/fail.journal.unit; touch $FX/fake/fail.journal.kernel; status 430; checkno "failed kernel journal read fails" J
 check "kernel journal failure reported" grep -qx "kernel journal read failed" $FX/out
-rm $FX/fake/fail.journal.kernel; echo "x: SMM call took 600 ms" > $FX/fake/journal.kernel; status 430
+rm $FX/fake/fail.journal.kernel; cp $FX/fake/journal.kernel $FX/fake/k; echo "x: SMM call took 600 ms" >> $FX/fake/journal.kernel; status 430
 checkno "slow SMM call fails" J
-rm $FX/fake/journal.kernel; status 440; J; jr=$?
+check "and is counted" grep -qx "slow SMM calls since the driver load: 1" $FX/root/prox-fan-evidence/T6r11-summary.txt
+echo "other line" > $FX/fake/journal.kernel; status 430; checkno "a kernel journal without the driver load fails" J
+mv $FX/fake/k $FX/fake/journal.kernel; status 440; J; jr=$?
 check "log short of the boundary is incomplete (4)" [ $jr = 4 ]
 teardown
 
@@ -546,6 +549,31 @@ teardown
 setup; touch $FX/fake/hb.live $FX/fake/guard.live; echo 1 > $FX/fake/resume.rc
 checkno "a failed resume is refused" L resume_ok
 check "and leaves the pending record" grep -qx pending $FX/$LC
+teardown
+
+# T8c, then T8d's deliberate failed start (a new invocation), then T7's gate expires: T9 must follow T8d's
+setup; touch $FX/fake/hb.live $FX/fake/guard.live; DINV=dddddddddddddddddddddddddddddddd
+echo '{"ok": 1}' > $FX/etc/prox-fan.json; unit prox-fan inactive $CINV 0
+cat > $FX/fake/on_systemctl <<EOF
+#!/bin/bash
+D=$FX/fake/units/prox-fan
+case "\$1" in
+start) grep -qx pending $FX/$LC && touch $FX/fake/was-pending
+  echo failed > \$D/ActiveState; echo $DINV > \$D/InvocationID; echo exit-code > \$D/Result; echo 6 > \$D/ExecMainStatus
+  echo '{"mode": "stopped", "recovered": true, "by": "$DINV"}' > $FX/run/prox-fan/status.json
+  echo "recover: full speed verified (5600 RPM); release ok; FanCtrlOvrd True; OK" > $FX/fake/journal.inv.$DINV ;;
+reset-failed) echo inactive > \$D/ActiveState ;;
+esac
+exit 0
+EOF
+chmod +x $FX/fake/on_systemctl
+mv $FX/fake/bin/systemctl $FX/fake/bin/systemctl.real
+printf '#!/bin/bash\n%s/fake/bin/systemctl.real "$@"; r=$?; [ "$1" = start ] && exit 1; exit $r\n' $FX > $FX/fake/bin/systemctl; chmod +x $FX/fake/bin/systemctl
+bash $HERE/t8.sh d > $FX/out 2>&1; dr=$?
+check "T8d passes" [ $dr = 0 ]
+check "the record was pending during its start" [ -e $FX/fake/was-pending ]
+check "T8d's controller is recorded" grep -qx $DINV $FX/$LC
+check "T9 closes after T8d without another resume" T9 close_control
 teardown
 
 echo "== T9 capped period (monotonic)"

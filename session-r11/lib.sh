@@ -27,6 +27,13 @@ fan() { local d v; d=$(hwdir dell_smm) && v=$(cat $d/fan1_input 2>/dev/null) && 
 pkg() { local d v; d=$(hwdir coretemp) && v=$(cat $d/temp1_input 2>/dev/null) && num "$v" && [ $((10#$v)) -gt 0 ] && echo $((10#$v / 1000)); }
 uptime_cs() { local u r; read u r < $P/uptime || return 1; [[ $u =~ ^[0-9]+\.[0-9][0-9]$ ]] || return 1; u=${u/./}; echo $((10#$u)); }
 sess() { local g; g=$(cat $E/guard-invocation.txt) && inv_ok "$g" && echo "$g"; }  # this session: its guard invocation (start-r11.sh)
+slow_smm() {  # no slow SMM call since the driver was loaded: it warns once per load, so an earlier warning hides later ones
+  local n rc
+  journalctl -k -b --no-pager > $E/$1 || { echo "kernel journal read failed"; return 1; }
+  grep -q "dell_smm_hwmon: Forcing automatic/manual fan control commands" $E/$1 || { echo "kernel journal does not reach the driver load"; return 1; }
+  n=$(grep -c "SMM call took" $E/$1); rc=$?; [ $rc -le 1 ] && num "$n" || { echo "kernel journal not readable"; return 1; }
+  echo "slow SMM calls since the driver load: $n"; [ "$n" = 0 ]
+}
 last_ctl() { local g; g=$(sess) && echo "$E/r11-last-controller-$g.txt"; }  # never an earlier session's record
 inv_ok() { [[ ${1:-} =~ ^[0-9a-f]{32}$ ]]; }
 unit_state() { local s; s=$(systemctl show -p ActiveState --value "$1") && [ -n "$s" ] && echo "$s"; }

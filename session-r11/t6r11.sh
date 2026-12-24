@@ -23,10 +23,8 @@ judge() {  # $1 controller invocation; 0 pass, 1 fail, 4 incomplete; every evide
   [ $rc = 4 ] && { echo "cycle log never reached the boundary"; return 4; }
   [ $rc = 0 ] || return 1
   journalctl -u prox-fan --since "$SINCE" --no-pager > $E/T6r11-journal.txt || { echo "journal read failed"; return 1; }
-  journalctl -k --since "$SINCE" --no-pager > $E/T6r11-kernel.txt || { echo "kernel journal read failed"; return 1; }
-  kj=$(grep -c "SMM call took" $E/T6r11-kernel.txt); num "$kj" || { echo "kernel journal not readable"; return 1; }
-  echo "slow SMM calls since start: $kj" | tee -a $E/T6r11-summary.txt || return 1
-  [ "$kj" = 0 ]
+  kj=$(slow_smm T6r11-kernel.txt); rc=$?
+  echo "$kj" | tee -a $E/T6r11-summary.txt && [ $rc = 0 ]
 }
 
 main() {

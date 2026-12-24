@@ -56,6 +56,7 @@ d) [ "$(unit_state prox-fan)" = active ] && die "controller running"
    trap 'restore_cfg; die "signal"' INT TERM HUP
    trap 'restore_cfg; _on_exit' EXIT
    pre=$(systemctl show -p InvocationID --value $SV) || die "unit query"
+   lc=$(last_ctl) && echo pending > "$lc" || die "cannot record the start"  # T9 must not take T8c's controller for this one
    echo '{"levels": "broken"' > $CFG || die "write broken config"
    systemctl start $SV; src=$?; echo "start exit $src (failure expected)"
    wait_end || die "start did not end"
@@ -67,6 +68,7 @@ d) [ "$(unit_state prox-fan)" = active ] && die "controller running"
    journalctl _SYSTEMD_INVOCATION_ID=$inv --no-pager > $E/T8d-r11-journal.txt || die "journal read"
    grep -qx 'Result=exit-code' $E/T8d-r11-unit.txt && grep -qx 'ExecMainStatus=6' $E/T8d-r11-unit.txt || die "not ended with status 6"
    ended_clean "$inv"
+   echo "$inv" > "$lc" || die "cannot record the controller invocation"
    systemctl reset-failed $SV || die "reset-failed"
    s=$(unit_state prox-fan) && [ "$s" = inactive ] || die "unit not inactive after reset-failed (${s:-unknown})"
    prox-fan validate || die "config not valid after restore" ;;

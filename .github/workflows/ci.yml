@@ -78,7 +78,8 @@ jobs:
         run: |
           set -o pipefail
           python3 session-r11/rampsim.py | grep '|' | tee rampsim-ci.txt
-          [ "$(grep -c . rampsim-ci.txt)" = 99 ]  # header and 7 x 14 cases
+          [ "$(grep -c . rampsim-ci.txt)" = 211 ]  # header and 14 x 15 cases
+          [ "$(grep -v exploratory rampsim-ci.txt | grep -c '| PASS$')" = 195 ]  # every qualification case
           rc=0; grep -q FAULT rampsim-ci.txt || rc=$?
           [ $rc = 1 ] || { echo "a simulated run ended in a fault (or grep failed: $rc)"; exit 1; }
       - uses: actions/upload-artifact@v4

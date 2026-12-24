@@ -15,7 +15,7 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
   passing with revisions 10 and 11. Installed on the host 2026-12-24 with the
   operator's yes; `fan` and `fan settings` read the real hardware correctly with revision 10 (reviews 22-24). No `fan set` until the supervised session is complete.
-- **Offline results (review 26 fixes):** 170 controller tests, 21 session helper tests, 135 script fixture
+- **Offline results (review 27 fixes):** 176 controller tests, 21 session helper tests, 141 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
   totals. The earlier intermittent workstation failures were the fake guard record ageing in real time; fixed in
@@ -63,9 +63,10 @@ is a real qualification attempt that may fail.
 
 ## Fan-model simulation (revision 12, session settings)
 
-Fourteen fans (the response fitted to the records and a plain ramp, each with variations) at five fixed temperatures
-and two assumed heat loops: 98 of 98 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
-at most 168 RPM (limit 300), p95 at most 480 (limit 600). The heat loops are illustrations, not predictions. `session-r11/rampsim.py`.
+Fifteen fans (the response fitted to the records and a plain ramp, each with variations) at ten plateaus from 44 to 69 C,
+a 62-68 C wave and two assumed heat loops: 195 of 195 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
+at most 170 RPM (limit 300), p95 at most 524 (limit 600). The heat loops are illustrations, not predictions. An
+exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: thermal priority must surge the fan. `session-r11/rampsim.py`.
 
 ## Review rounds
 
@@ -89,6 +90,7 @@ at most 168 RPM (limit 300), p95 at most 480 (limit 600). The heat loops are ill
 | 23 | APPROVE WITH CONDITIONS | `fan` fixes confirmed; queued-start race and one status wording left |
 | 25 | CHANGES REQUIRED | close script after the T6 fault: two defects, fixed as given; the close then passed |
 | 26 | CHANGES REQUIRED | revision 12's first draft: its speed estimate mistimed the fan and could swing for ever; shortfall ratio, combined reading deadline, tests, session records |
+| 27 | CHANGES REQUIRED | estimate confirmed; the fan sinks near the top and would be stepped up for ever; deadline, late writes, T8d record, slow-SMM check |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

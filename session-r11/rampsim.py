@@ -14,7 +14,8 @@ SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 2200], [70, 4017]], 
 FANS = {"identified": {}, "25 % slower": {"up": 250, "down": 250}, "25 % faster": {"up": 420, "down": 420},
         "up 23 % over down": {"up": 370, "down": 300}, "down 23 % over up": {"up": 300, "down": 370},
         "lag 2 s": {"lag": 2}, "lag 5 s": {"lag": 5}, "rate jitter 15 % per tick": {"jit": 0.15}, "drifts up 40 RPM/s under 2,000": {"low": 40}}
-RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, 10 % slower": {"scale": 0.9},
+TEMPS = (44, 48, 52, 58, 64, 65, 66, 67, 68, 69, "62-68 wave", "60, 70 for 5 s (exploratory)", "loop", "cool loop")
+RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, end drift 20": {"drift": 20}, "recorded, 10 % slower": {"scale": 0.9},
             "recorded, 10 % faster": {"scale": 1.1}, "recorded, 20 % faster": {"scale": 1.2}}
 
 
@@ -45,9 +46,16 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
         s.hw.state_rpm = {1: 1188, 2: 4017}
         f = s.hw.fan = cls(s.hw, s.clock, lo=1070.0, hi=4017.0, start=4017.0, **fan)
         rng, heat = random.Random(5), [48.0]
-        s.hw.temp_c = (lambda: float(round(heat[0] + rng.gauss(0, 1.7)))) if isinstance(temp, str) else temp
+        s.hw.temp_c = lambda: float(round(heat[0] + rng.gauss(0, 1.7)))
         c, rec = s.started(**dict(SESSION, **over)), []
         while len(rec) <= secs:
+            n = len(rec)
+            if not isinstance(temp, str):
+                s.hw.temp_c = min(temp, 55 + n // 5)  # from the 55 C gate up to a plateau, 1 C every 5 s
+            elif temp == "62-68 wave":  # across the start and end of the high band, 5 min period
+                s.hw.temp_c = float(round(65 + 3 * math.sin(n * math.tau / 300)))
+            elif temp == "60, 70 for 5 s (exploratory)":  # thermal priority every 2 min: it must surge, so no T6 pass is expected
+                s.hw.temp_c = 70.0 if n % 120 >= 115 else 60.0
             try:
                 s.tick(c)
             except pf.Fault as e:
@@ -69,7 +77,7 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
 
 if __name__ == "__main__":
     print("temperature | fan | mean target | mean fan | worst 5-min | 30 s p2p median | p95 | thermal-priority s | max C | limits")
-    for temp in (44, 48, 52, 58, 64, "loop", "cool loop"):
+    for temp in TEMPS:
         for cls, fans in ((T.RecordedFan, RECORDED), (JitterFan, FANS)):
             for name, fan in fans.items():
                 print(f"{temp} | {name} | {run(temp, fan, cls=cls)}", flush=True)

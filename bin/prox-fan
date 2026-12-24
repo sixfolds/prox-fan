@@ -94,6 +94,8 @@ DEFAULTS = {
     # the fan's response, identified from the 2026-12-24 records of T6 and T6r11 (SCOPE.md revision 12)
     "ramp_rpm_s": 345,              # change of speed that one second of a state causes, up in state 2, down in state 1
     "ramp_hold_rpm": 220,           # a held speed this near the target is kept: no step for a small target change
+    "ramp_high_rpm": 3650,          # from this target up the top state is held (until 100 RPM lower): near the top the
+                                    # fan sinks while the states alternate, and correcting that would never end
     "step_hyst_rpm": 100,
     "min_safe_rpm": 800,
     "slew_up_rpm_s": 500,
@@ -146,9 +148,10 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "calib_high_match": (0.05, 0.3, False), "guard_abort_c": (60, 90, False), "guard_rise_c_s": (0.5, 10, False),
     "guard_rise_min_c": (40, 90, False), "guard_min_rpm": (300, 2000, False), "guard_min_rpm_s": (2, 30, False),
     "valid_timeout_s": (3, 30, False), "ramp_rpm_s": (200, 600, False), "ramp_hold_rpm": (0, 1000, False),
+    "ramp_high_rpm": (1000, 10000, False),
     "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
 }
-RAMP_PENDING = (0.736, 0.183, 0.026)  # share of ramp_rpm_s that a command 1, 2 and 3 s old has still to deliver (T6 fit)
+RAMP_PENDING = (0.736, 0.183, 0.026)  # share of ramp_rpm_s still to come from the state held 0-1, 1-2, 2-3 s ago (T6 fit)
 CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
 EXPERIMENT_RUNTIME_S = 240  # RuntimeMaxSec of prox-fan-probe/-calibrate.service
 EXPERIMENT_MARGIN_S = 40
@@ -886,8 +889,10 @@ class Controller:
         self.idx, self.transitions = 1, 0
         self.th_high, self.th_low_since, self.th_low_last = False, None, None
         self.cur_state = self.pos = self.exp_ramp = self.exp_ema = None
-        self.held = [1] * len(RAMP_PENDING)  # +1 state 2, -1 state 1, each past second, newest first
+        self.writes = [(-math.inf, 1)]  # successful state changes: (time, +1 state 2 / -1 state 1), newest last
+        self.high_band = False
         self.started_at = self.manual_at = None
+        self.valid_at = now
 
     def start(self, auth_max_age_s=60):
         """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
@@ -972,11 +977,8 @@ class Controller:
 
     def step(self):
         self._cycle()
-        now = clock()
         if self.valid:
-            self.valid_at = now
-        elif now - self.valid_at >= self.cfg["valid_timeout_s"]:  # different readings failing in turn pass their own deadlines
-            raise Fault("no complete valid cycle")
+            self.valid_at = clock()  # only here, after every deadline check of the cycle
 
     def _cycle(self):
         now = clock()
@@ -1002,8 +1004,7 @@ class Controller:
                 return
             self.manual_at = now
             if st != self.cur_state:
-                self.cur_state = st
-                self.transitions += 1
+                self._changed(st)
         self._modulate(dt)
         self._check_ages(clock())  # a blocking write must not leave stale observations behind a valid record
 
@@ -1021,14 +1022,26 @@ class Controller:
         return False
 
     def _advance(self, dt):
-        """Over the interval just ended, whether or not this cycle may write: the state that held, and the
-        expected speed, which is what a healthy fan reaches while ramping toward the demand that held.
+        """Over the interval just ended, whether or not this cycle may write: the expected speed, which is what a healthy fan reaches while ramping toward the demand that held.
         The expected speed never uses the measured one, so a fan that does not follow is still a shortfall."""
         r = self.cfg["ramp_rpm_s"] * dt
-        n = max(1, min(len(self.held), round(dt / self.cfg["tick_s"])))  # a late cycle held its state for longer
-        self.held = ([1 if self.cur_state == self.levels[1][0] else -1] * n + self.held)[:len(self.held)]
         self.exp_ramp += max(-r, min(r, self.demand - self.exp_ramp))
         self.exp_ema += (self.exp_ramp - self.exp_ema) * (1 - math.exp(-dt / 5.0))
+
+    def _changed(self, state):
+        """After a successful write of another state."""
+        self.cur_state = state
+        self.transitions += 1
+        self.writes = self.writes[-9:] + [(clock(), 1 if state == self.levels[1][0] else -1)]
+
+    def _pending(self, at):
+        """RPM still to come at time `at` from the states held in the last 3 s, by the times they were written."""
+        total, end = 0.0, at
+        for t, sign in reversed(self.writes):
+            for k, share in enumerate(RAMP_PENDING):  # the part of the second k..k+1 s ago in which this state held
+                total += share * sign * max(0.0, min(end, at - k) - max(t, at - k - 1))
+            end = t
+        return total * self.cfg["ramp_rpm_s"]
 
     def _read(self, now, dt):
         c, valid = self.cfg, True
@@ -1044,7 +1057,7 @@ class Controller:
             self.rpm_ok_at = clock()
             k = 1 - math.exp(-dt / 5.0)
             self.meas_ema = self.rpm if self.meas_ema is None else self.meas_ema + (self.rpm - self.meas_ema) * k
-            self.pos = self.rpm + c["ramp_rpm_s"] * sum(a * u for a, u in zip(RAMP_PENDING, self.held))
+            self.pos = self.rpm + self._pending(self.rpm_ok_at)
         except (OSError, ValueError, RuntimeError):
             self.rpm, valid = None, False
         try:
@@ -1065,6 +1078,8 @@ class Controller:
             raise Fault("fan speed unreadable")
         if now - self.ovr_ok_at >= c["ovr_timeout_s"]:
             raise Fault("FanCtrlOvrd unreadable")
+        if now - self.valid_at >= c["valid_timeout_s"]:  # different readings failing in turn pass the deadlines above
+            raise Fault("no complete valid cycle")
         if not self.verified and now - self.started_at >= 2 * c["manual_verify_s"]:
             raise Fault(f"top state not verified ({self.rpm} RPM)")
 
@@ -1120,7 +1135,8 @@ class Controller:
             self.target = max(self.target - c["slew_down_rpm_s"] * dt,
                               min(self.target + c["slew_up_rpm_s"] * dt, want))
         tgt = self.target
-        if self.th_high:  # thermal priority: the top state at once
+        self.high_band = c["modulation"] == "ramp" and tgt >= c["ramp_high_rpm"] - (100 if self.high_band else 0)
+        if self.th_high or self.high_band:  # thermal priority, or a target near the top: the top state
             state, self.demand = hi
         elif c["modulation"] == "step":
             h, mid = c["step_hyst_rpm"], (lo[1] + hi[1]) / 2
@@ -1138,10 +1154,11 @@ class Controller:
             else:
                 state = hi[0] if tgt >= hi[1] or (tgt > lo[1] and self.pos < tgt) else lo[0]
         if state != self.cur_state:
+            if not self.th_high and clock() - self.writes[-1][0] < 0.5 * c["tick_s"]:
+                return  # the last write came late: a state is held long enough to count, corrected next cycle
             if not self._write(lambda: self.hw.set_state(state)):
                 return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what the ramp follows
-            self.cur_state = state
-            self.transitions += 1
+            self._changed(state)
 
     def _thermal(self, now=None):
         """Raw temperature at or above thermal_high_c sets high; it clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
@@ -1289,11 +1306,10 @@ def run():
                     cl_failed = True
             while True:
                 next_t += cfg["tick_s"]
-                delay = next_t - clock()
-                if delay > 0:
-                    sleep(delay)
-                elif delay < -5 * cfg["tick_s"]:
-                    next_t = clock()  # resynchronise after a long stall
+                late = clock() - next_t
+                if late > 0:  # missed slots are skipped, never made up by cycles back to back
+                    next_t += math.ceil(late / cfg["tick_s"]) * cfg["tick_s"]
+                sleep(max(0.0, next_t - clock()))
                 ctl.step()
                 st = ctl.status()
                 if cl is not None:
