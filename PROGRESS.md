@@ -65,6 +65,7 @@ is a real qualification attempt that may fail.
 | 21 | APPROVE WITH CONDITIONS | preflight may go to the operator; supervised session after its own approval and entry checks |
 | 22 | APPROVE WITH CONDITIONS | `fan` command only: status may be used once installed; concurrent and racing changes, status age, uninstall ownership |
 | 23 | APPROVE WITH CONDITIONS | `fan` fixes confirmed; queued-start race and one status wording left |
+| 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions
 
