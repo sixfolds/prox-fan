@@ -8,7 +8,9 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   full speed (about 5,600 RPM); nothing of this project is running.
 - **In progress:** revision 11 (second commit onward): measured-speed feedback, thermal priority, write safety,
   telemetry, and a rebuilt supervised test session.
-- **Last review:** review 20, CHANGES REQUIRED, no P0 (findings 199-201). Fixes made; review 21 next.
+- **Last review:** review 21, APPROVE WITH CONDITIONS: the watcher preflight (`session-r11/preflight.sh`, sha256
+  5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) may be put to the operator; no further offline
+  correction round is required. The supervised session still needs its own approval and entry conditions.
 - **Offline results (review 20 fixes):** 159 controller tests, 21 session helper tests, 128 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
@@ -56,6 +58,7 @@ is a real qualification attempt that may fail.
 | 18 | CHANGES REQUIRED | handback carried loss, cooling vs other reading failures, test hardening; preflight script cleanup, state, quiescence and termination evidence |
 | 19 | CHANGES REQUIRED | approved the T6 close procedure; preflight interruption and quiescence, PL1 sample at injection |
 | 20 | CHANGES REQUIRED | preflight cleanup must keep the stop hook on any contradictory manager evidence; heartbeat record; grep status |
+| 21 | APPROVE WITH CONDITIONS | preflight may go to the operator; supervised session after its own approval and entry checks |
 
 ## Decisions
 
@@ -65,8 +68,7 @@ is a real qualification attempt that may fail.
 
 ## Next
 
-1. Review 21 of the review-20 fixes (199-201) and the revised preflight script.
-2. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
-   operator's yes).
+1. The protected preflight on the host proving the watcher's systemd watchdog and stop hook (needs the
+   operator's yes; hash checked on the host first).
 3. The supervised session: start, T6 (30 min, attended listening), T8a-d, T7, T9.
 4. Results recorded here.
