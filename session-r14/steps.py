@@ -1317,7 +1317,7 @@ def hashes():
 def step(a):
     """One step, with its verdict written last."""
     global D
-    name, code, final = label(a), 0, None
+    name, code, final, D = label(a), 0, None, None
     why = missing(a)
     D = f"{E}/{len(glob.glob(f'{E}/[0-9][0-9][0-9]-*')) + 1:03d}-{name}"
     try:
