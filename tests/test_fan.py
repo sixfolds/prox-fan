@@ -248,16 +248,18 @@ class FanTest(unittest.TestCase):
             return real(*args, **kw)
 
         def act(name, rc=0):
-            def f(hw=None):
+            def f(hw):
                 calls.append((name,))
                 if isinstance(rc, Exception):
                     raise rc
                 return rc
             return f
         now = [0.0]
-        fakes = dict(systemctl=systemctl, guard_healthy=lambda inv=None: over.get("healthy", True), resume=act("resume", over.get("resume", 0)),
-                     guard_disarm=act("disarm", over.get("disarm", 0)), clock=lambda: now[0],
-                     sleep=lambda s: now.__setitem__(0, now[0] + s), Hw=FakeHw)
+        fakes = dict(systemctl=systemctl, guard_healthy=lambda inv=None: over.get("healthy", True), _resume=act("resume", over.get("resume", 0)),
+                     _guard_disarm=act("disarm", over.get("disarm", 0)), recover=act("recover", over.get("recover", True)),
+                     qualify=lambda *a: over.get("why", []), identity=lambda hw: {}, load_ok=lambda: over.get("load_ok", 0),
+                     writers_quiet=lambda: over.get("quiet", True), clock=lambda: now[0],
+                     sleep=lambda s: now.__setitem__(0, now[0] + s), Hw=over.get("hw", FakeHw))
         for k, v in fakes.items():
             self.addCleanup(setattr, pf, k, getattr(pf, k))
             setattr(pf, k, v)
@@ -281,8 +283,11 @@ class FanTest(unittest.TestCase):
 
     def test_on_again_after_heat_uses_the_running_guard(self):
         pf.write_json_atomic(pf.CONF, pf.everyday(pf.load_config(pf.CONF)))
-        pf.write_json_atomic(pf.YIELD, {"reason": "critical 96C", "time": "T"})
+        end = {"invocation": "INV", "end": 8, "reason": "critical 96C", "time": "T"}
+        pf.write_json_atomic(pf.EVERYDAY_RUN, end)
         self.units = ["prox-fan-guard.service"]
+        self.assertNotIn("since heat", self.status())  # its recovery was not confirmed
+        pf.write_json_atomic(pf.EVERYDAY_RUN, dict(end, confirmed=True))
         self.assertIn("since heat at T UTC (critical 96C); `fan on`", self.status())
         calls = self.switch()
         self.assertEqual(self.run_fan("on")[0], 0)
@@ -311,6 +316,66 @@ class FanTest(unittest.TestCase):
                 calls = self.switch(**over)
                 self.assertEqual(self.run_fan("on")[0], 1)
                 self.assertNotIn(("resume",), calls)
+
+    def test_on_checks_everything_before_it_changes_anything(self):
+        class Hot(FakeHw):
+            def temp(self):
+                return 90.0
+
+        class Slow(FakeHw):
+            def rpm(self):
+                return 1900
+
+        class Off(FakeHw):
+            ovr = False
+        for text, over in (("no calibration of this boot", {"why": ["no calibration of this boot"]}), ("CPU at 90 C", {"hw": Hot}),
+                           ("does not hold", {"hw": Slow}), ("does not hold", {"hw": Off})):
+            with self.subTest(over):
+                calls = self.switch(**over)
+                self.refused(text, "on")  # the config is unchanged
+                self.assertEqual(calls, [])
+
+    def test_already_on_only_for_the_verified_everyday_curve(self):
+        self.units = ["prox-fan.service", "prox-fan-guard.service"]
+        calls = self.switch()
+        self.refused("not as the verified everyday curve", "on")  # the test configuration runs
+        everyday = pf.everyday(pf.load_config(pf.CONF))
+        pf.write_json_atomic(pf.CONF, everyday)
+        pf.write_json_atomic(pf.STATUS, {"policy": "other"})
+        self.assertEqual(self.run_fan("on")[0], 1)
+        pf.write_json_atomic(pf.STATUS, {"policy": pf.policy(pf.load_config(pf.CONF))})
+        rc, out = self.run_fan("on")
+        self.assertEqual((rc, calls), (0, []), out)
+        self.assertIn("already on", out)
+        self.switch(load_ok=1)  # starting, ending, not valid or without a healthy guard
+        self.assertEqual(self.run_fan("on")[0], 1)
+        self.units, self.jobs = [], ["prox-fan.service"]
+        self.assertEqual(self.run_fan("on")[0], 1)
+        self.assertEqual(calls, [])
+
+    def test_off_with_nothing_running_still_verifies_full_speed(self):
+        calls = self.switch()
+        rc, out = self.run_fan("off")
+        self.assertEqual((rc, calls), (0, [("recover",)]), out)
+        for over in ({"recover": False}, {"quiet": False}):
+            with self.subTest(over):
+                self.switch(**over)
+                rc, out = self.run_fan("off")
+                self.assertEqual(rc, 1)
+                self.assertIn("NOT verified", out)
+
+    @unittest.skipIf(os.name == "nt", "flock is POSIX only")
+    def test_on_and_off_exclude_each_other_from_the_first_look(self):
+        calls = self.switch()
+        with pf.admission():
+            self.refused("another start or stop", "on")
+            self.refused("another start or stop", "off")
+        self.assertEqual(calls, [])
+
+    def test_status_while_it_ends(self):
+        self.units = ["prox-fan.service"]
+        pf.write_json_atomic(pf.STATUS, {"mode": "ending", "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic()})
+        self.assertIn("ending, going to full speed (critical 96C)", self.status())
 
     def test_off_stops_the_curve_then_the_guard(self):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]

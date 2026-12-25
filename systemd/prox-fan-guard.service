@@ -4,11 +4,14 @@ Description=prox-fan test guard (independent abort on heat, fast rise, low or un
 [Service]
 Type=notify
 NotifyAccess=main
+# Emergency power caps are verified in the MSR too.
+ExecStartPre=-/sbin/modprobe msr
 ExecStart=/usr/local/sbin/prox-fan guard
 # abort() pings the watchdog around every blocking step and sleep. Hardware and filesystem calls have no
 # enforced bound: one blocking past 20 s ends in the watchdog kill, and ExecStopPost runs abort.
 WatchdogSec=20
-TimeoutStartSec=20
+# Longer than the 30 s an everyday guard gives full speed to appear.
+TimeoutStartSec=45
 TimeoutAbortSec=10
 # A clean exit 0 only follows `prox-fan guard-disarm` for this invocation; only then is the disarm
 # acknowledged. Any other end (or a failed acknowledgement) aborts the test.

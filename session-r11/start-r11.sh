@@ -6,7 +6,7 @@
 STEP=START; . /root/r11/lib.sh; arm
 PF=/root/prox-fan
 cd $PF || die "no $PF"
-FILES="/root/prox-fan/bin/prox-fan /root/prox-fan/tests/test_prox_fan.py /root/prox-fan/install.sh /root/prox-fan/SHA256SUMS
+FILES="/root/prox-fan/bin/prox-fan /root/prox-fan/bin/fan /root/prox-fan/tests/test_fan.py /root/prox-fan/tests/test_prox_fan.py /root/prox-fan/install.sh /root/prox-fan/SHA256SUMS
 /root/prox-fan/systemd/prox-fan.service /root/prox-fan/systemd/prox-fan-guard.service
 /root/prox-fan/systemd/prox-fan-load@.service /root/prox-fan/systemd/prox-fan-probe.service
 /root/prox-fan/systemd/prox-fan-calibrate.service /root/r11/watch-post.sh /root/r11/caps.sh /root/r11/lib.sh
@@ -16,13 +16,15 @@ FILES="/root/prox-fan/bin/prox-fan /root/prox-fan/tests/test_prox_fan.py /root/p
 [ "$(awk '{print $2}' $R/SHA256SUMS.session | sort)" = "$(echo $FILES | tr ' ' '\n' | sort)" ] || die "manifest file set differs"
 sha256sum --strict --quiet -c $R/SHA256SUMS.session || die "files differ from the reviewed hashes"
 python3 -m unittest tests/test_prox_fan.py > $E/T0r11-unittest.txt 2>&1 || { tail -5 $E/T0r11-unittest.txt; die "unit tests"; }
+python3 -m unittest tests/test_fan.py > $E/T0r11-fan.txt 2>&1 || { tail -5 $E/T0r11-fan.txt; die "fan command tests"; }
 (cd $R && python3 -m unittest test_r11.py) > $E/T0r11-r11py.txt 2>&1 || { tail -5 $E/T0r11-r11py.txt; die "r11.py tests"; }
 bash $R/test_lib.sh > $E/T0r11-scripts.txt 2>&1 || { tail -5 $E/T0r11-scripts.txt; die "script fixture tests"; }
 tail -1 $E/T0r11-unittest.txt; tail -1 $E/T0r11-r11py.txt; tail -1 $E/T0r11-scripts.txt
-grep -q skipped $E/T0r11-unittest.txt $E/T0r11-r11py.txt; rc=$?; [ $rc = 1 ] || die "tests skipped on prox (or the check failed: $rc)"
+grep -q skipped $E/T0r11-unittest.txt $E/T0r11-fan.txt $E/T0r11-r11py.txt; rc=$?; [ $rc = 1 ] || die "tests skipped on prox (or the check failed: $rc)"
 grep -Eqx '([0-9]+) of \1 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixture summary"
 # the exact totals of the reviewed revision (CI and the workstation ran the same files)
-grep -Eq '^Ran 223 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 223 run, all OK"
+grep -Eq '^Ran 254 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 254 run, all OK"
+grep -Eq '^Ran 29 tests in ' $E/T0r11-fan.txt && grep -qx OK $E/T0r11-fan.txt || die "fan command tests: not 29 run, all OK"
 grep -Eq '^Ran 21 tests in ' $E/T0r11-r11py.txt && grep -qx OK $E/T0r11-r11py.txt || die "helper tests: not 21 run, all OK"
 grep -qx '150 of 150 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixtures: not 150 of 150"
 cmp -s $E/T2b-rapl-pre-write.json $R/fixtures/T2b-rapl-pre-write.json || die "T2b record differs from the reviewed copy"
@@ -37,6 +39,7 @@ prox-fan owner-ok || die "ownership not released"
 [ -e $X/var/lib/prox-fan/handback-failed ] && die "handback-failed exists"
 fullspeed || die "full speed not verified"
 bash install.sh > $E/T0r11-install.txt 2>&1 || { tail -5 $E/T0r11-install.txt; die "install.sh"; }
+cmp -s bin/fan /usr/local/sbin/fan || die "installed fan command differs from the reviewed file"
 cmp -s bin/prox-fan /usr/local/sbin/prox-fan || die "installed helper differs from the reviewed file"
 echo "installed $(sha256sum /usr/local/sbin/prox-fan | cut -c1-16)"
 prox-fan validate || die "validate (qualify) before the session"
@@ -49,7 +52,7 @@ caps_ok || die "caps not 30/30 W as recorded after caps.sh"
 python3 - <<'PY' || die "session configuration"
 import json
 c = json.load(open("/etc/prox-fan.json"))
-c.update(curve=[[45, 2200], [70, 4017]], ema_tau_s=30, require_guard=True, start_max_c=65, hot_c=70,
+c.update(heat_yields=False, curve=[[45, 2200], [70, 4017]], ema_tau_s=30, require_guard=True, start_max_c=65, hot_c=70,
          hot_hold_s=10, crit_c=80, guard_abort_c=85, guard_rise_min_c=75, guard_max_w=35, modulation="ramp",
          ramp_rpm_s=345, ramp_hold_rpm=220, ramp_high_rpm=3650, shortfall_ratio=0.75, shortfall_s=20, valid_timeout_s=5, thermal_high_c=70, thermal_enter_n=2, thermal_release_c=67,
          thermal_release_s=5, cycle_log=True)

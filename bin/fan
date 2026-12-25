@@ -109,11 +109,13 @@ def status(hw=None):
         elif "prox-fan.service" not in units:
             control = "off; " + {True: "the BIOS override holds the fan at full speed",
                                  False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]
-            y = attempt(lambda: pf.read_json(pf.YIELD))
-            if y:
+            y = attempt(lambda: pf.read_json(pf.EVERYDAY_RUN))
+            if y and y.get("confirmed") is True:  # never a reason whose recovery was not verified
                 control += f"\n             since heat at {y.get('time')} UTC ({y.get('reason')}); `fan on` turns it on again"
         elif ctl is None:
             control = "STALE: running, but not reporting"
+        elif ctl.get("mode") == "ending":
+            control = f"ending, going to full speed ({ctl.get('reason')})"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
         elif ctl.get("valid") is not True:
@@ -183,25 +185,37 @@ def save(raw):
         pf.remove(new)
 
 
-def turn_on():
+def turn_on(hw):
     if os.path.exists(pf.INHIBIT):
         raise ValueError("blocked until reviewed; `fan` shows the reason")
     units = running()
     if units is None:
         raise ValueError("systemd did not answer; nothing started")
-    if "prox-fan.service" in units:
-        print("The fan curve is already on.")
-        return 0
     with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
         cfg = pf.load_config(pf.CONF)
+        if any(u.startswith("prox-fan.service") for u in units):
+            if (cfg["heat_yields"] and pf.load_ok() == 0
+                    and attempt(lambda: pf.read_json(pf.STATUS)["policy"]) == pf.policy(cfg)):
+                print("The fan curve is already on.")
+                return 0
+            raise ValueError("prox-fan is running, but not as the verified everyday curve; `fan` shows the state")
+        # everything that would refuse the start, before the config is changed or a guard is started
         if cfg["levels"] is None:
             raise ValueError("the fan is not calibrated")
+        why = pf.qualify(hw, cfg, pf.identity(hw))
+        if why:
+            raise ValueError("; ".join(why))
+        t = hw.temp()
+        if t > pf.everyday(cfg)["start_max_c"] - 10:
+            raise ValueError(f"CPU at {t:.0f} C; wait until it is at or under {pf.everyday(cfg)['start_max_c'] - 10} C")
+        if not (pf.wait_rpm(hw, pf.FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True):
+            raise ValueError("the BIOS does not hold the fan at full speed; `prox-fan restore` first")
         if not cfg["heat_yields"]:
             check_idle()
             save(pf.everyday(cfg))
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
-        r = pf.systemctl("start", "prox-fan-guard.service", timeout=30)
+        r = pf.systemctl("start", "prox-fan-guard.service", timeout=60)
         if r is None or r.returncode != 0:
             raise ValueError("the guard did not start; the curve stays off")
     end = pf.clock() + 15
@@ -209,13 +223,13 @@ def turn_on():
         if pf.clock() >= end:
             raise ValueError("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
-    if pf.resume() != 0:
+    if pf._resume(hw) != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
     print("The fan curve is on.")
     return 0
 
 
-def turn_off():
+def turn_off(hw):
     units = running()
     if units is None:
         raise ValueError("systemd did not answer; nothing stopped")
@@ -223,10 +237,12 @@ def turn_off():
         r = pf.systemctl("stop", "prox-fan.service", timeout=100)
         if r is None or r.returncode != 0:
             raise ValueError("the curve did not stop cleanly; the guard stays on")
-    if any(u.startswith("prox-fan-guard.service") for u in units) and pf.guard_disarm() != 0:
-        raise ValueError("the guard did not end cleanly; `fan` shows the state")
-    print("The fan curve is off; the BIOS holds the fan at full speed." if attempt(pf.Hw().get_ovr) is True
-          else "The fan curve is off, but the BIOS override does NOT read Enabled.")
+    if any(u.startswith("prox-fan-guard.service") for u in units):
+        if pf._guard_disarm(hw) != 0:  # verifies full speed itself
+            raise ValueError("the guard did not end cleanly; `fan` shows the state")
+    elif not pf.writers_quiet() or not pf.recover(hw):
+        raise ValueError("full speed is NOT verified; `fan` shows the state")
+    print("The fan curve is off; the fan is at full speed.")
     return 0
 
 
@@ -251,7 +267,8 @@ def main(argv):
         if cmd == "status" and not args:
             return status()
         if cmd in ("on", "off") and not args:
-            return turn_on() if cmd == "on" else turn_off()
+            with pf.admission():  # the whole command: no other start or stop in between
+                return turn_on(pf.Hw()) if cmd == "on" else turn_off(pf.Hw())
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:

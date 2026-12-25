@@ -144,7 +144,7 @@ The operator's rule stands: heat never lowers power, the fan answers it.
 
 **What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
 until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
-controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237).
+controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); review 32 read the code and required more (240-256), built since.
 
 **Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
 would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator
@@ -154,34 +154,47 @@ may still ask for it; nothing below stands in its way.
    (45 C 2,200 RPM to 70 C the calibrated top, `ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
    `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95, a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
-2. **Yield** (`Controller._heat`): `crit_c` (one reading), `hot_c` held for `hot_hold_s`, readings without a break at or above 70 C for 30 s in the
-   top state (236), or the guard's request. Only from verified control and a complete valid observation, and only after every fan fault of the same
-   observation was judged (227); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`), `ExecStopPost` restores as always.
-3. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
+2. **Yield** (`Controller._heat`): `crit_c` (one reading), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 70 C for 30 s
+   with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
+   observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
+3. **The end of a run** (242): an everyday start records its invocation before the override goes off, or refuses (249); its end is recorded when its own
+   recovery is over. `ExecStopPost` (`run-ended`) restores as always and inhibits any everyday end that is not such a recorded stop or yield: a kill, a watchdog, or a
+   stop signal that overtook a fault. Only this hook confirms a yield, and `fan` shows heat as the reason only then. A test run ends as in revision 13.
+4. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
    - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. From the second hot reading it asks the controller to yield.
    - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
      4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
-   Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower fan after 5 s. The controller publishes its record before it
-   turns the override off, and an `ending` record as soon as it ends. An unanswered obligation is an emergency: power caps, then the abort.
-4. **Guard supervision** (234): the controller faults when its guard has an emergency or has published no good record for 5 s. Heat at verified full speed is
-   neither an emergency nor pending; `healthy` still needs under 85 C, so a start or a disarm waits for that.
-5. **Power caps as the last resort** (233): `cap_power` lowers both limits of every enabled package zone to 30 W, never raises one, reads them back and says so in the inhibit
-   file. Used only when full speed is not verified: by the guard before that abort, by `abort` after 30 s without cooling or at its end, by `recover` when it fails.
-   `ExecStopPost` runs these too if the controller or the guard dies. Never for heat alone; an operator restores the limits.
-6. **`fan on` / `fan off`**: on = no inhibit, everyday configuration saved, guard started and healthy, `resume`; off = stop, then the acknowledged guard-disarm.
-   One admission lock serialises `resume` and `guard-disarm` (231); protection never takes it. `install.sh` now installs `fan`.
-7. **After a reboot** the calibration of this boot is gone and `fan on` refuses. The override is expected to be Enabled then, but a reset while the
+   An answer after its 30 s is an emergency all the same (240). Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower
+   fan after 5 s, an unreadable override after 10 s. The controller publishes its record before it turns the override off, and an `ending` record as soon as it ends.
+5. **Health and readiness** (234, 247, 248): with nobody in control, `healthy` needs the full speed of this very observation, so one bad reading ends a start or a disarm.
+   Heat at verified full speed is neither an emergency nor pending, and does not keep a guard from starting; `healthy` still needs under 85 C. The controller faults when
+   its guard has an emergency or its records are 5 s apart by their own time. Test and everyday mode refuse each other's guard (253).
+6. **Power caps as the last resort** (233, 243-246): `cap_power` lowers both limits of every enabled package zone to 30 W. It lowers only what it could read, so it cannot raise
+   anything, one bad zone does not stop the others, and it counts as applied only when sysfs and MSR 0x610 both say so. When: 30 s after full speed was first missing without
+   being verified, and at the end of every recovery that fails, again if the first attempt was not verified. `CapFallback` does it from a thread of its own that makes no fan, SMM or BIOS call, so a hung
+   driver does not hold it up; the time limit is kept in `/run/prox-fan`, so the stop hook of a killed process keeps it. Never for heat alone; an operator restores the limits.
+7. **`fan on` / `fan off`** hold one admission lock from their first look to their last (231, 251); protection never takes it. On = everything that could refuse the start is
+   checked first, then the everyday configuration is saved, the guard started and healthy, `resume`. "Already on" only for the verified everyday curve. Off = stop, then the
+   acknowledged guard-disarm, or without a guard the ordinary recovery; success only with verified full speed (252). A disarm is good only while the process that asked for it lives.
+8. **After a reboot** the calibration of this boot is gone and `fan on` refuses. The override is expected to be Enabled then, but a reset while the
    curve runs may leave it Disabled with the firmware's own fan control: check with `fan` (237).
 
-**Changed in the test configuration too:** the power caps of 5; the admission lock; the guard's 8 h limit moved from the unit into the guard; `policy` and three
-guard fields in the records.
+**Changed in the test configuration too:** the power caps of 6 and their 30 s; the admission lock; a disarm needs its live requester and ends with one more look at the fan; the guard's 8 h limit moved from the
+unit into the guard, its start limit is 45 s, and it loads the `msr` module; `policy`, `everyday` and three more guard fields in the records.
+
+**Known and accepted:** starting the probe or calibration unit by hand while the curve runs still stops the curve, because `Conflicts=` acts before any check the unit could make. That is a
+clean stop at verified full speed; the experiment then refuses and leaves this boot's results alone (253).
+
+**Needed before unattended use:** something that watches the fan after the guard itself has died. Its stop hook establishes full speed or caps the power, but nothing observes the host after that hook (243). In an attended
+session the independent watcher does this, with its own caps.
 
 **Not in this revision:** automatic return, start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
 candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
 
-**Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power with an independent monitor: `fan on`; idle on
-the curve 30 min with the T6 limits; 4, then 16 threads for at most the existing load time each, recording whether each completed or yielded; for a yield: full speed within 30 s,
-no inhibit, stock power unchanged, and `fan on` again after cooling; SIGKILL of the controller; `fan off`. The caps path is shown separately, not by losing the fan.
+**Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power, as outlined by reviews 31 and 32: exact files and configuration; a watcher
+that knows stock power, stays to the end and has its own caps; `fan on`; idle on the curve 30 min with the T6 limits and listening; 4, then 16 threads for at most the existing load time each, each classified as completed, yielded,
+ended by the load protection, or fault; for a yield: status 8 confirmed, full speed within 30 s, no inhibit, stock power unchanged, no return by itself, then `fan on` after cooling; SIGKILL (now leaves an inhibit), watchdog, clean stop, loss of the
+guard; the caps path shown separately at full cooling; `fan off`. `session-r11/lib.sh` has a shell function named `fan`: new scripts must call the command by its path.
 
 ## 1. Research findings (unchanged)
 

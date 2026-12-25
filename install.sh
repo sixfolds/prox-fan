@@ -70,6 +70,9 @@ apt-get install -y --no-install-recommends dkms build-essential "proxmox-headers
 
 # Recovery helper and units first.
 install -m0755 bin/prox-fan /usr/local/sbin/prox-fan
+if [[ -e /usr/local/sbin/fan ]] && ! grep -qs '^"""fan: see what the fan is doing' /usr/local/sbin/fan; then
+    die "/usr/local/sbin/fan exists and is not this project's"
+fi
 install -m0755 bin/fan /usr/local/sbin/fan
 for u in $UNITS; do install -m0644 "systemd/$u" /etc/systemd/system/; done
 install -d -m0755 /var/lib/prox-fan
