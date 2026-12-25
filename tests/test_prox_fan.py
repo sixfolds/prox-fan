@@ -1289,6 +1289,58 @@ class TestRevision13(Base):
             self.tick(c)
 
 
+class TestRevision14(Base):
+    """Known limits of the control law, kept as they are (reviews 28 and 30): these tests describe, not approve."""
+    SESSION = dict(curve=[[45, 2200], [70, 4000]], ema_tau_s=30, thermal_high_c=70, thermal_enter_n=2, hot_c=70, crit_c=80, start_max_c=65)
+
+    def drive(self, temps, fan=None, cls=RecordedFan, **kw):
+        """temps(n): the temperature of the n-th verified second. Returns the controller and [(rpm, target, thermal priority, high band)]."""
+        self.hw.temp_c = 55
+        self.hw.fan = cls(self.hw, self.clock, **(fan or {}))
+        c, rec = self.started(**dict(self.SESSION, **kw)), []
+        while len(rec) < 1801:
+            self.hw.temp_c = temps(len(rec))
+            self.tick(c)
+            if c.verified:
+                rec.append((self.hw.firmware_rpm(), c.target, c.th_high, c.high_band))
+        return c, rec
+
+    def test_heat_alternating_around_the_limit_is_answered_by_the_curve(self):
+        """222: 70 and 69 (or 74) in turn never take thermal priority; the curve reaches the top state in under a minute."""
+        for hot, cool in ((70, 69), (74, 69)):
+            with self.subTest(hot=hot):
+                self.tearDown()
+                self.setUp()
+                _, rec = self.drive(lambda n: 55 if n < 200 else (hot, cool)[n % 2])
+                self.assertFalse(any(r[2] for r in rec))
+                after = [r[1] for r in rec[200:]]
+                self.assertTrue(all(b >= a - 30 for a, b in zip(after[:40], after[1:41])))  # demand rises throughout
+                self.assertLess(next(i for i, r in enumerate(rec[200:]) if r[3]), 60)
+                self.assertTrue(all(r[3] for r in rec[260:]))
+
+    def test_a_fast_wave_across_the_high_band_exceeds_the_median(self):
+        """217: 62-68 C in 105 s: the high band is entered and left each time. Tracking holds, no fault."""
+        _, rec = self.drive(lambda n: min(65, 55 + n // 5) if n < 50 else round(65 + 3 * math.sin(math.tau * (n - 50) / 105)),
+                            fan=dict(drift=30, lo=1070, hi=4017, start=4017))
+        worst, med, _ = TestRevision12.judge([r[:2] for r in rec])
+        self.assertFalse(any(r[2] for r in rec))
+        self.assertLess(worst, 0.15)
+        self.assertGreater(med, 300)
+        self.assertLess(med, 620)
+
+    def test_the_exact_orbit_under_the_high_band_is_bounded(self):
+        """218: one extra step up, undone by eleven seconds of drift, for ever; only at this exact rate, drift and top level."""
+        for drift, lo, hi in ((35.8, 390, 410), (35.79, 0, 300)):
+            with self.subTest(drift=drift), mock.patch.object(sys.modules[__name__], "LEVELS", [[1, 1000], [2, 4017]]):
+                self.tearDown()
+                self.setUp()
+                _, rec = self.drive(lambda n: min(65, 55 + n // 5) if n < 50 else 64 if n % 13 == 0 else 65,
+                                    fan=dict(drift=drift, scale=393.8 / 345, lo=1070, hi=4017, start=4017), curve=[[45, 2200], [70, 4017]])
+                worst, med, _ = TestRevision12.judge([r[:2] for r in rec])
+                self.assertLess(worst, 0.15)
+                self.assertTrue(lo <= med <= hi, med)
+
+
 class TestFaults(Base):
     def assert_fault(self, c, ticks, text):
         with self.assertRaises(pf.Fault) as cm:

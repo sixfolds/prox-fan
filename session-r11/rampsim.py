@@ -15,6 +15,7 @@ FANS = {"identified": {}, "25 % slower": {"up": 250, "down": 250}, "25 % faster"
         "up 23 % over down": {"up": 370, "down": 300}, "down 23 % over up": {"up": 300, "down": 370},
         "lag 2 s": {"lag": 2}, "lag 5 s": {"lag": 5}, "rate jitter 15 % per tick": {"jit": 0.15}, "drifts up 40 RPM/s under 2,000": {"low": 40}}
 TEMPS = (44, 48, 52, 58, 64, 65, 66, 67, 68, 69, "62-68 wave", "T6 r12 replay", "60, 70 for 5 s (exploratory)", "loop", "cool loop")
+WAVES = [f"62-68 wave of {p} s, phase {ph}/3 (exploratory)" for p in (105, 110, 115, 120) for ph in range(3)]  # review 28, 217: known to exceed the median
 REPLAY = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures/t6r12-temps.json")))  # every reading of T6, 2026-12-25: eight 1 s blips to 70-74 C
 assert len(REPLAY) == 1806 and sum(t >= 70 for t in REPLAY) == 8 and not any(min(p) >= 70 for p in zip(REPLAY, REPLAY[1:])), "replay fixture"
 RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, end drift 20": {"drift": 20}, "recorded, 10 % slower": {"scale": 0.9},
@@ -56,6 +57,9 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
                 s.hw.temp_c = min(temp, 55 + n // 5)  # from the 55 C gate up to a plateau, 1 C every 5 s
             elif temp == "62-68 wave":  # across the start and end of the high band, 5 min period
                 s.hw.temp_c = float(round(65 + 3 * math.sin(n * math.tau / 300)))
+            elif temp in WAVES:
+                p, ph = int(temp.split()[3]), int(temp.split()[6][0])
+                s.hw.temp_c = float(min(65, 55 + n // 5) if n < 50 else round(65 + 3 * math.sin(math.tau * ((n - 50) / p + ph / 3))))
             elif temp == "T6 r12 replay":  # as recorded, whatever the fan does
                 s.hw.temp_c = float(REPLAY[n])
             elif temp == "60, 70 for 5 s (exploratory)":  # thermal priority every 2 min: it must surge, so no T6 pass is expected
@@ -82,7 +86,7 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
 
 if __name__ == "__main__":
     print("temperature | fan | mean target | mean fan | worst 5-min | 30 s p2p median | p95 | thermal-priority s | max C | limits")
-    for temp in TEMPS:
-        for cls, fans in ((T.RecordedFan, RECORDED), (JitterFan, FANS)):
+    for temp in (*TEMPS, *WAVES):
+        for cls, fans in ((T.RecordedFan, RECORDED), (JitterFan, FANS))[:1 if temp in WAVES else 2]:
             for name, fan in fans.items():
                 print(f"{temp} | {name} | {run(temp, fan, cls=cls)}", flush=True)

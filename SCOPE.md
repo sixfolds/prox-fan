@@ -135,6 +135,42 @@ to log `workers started <n>` once every worker exists):
   integration never winds further into saturation of the correction or the levels (140). Status publication
   (`status.json`, fsync) stays synchronous: the guard, load units and resume read it for freshness.
 
+## Revision 14: everyday use at stock power (DESIGN, under review; nothing below runs)
+
+**Why.** Revision 13 passed its session, but only under 30 W caps. At stock power (65/175 W) the host was recorded at 71-97 C with the
+fan at full speed, so there the curve's heat limits are normal weather, not faults. Today `hot_c`, `crit_c` and the guard's
+temperature rules end control with an inhibit: safe, but the first real load would end the curve until an operator returns.
+The operator's rule stands: heat never lowers power, the fan answers it.
+
+**Idea.** Heat hands the fan to the BIOS override (about 5,600 RPM) through the existing, tested end of control, without an inhibit.
+A small supervisor returns to the curve once the package has stayed cool. Every real fault still inhibits and stays at full speed.
+All of it is off by default: with the new keys unset, controller and guard behave as in revision 13.
+
+1. **Controller, `heat_yields` (default false).** When true, three heat conditions end control as a *yield*: `crit_c` (one reading),
+   `hot_c` for `hot_hold_s`, and thermal priority held without a break for `yield_after_s` (30): state 2 is not enough. A yield runs
+   `end_of_control(fault=False)` and the unit's `restore` as now: full speed verified, or the inhibit is written. It leaves
+   `/run/prox-fan/heat-yield` with its invocation. Everyday values: `thermal_high_c` 70, `hot_c` 80, `hot_hold_s` 10, `crit_c` 95, `start_max_c` 65.
+2. **Guard, `guard_heat_grace_s` (default null).** When set (30), the two temperature rules (`guard_abort_c`, fast rise) are replaced
+   by: a reading at or above `guard_abort_c` starts a timer; it is cleared by verified full speed (override Enabled and fan >= 4,500) or
+   by 5 s of readings under `guard_abort_c`; at 30 s it is an emergency as now (abort, inhibit). So the guard no longer judges the heat but whether
+   the fan answered it. Unreadable temperature or fan, low fan speed and lost protection after an abort: unchanged. `guard_max_w` null.
+   The unit's `RuntimeMaxSec=8h` would end it with an abort; an everyday guard must run without it.
+3. **Supervisor, `prox-fan auto` (`prox-fan-auto.service`, `Restart=no`, never enabled at boot).** Starting it is the operator's
+   authorisation for this boot. Every 5 s: an inhibit ends it (full speed stays). Curve control active: nothing to do. Otherwise it goes on only if
+   the last controller invocation is the one in `heat-yield` (any other end, an operator's stop included, ends the supervisor), the guard is
+   healthy, ownership is released and full speed is verified; when the 30 s average temperature has stayed at or under 50 C for
+   300 s it calls the existing `resume()`, whose own checks and one-use authorisation are unchanged. A `Refuse` (for example one
+   warm reading) is retried on the next cool period; a failed resume aborts and inhibits as now, which ends the supervisor.
+   At most one return per 5 min, so the fan cannot hunt between curve and full speed. The supervisor writes nothing to the hardware itself.
+4. **After a reboot** the qualification (probe and calibration of this boot) is gone, so the fan stays at full speed until an operator repeats it.
+
+**Not in this revision:** start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
+candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
+
+**Qualification, after a review of the code and the operator's own yes:** one attended session at stock power: idle on the curve 30 min
+(T6 limits reported); load 4, then 16 threads until a yield; full speed within 30 s of it; cooling and one automatic return; SIGKILL of the
+controller (inhibit or operator stop: no automatic return) and of the supervisor (curve keeps its guard); stop. Caps are applied only when full speed cannot be verified.
+
 ## 1. Research findings (unchanged)
 
 | Path | Finding | Usable? |

@@ -72,7 +72,7 @@ capped_stability() {  # 180 s to settle (r12 session: residual test heat cooled 
     [ $t -lt 80 ] || die "package ${t}C at the test caps"
     el=$((now - t0 - 18000))
     [ $el -ge 0 ] && [ $el -lt 6000 ] && { fs=$((fs + t)); fn=$((fn + 1)); }
-    [ $el -ge 24000 ] && { ls=$((ls + t)); ln=$((ln + 1)); }
+    [ $el -ge 24000 ] && [ $el -lt 30000 ] && { ls=$((ls + t)); ln=$((ln + 1)); }
     [ $el -ge 30000 ] && break
     nap 10
   done

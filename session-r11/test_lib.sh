@@ -588,6 +588,28 @@ T9 capped_stability; cr=$?
 check "capped period drifting 3 C fails" [ $cr = 1 ]
 check "drift reported" grep -q "not stable at the test caps" $FX/out
 teardown
+t9_temps() {  # on_sleep sets the package temperature by the fixture clock (cs; the period starts at 500000)
+  setup; touch $FX/fake/hb.live $FX/fake/guard.live
+  { echo '#!/bin/bash'; echo "T=$FX/sys/class/hwmon/hwmon0/temp1_input"; echo "$1"; echo 'exit 0'; } > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+}
+t9_temps '[ $1 -ge 542000 ] && echo 53000 > $T; [ $1 -ge 548000 ] && echo 46000 > $T'
+T9 capped_stability; cr=$?
+check "the reading that ends the period does not hide a 3 C drift" [ $cr = 1 ]
+check "and is outside the last minute" grep -q "last-minute mean 530 dC" $FX/out
+teardown
+t9_temps '[ $1 -ge 548000 ] && echo 41000 > $T'
+T9 capped_stability; cr=$?
+check "nor fails a stable period" [ $cr = 0 ]
+teardown
+t9_temps '[ $1 -lt 517000 ] && echo 56000 > $T || echo 50000 > $T'
+T9 capped_stability; cr=$?
+check "cooling while settling is not drift" [ $cr = 0 ]
+teardown
+t9_temps '[ $1 -ge 505000 ] && echo 81000 > $T'
+T9 capped_stability; cr=$?
+check "the checks run while settling: 80 C stops at once" [ $cr = 1 ]
+check "for that reason" grep -q "package 81C at the test caps" $FX/out
+teardown
 
 echo "== review_inhibit"
 setup
