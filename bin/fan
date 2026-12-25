@@ -1,15 +1,21 @@
 #!/usr/bin/python3
-"""fan: see what the fan is doing, or change a curve setting.
+"""fan: see what the fan is doing, turn the curve on or off, or change a curve setting.
 
   fan                      current status
+  fan on                   quiet fan curve on, with its guard (the CPU must be at or under 55 C)
+  fan off                  curve and guard off; the BIOS holds the fan at full speed
   fan settings             the settings you can change, with their allowed range
   fan set NAME VALUE       change one setting            fan set ema_tau_s 15
   fan set curve T:RPM ...  change the fan curve          fan set curve 45:1200 60:2000 75:3200 85:4000
   fan help                 this text
 
-Settings are saved to /etc/prox-fan.json and used from the next start of the controller, so `set` refuses while
-any prox-fan unit runs. This command never writes to the fan, the BIOS override or the power limits, and it
-cannot change safety limits or calibration results. It uses the prox-fan installed beside it for every check.
+Heat turns the curve off by itself: the fan goes to full speed and stays there until the next `fan on`. After a
+fault, `fan on` refuses until the reason has been reviewed.
+
+`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. `fan set` is for the test configuration:
+it refuses while any prox-fan unit runs, and any change that everyday use is not qualified for. This command never writes
+to the fan, the BIOS override or the power limits itself, and it cannot change safety limits or calibration results. It
+uses the prox-fan installed beside it for every check and every start.
 """
 import importlib.machinery
 import importlib.util
@@ -103,6 +109,9 @@ def status(hw=None):
         elif "prox-fan.service" not in units:
             control = "off; " + {True: "the BIOS override holds the fan at full speed",
                                  False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]
+            y = attempt(lambda: pf.read_json(pf.YIELD))
+            if y:
+                control += f"\n             since heat at {y.get('time')} UTC ({y.get('reason')}); `fan on` turns it on again"
         elif ctl is None:
             control = "STALE: running, but not reporting"
         elif ctl.get("mode") != "curve":
@@ -162,6 +171,65 @@ def parse(key, args):
         raise ValueError(f"{key} needs a number")
 
 
+def save(raw):
+    """Replace the config by one the controller's own check accepts, while nothing runs. The caller holds the config lock."""
+    new = f"{pf.CONF}.{os.getpid()}.new"
+    try:
+        pf.write_json_atomic(new, raw)
+        pf.load_config(new)  # the controller's own check, on exactly what it will read
+        check_idle()  # again: a unit started since then would run with the old value
+        os.replace(new, pf.CONF)
+    finally:
+        pf.remove(new)
+
+
+def turn_on():
+    if os.path.exists(pf.INHIBIT):
+        raise ValueError("blocked until reviewed; `fan` shows the reason")
+    units = running()
+    if units is None:
+        raise ValueError("systemd did not answer; nothing started")
+    if "prox-fan.service" in units:
+        print("The fan curve is already on.")
+        return 0
+    with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
+        cfg = pf.load_config(pf.CONF)
+        if cfg["levels"] is None:
+            raise ValueError("the fan is not calibrated")
+        if not cfg["heat_yields"]:
+            check_idle()
+            save(pf.everyday(cfg))
+    if "prox-fan-guard.service" not in units:
+        pf.systemctl("reset-failed", "prox-fan-guard.service")
+        r = pf.systemctl("start", "prox-fan-guard.service", timeout=30)
+        if r is None or r.returncode != 0:
+            raise ValueError("the guard did not start; the curve stays off")
+    end = pf.clock() + 15
+    while not pf.guard_healthy():
+        if pf.clock() >= end:
+            raise ValueError("the guard is not healthy; the curve stays off")
+        pf.sleep(0.5)
+    if pf.resume() != 0:
+        raise ValueError("the curve did not start; `fan` shows the state")
+    print("The fan curve is on.")
+    return 0
+
+
+def turn_off():
+    units = running()
+    if units is None:
+        raise ValueError("systemd did not answer; nothing stopped")
+    if any(u.startswith("prox-fan.service") for u in units):
+        r = pf.systemctl("stop", "prox-fan.service", timeout=100)
+        if r is None or r.returncode != 0:
+            raise ValueError("the curve did not stop cleanly; the guard stays on")
+    if any(u.startswith("prox-fan-guard.service") for u in units) and pf.guard_disarm() != 0:
+        raise ValueError("the guard did not end cleanly; `fan` shows the state")
+    print("The fan curve is off; the BIOS holds the fan at full speed." if attempt(pf.Hw().get_ovr) is True
+          else "The fan curve is off, but the BIOS override does NOT read Enabled.")
+    return 0
+
+
 def change(key, args):
     if key not in tunable():
         raise ValueError(f"{key} is a safety, calibration or test setting; not changed from here" if key in pf.DEFAULTS
@@ -172,14 +240,7 @@ def change(key, args):
         old = pf.load_config(pf.CONF)[key]  # an unusable config is reported, never overwritten
         raw = pf.read_json(pf.CONF) if os.path.exists(pf.CONF) else {}
         raw[key] = value
-        new = f"{pf.CONF}.{os.getpid()}.new"
-        try:
-            pf.write_json_atomic(new, raw)
-            pf.load_config(new)  # the controller's own check, on exactly what it will read
-            check_idle()  # again: a unit started since then would run with the old value
-            os.replace(new, pf.CONF)
-        finally:
-            pf.remove(new)
+        save(raw)
     print(f"{key}: {show(key, old)} -> {show(key, value)}\nSaved. Used from the next start of the controller.")
     return 0
 
@@ -189,6 +250,8 @@ def main(argv):
     try:
         if cmd == "status" and not args:
             return status()
+        if cmd in ("on", "off") and not args:
+            return turn_on() if cmd == "on" else turn_off()
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:
@@ -196,7 +259,7 @@ def main(argv):
     except PermissionError as e:
         print(f"fan: {e.strerror}: {e.filename} (run it as root)", file=sys.stderr)
         return 1
-    except (OSError, ValueError, pf.Fault) as e:  # Fault: the config lock is busy
+    except (OSError, ValueError, pf.Fault, pf.Refuse) as e:  # Fault: the config lock is busy
         print(f"fan: {e}", file=sys.stderr)
         return 1
     print(__doc__.strip())

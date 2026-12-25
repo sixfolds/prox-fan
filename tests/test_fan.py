@@ -234,6 +234,98 @@ class FanTest(unittest.TestCase):
         self.assertIn("CPU temp     unreadable", out)
         self.assertIn("BIOS override unreadable", out)
 
+    def switch(self, **over):
+        """Fakes for `fan on` and `fan off`; returns the calls made."""
+        calls, real = [], self.systemctl
+
+        def systemctl(*args, **kw):
+            if args[0] in ("start", "stop", "reset-failed"):
+                calls.append(args[:2])
+                rc = over.get("start_rc", 0) if args[0] == "start" else over.get("stop_rc", 0)
+                if args[0] == "start" and rc == 0:
+                    self.units.append(args[1])
+                return subprocess.CompletedProcess(args, rc, "", "")
+            return real(*args, **kw)
+
+        def act(name, rc=0):
+            def f(hw=None):
+                calls.append((name,))
+                if isinstance(rc, Exception):
+                    raise rc
+                return rc
+            return f
+        now = [0.0]
+        fakes = dict(systemctl=systemctl, guard_healthy=lambda inv=None: over.get("healthy", True), resume=act("resume", over.get("resume", 0)),
+                     guard_disarm=act("disarm", over.get("disarm", 0)), clock=lambda: now[0],
+                     sleep=lambda s: now.__setitem__(0, now[0] + s), Hw=FakeHw)
+        for k, v in fakes.items():
+            self.addCleanup(setattr, pf, k, getattr(pf, k))
+            setattr(pf, k, v)
+        return calls
+
+    def test_on_sets_the_everyday_configuration_starts_the_guard_then_the_curve(self):
+        calls = self.switch()
+        rc, out = self.run_fan("on")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service"), ("resume",)])
+        saved = pf.load_config(pf.CONF)
+        self.assertEqual(saved, pf.everyday(saved))
+        self.assertEqual((saved["heat_yields"], saved["guard_max_w"], saved["curve"], saved["levels"]),
+                         (True, None, [[45, 2200], [70, 4017]], CONFIG["levels"]))
+        rc, out = self.run_fan("set", "ema_tau_s", "15")  # refused while the guard runs, and afterwards as not qualified
+        self.assertIn("running", out)
+        self.units = []
+        rc, out = self.run_fan("set", "ema_tau_s", "15")
+        self.assertEqual((rc, pf.load_config(pf.CONF)), (1, saved), out)
+        self.assertIn("qualified everyday settings", out)
+
+    def test_on_again_after_heat_uses_the_running_guard(self):
+        pf.write_json_atomic(pf.CONF, pf.everyday(pf.load_config(pf.CONF)))
+        pf.write_json_atomic(pf.YIELD, {"reason": "critical 96C", "time": "T"})
+        self.units = ["prox-fan-guard.service"]
+        self.assertIn("since heat at T UTC (critical 96C); `fan on`", self.status())
+        calls = self.switch()
+        self.assertEqual(self.run_fan("on")[0], 0)
+        self.assertEqual(calls, [("resume",)])
+
+    def test_on_refuses(self):
+        with open(pf.INHIBIT, "w") as f:
+            f.write("T x\n")
+        calls = self.switch(resume=pf.Refuse("CPU at 70C; wait"))
+        self.refused("blocked until reviewed", "on")
+        os.remove(pf.INHIBIT)
+        self.units = ["prox-fan-guard.service"]  # a guard with the test configuration
+        self.refused("running: prox-fan-guard.service", "on")
+        self.answers = False
+        self.refused("systemd did not answer", "on")
+        self.assertEqual(calls, [])
+        self.answers, self.units = True, []
+        rc, out = self.run_fan("on")
+        self.assertEqual(rc, 1)
+        self.assertIn("CPU at 70C; wait", out)
+
+    def test_on_never_starts_the_curve_without_a_healthy_guard(self):
+        for over in ({"start_rc": 1}, {"healthy": False}):
+            with self.subTest(over):
+                self.units = []
+                calls = self.switch(**over)
+                self.assertEqual(self.run_fan("on")[0], 1)
+                self.assertNotIn(("resume",), calls)
+
+    def test_off_stops_the_curve_then_the_guard(self):
+        self.units = ["prox-fan.service", "prox-fan-guard.service"]
+        calls = self.switch()
+        rc, out = self.run_fan("off")
+        self.assertEqual((rc, calls), (0, [("stop", "prox-fan.service"), ("disarm",)]), out)
+        self.assertIn("full speed", out)
+
+    def test_off_keeps_the_guard_when_the_curve_does_not_stop(self):
+        self.units = ["prox-fan.service", "prox-fan-guard.service"]
+        calls = self.switch(stop_rc=1)
+        rc, out = self.run_fan("off")
+        self.assertEqual((rc, calls), (1, [("stop", "prox-fan.service")]))
+        self.assertIn("guard stays on", out)
+
     def test_settings_and_usage(self):
         rc, out = self.run_fan("settings")
         self.assertEqual(rc, 0, out)

@@ -15,7 +15,8 @@ TimeoutAbortSec=10
 ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && /usr/local/sbin/prox-fan guard-ack || /usr/local/sbin/prox-fan abort "guard ended: $$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS"'
 TimeoutStopSec=150
 Restart=no
-RuntimeMaxSec=8h
+# No RuntimeMaxSec: the guard itself ends after 8 h in a test configuration (the hook above then aborts); an
+# everyday guard runs as long as the curve may.
 RuntimeDirectory=prox-fan
 RuntimeDirectoryPreserve=yes
 StateDirectory=prox-fan

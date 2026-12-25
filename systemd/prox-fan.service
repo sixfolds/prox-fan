@@ -11,6 +11,8 @@ ExecStart=/usr/local/sbin/prox-fan run
 # After every end, crash and watchdog kill included: highest state, EC auto, FanCtrlOvrd Enabled, verified;
 # if not verified it writes the inhibit file.
 ExecStopPost=/usr/local/sbin/prox-fan restore
+# 8: heat in everyday use; full speed verified, no inhibit.
+SuccessExitStatus=8
 # Any end leaves full speed on. Only an operator (`prox-fan resume`) returns to curve control.
 Restart=no
 WatchdogSec=15

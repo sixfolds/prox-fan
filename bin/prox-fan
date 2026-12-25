@@ -12,6 +12,10 @@ on by anyone, or any fault, goes to the one safe state: highest state and EC aut
 may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
 `prox-fan resume` (an operator) starts curve control again, through the service.
 
+Everyday use (heat_yields, revision 14, stock power): heat is no fault. It ends control the same way, at verified full
+speed, without the inhibit (a yield), and an operator turns the curve on again. The guard then does not judge the heat
+but whether full speed answered it, and requires verified full speed whenever the curve is not in control.
+
 Manual ownership is tracked in OWNER, written before any manual command: "held" until EC auto is acknowledged,
 "released" after it, removed only when an experiment has proven the EC took the fan back.
 
@@ -26,6 +30,7 @@ validate, clear-inhibit, status. run/probe/calibrate/guard refuse unless started
 import contextlib
 import datetime
 import glob
+import hashlib
 import json
 import math
 import os
@@ -43,10 +48,16 @@ FULL_RPM_MIN = 4500    # FanCtrlOvrd Enabled runs about 5,600 RPM
 FULL_VERIFY_S = 30
 SYSTEMCTL_TIMEOUT_S = 5
 OVR_BLIND_RETRY_S = 30
+ANSWER_S = 30          # everyday guard: heat, or the end of curve control, must be answered by verified full speed in this time
+YIELD_AFTER_S = 30     # everyday controller: this long at or above thermal_high_c in the top state is heat it cannot answer
+GUARD_LOST_S = 5       # everyday controller: longest time without a good record of its guard
+GUARD_TEST_S = 8 * 3600  # a test guard ends (and aborts) after this long; an everyday guard does not
+EMERGENCY_W = 30       # package limits when full speed cannot be verified; never for heat alone
 LOAD_UNITS = ["prox-fan-load@*.service"]
 OWNER_UNITS = ["prox-fan-calibrate.service", "prox-fan-probe.service", "prox-fan.service"]
 
 EXIT_STOPPED, EXIT_ERROR, EXIT_FAULT, EXIT_UNVERIFIED, EXIT_REFUSED, EXIT_CONFIG = 0, 1, 3, 4, 5, 6
+EXIT_YIELD = 8  # heat in everyday use: full speed verified, no inhibit (SuccessExitStatus of prox-fan.service)
 
 clock = time.monotonic  # tests replace clock and sleep
 sleep = time.sleep
@@ -56,6 +67,7 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     """All state paths in one place (tests point them at a temporary folder)."""
     global STATE_DIR, RUN_DIR, INHIBIT, OWNER, HB_FAILED, PROBE, CALIB, OVR_STAMP
     global STATUS, GUARD_STATUS, DISARM, DISARM_USED, DISARM_ACK, RESUME_AUTH, LOCK, HW_LOCK, INHIBIT_LOCK
+    global ADMISSION, YIELD
     global OVR_STAMP_RUN, BLIND_LOCK, CYCLES
     STATE_DIR, RUN_DIR = state_dir, run_dir
     INHIBIT = state_dir + "/inhibit"
@@ -74,6 +86,8 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     LOCK = run_dir + "/owner.lock"
     HW_LOCK = run_dir + "/hw.lock"
     INHIBIT_LOCK = run_dir + "/inhibit.lock"
+    ADMISSION = run_dir + "/admission.lock"  # one resume or guard-disarm at a time; never taken by protection
+    YIELD = run_dir + "/last-yield.json"  # for `fan status` only: why control last yielded
     BLIND_LOCK = run_dir + "/blind-write.lock"
     OVR_STAMP_RUN = run_dir + "/ovr-blind-write"  # shared fallback when the persistent stamp cannot be saved
 
@@ -134,7 +148,22 @@ DEFAULTS = {
     "thermal_release_c": 67,        # high is held until at or under this for thermal_release_s
     "thermal_release_s": 5,
     "cycle_log": True,              # append every controller record to CYCLES
+    "heat_yields": False,           # everyday use at stock power; needs exactly the everyday() settings
 }
+CALIBRATED = ("levels", "qualified_kernel", "qualified_srcversion", "qualified_fan_control", "ec_auto_rpm")
+
+
+def everyday(cfg):
+    """The one everyday configuration: this calibration, the settings that passed T6 in revision 13, and the everyday heat limits."""
+    return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, ema_tau_s=30,
+                curve=[[45, 2200], [70, max(l[1] for l in cfg["levels"])]], shortfall_ratio=0.75,
+                start_max_c=65, hot_c=80, hot_hold_s=10, crit_c=95)
+
+
+def policy(cfg):
+    """Identity of an effective configuration: controller and guard must run the same one."""
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:16]
+
 
 LIMITS = {  # numeric keys: (min, max, integer?)
     "tick_s": (0.5, 2, False), "ema_tau_s": (1, 60, False), "step_hyst_rpm": (0, 2000, False),
@@ -165,6 +194,10 @@ class Fault(Exception):
 
 class LockBusy(Fault):
     """An operating write could not get the hardware lock: something else is protecting."""
+
+
+class Yield(Exception):
+    """Everyday use: heat ends curve control at full speed, without the inhibit."""
 
 
 class Refuse(Exception):
@@ -255,8 +288,9 @@ def validate(cfg):
         raise ValueError("ramp modulation needs tick_s 1: the fan's response was identified at one command a second")
     if type(cfg["require_guard"]) is not bool:
         raise ValueError("require_guard must be true or false")
-    if type(cfg["cycle_log"]) is not bool:
-        raise ValueError("cycle_log must be true or false")
+    for k in ("cycle_log", "heat_yields"):
+        if type(cfg[k]) is not bool:
+            raise ValueError(f"{k} must be true or false")
     if not cfg["thermal_release_c"] < cfg["thermal_high_c"]:
         raise ValueError("need thermal_release_c < thermal_high_c")
     for k in ("qualified_kernel", "qualified_srcversion"):
@@ -290,6 +324,12 @@ def validate(cfg):
         if cfg["step_hyst_rpm"] >= (lv[1][1] - lv[0][1]) / 2:
             raise ValueError("step_hyst_rpm must be under half the level separation")
         cfg["levels"] = lv
+    if cfg["heat_yields"]:
+        if lv is None:
+            raise ValueError("heat_yields needs calibrated levels")
+        diff = sorted(k for k, v in everyday(cfg).items() if cfg[k] != v)
+        if diff:
+            raise ValueError(f"heat_yields runs only with the qualified everyday settings; different: {diff}")
     return cfg
 
 
@@ -423,6 +463,42 @@ class Hw:
 
     def boot_id(self):
         return read(self.p("/proc/sys/kernel/random/boot_id"))
+
+    def cap_power(self):
+        """The last resort when full speed cannot be verified: both limits of every enabled package zone down to
+        EMERGENCY_W, never up, each attempted whatever fails before it. True only when all read back at or under it.
+        Nothing here restores the old limits: an operator does."""
+        cap, ok, seen = EMERGENCY_W * 1_000_000, True, 0
+        try:
+            zones = package_zones(self.p("/sys/class/powercap"))
+        except OSError as e:
+            log(f"power caps: no powercap zones ({e})")
+            return False
+        for z in zones:
+            try:
+                if read(z + "/enabled") == "0":
+                    continue  # left as found: an extra limit interface that is off
+            except OSError:
+                pass  # unknown: try to cap it
+            for i in range(3):
+                try:
+                    if read(f"{z}/constraint_{i}_name") not in ("long_term", "short_term"):
+                        continue
+                    seen += 1
+                    f = f"{z}/constraint_{i}_power_limit_uw"
+                    try:
+                        now = int(read(f))
+                    except (OSError, ValueError):
+                        now = cap + 1
+                    if now > cap:
+                        write(f, str(cap))
+                    ok = int(read(f)) <= cap and ok
+                except (OSError, ValueError) as e:
+                    ok = False
+                    log(f"power caps: {z} constraint {i}: {e}")
+        ok = ok and seen >= 2
+        log(f"power caps: {EMERGENCY_W} W {'applied and verified' if ok else 'NOT VERIFIED'}")
+        return ok
 
 
 def identity(hw):
@@ -654,6 +730,15 @@ def wait_rpm(hw, minimum, within_s, need=3):
 
 
 
+def full_now(hw):
+    """One reading: the fan at full speed, then FanCtrlOvrd read Enabled."""
+    r = _rpm_or_none(hw)
+    try:
+        return r is not None and r >= FULL_RPM_MIN and hw.get_ovr() is True
+    except (OSError, ValueError):
+        return False
+
+
 class CycleLog:
     """Telemetry only. The control loop hands each record to a bounded queue without waiting; a daemon thread
     writes it. A full queue drops the record and counts it, a write error is counted and logged once; neither
@@ -705,8 +790,21 @@ def recover(hw):
         f"{'ok' if r['release_ok'] else 'UNRESOLVED'}; FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
     if not ok:
         set_inhibit(f"recovery unresolved (rpm {rpm}, override {final}, release {r['release_ok']})")
+    if not (spun and final is True):
+        cap_power(hw)
     write_status({"mode": "stopped", "recovered": ok, "by": os.environ.get("INVOCATION_ID"), "time": now_utc(),
                   "wall": time.time()})
+    return ok
+
+
+def cap_power(hw):
+    """hw.cap_power(), never raising, with the outcome in the inhibit file."""
+    try:
+        ok = hw.cap_power()
+    except Exception as e:
+        ok = False
+        log(f"power caps: {e!r}")
+    set_inhibit(f"full speed not verified: {EMERGENCY_W} W power limits {'applied' if ok else 'NOT VERIFIED'}; restore them by hand")
     return ok
 
 
@@ -895,7 +993,8 @@ class Controller:
         self.writes = [(-math.inf, 1)]  # successful state changes: (time, +1 state 2 / -1 state 1), newest last
         self.high_band = False
         self.started_at = self.manual_at = None
-        self.valid_at = now
+        self.valid_at = self.guard_ok_at = now
+        self.policy, self.ginv, self.th_run_since, self.th_run_at = policy(cfg), None, None, None
 
     def start(self, auth_max_age_s=60):
         """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
@@ -909,6 +1008,7 @@ class Controller:
             ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
             if not ginv or not guard_healthy(ginv):
                 raise Refuse("prox-fan-guard is not running healthy")
+        self.ginv = ginv
         self._start_readings()
         top_state, top_rpm = self.levels[1]
         with hw_lock(5, required=True):
@@ -924,6 +1024,9 @@ class Controller:
             if not 0 <= age <= auth_max_age_s:
                 raise Refuse("resume authorisation is stale")
             self.nonce = auth.get("nonce")
+            if c["heat_yields"]:
+                write_status(self.status())  # the everyday guard must see this start before the override goes off
+                remove(YIELD)
             if self.hw.get_ovr():
                 self._acquire_check(read_at, ginv, Refuse)  # immediately before protection is turned off
                 self.hw.set_ovr(False)
@@ -939,7 +1042,7 @@ class Controller:
         self.pos = self.exp_ramp = self.exp_ema = top_rpm
         self.target = self.demand = top_rpm
         now = clock()
-        self.started_at = self.manual_at = self.last_t = self.valid_at = now
+        self.started_at = self.manual_at = self.last_t = self.valid_at = self.guard_ok_at = now
         log(f"curve control started at state {top_state}; levels {self.levels}")
 
     def _acquire_check(self, since, ginv, exc):
@@ -952,7 +1055,7 @@ class Controller:
             try:
                 g = read_json(GUARD_STATUS)
                 ok = (g.get("invocation") == ginv and g.get("emergency") is None and g.get("healthy") is True
-                      and fresh(g))
+                      and fresh(g) and (not self.cfg["heat_yields"] or g.get("policy") == self.policy))
             except (OSError, ValueError, KeyError, TypeError):
                 ok = False
             if not ok:
@@ -995,6 +1098,7 @@ class Controller:
         self.valid = valid = self._read(now, dt)
         now = self.obs_mono = clock()
         self._check(now)  # critical and sustained-hot trips first
+        self._ask_guard()
         self._thermal(now)
         if not valid:
             self.v_since = None
@@ -1087,19 +1191,48 @@ class Controller:
         if not self.verified and now - self.started_at >= 2 * c["manual_verify_s"]:
             raise Fault(f"top state not verified ({self.rpm} RPM)")
 
+    def _heat(self, reason):
+        """Heat that this fan cannot answer. In everyday use, from verified control and a complete valid observation,
+        a yield; otherwise a fault."""
+        if self.cfg["heat_yields"] and self.verified and self.valid:
+            raise Yield(reason)
+        raise Fault(reason)
+
+    def _ask_guard(self):
+        """Everyday use: the guard this control started with must stay alive, the same and without an emergency; when
+        it has seen heat twice without an answer it asks for full speed."""
+        if not self.cfg["heat_yields"]:
+            return
+        ask = False
+        try:
+            g = read_json(GUARD_STATUS)
+            if g.get("invocation") == self.ginv and g.get("policy") == self.policy:
+                if g.get("emergency") is not None:
+                    raise Fault("guard emergency")
+                if fresh(g):
+                    self.guard_ok_at, ask = clock(), g.get("yield_request") is True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if clock() - self.guard_ok_at >= GUARD_LOST_S:
+            raise Fault("no good record of the guard")
+        if ask and self.valid:
+            self._heat("the guard saw heat without an answer")
+
     def _check(self, now):
         """Once per observation: deadlines, then the heat and fan-speed timers (counters advance once)."""
-        c = self.cfg
+        c, heat = self.cfg, None
         self._check_ages(now)
         if self.temp is not None:
             if self.temp >= c["crit_c"]:
-                raise Fault(f"critical {self.temp:.0f}C")
+                heat = f"critical {self.temp:.0f}C"
             if self.temp >= c["hot_c"]:
                 self.hot_since = self.hot_since or now
                 if now - self.hot_since >= c["hot_hold_s"]:
-                    raise Fault(f"{self.temp:.0f}C >= hot_c: full speed")
+                    heat = heat or f"{self.temp:.0f}C >= hot_c: full speed"
             else:
                 self.hot_since = None
+        if heat and not c["heat_yields"]:
+            raise Fault(heat)
         if self.rpm is not None:  # missing samples never clear the timers below; only good readings do
             self.zero_reads = self.zero_reads + 1 if self.rpm == 0 else 0
             if self.zero_reads >= c["zero_rpm_reads"]:
@@ -1116,6 +1249,8 @@ class Controller:
             raise Fault(f"fan under min_safe_rpm ({self.rpm} RPM)")
         if self.short_since is not None and now - self.short_since >= c["shortfall_s"]:
             raise Fault(f"fan below expected speed ({self.rpm} RPM, expected about {self.exp_ema:.0f})")
+        if heat:  # only after every fan fault: a yield must never hide one
+            self._heat(heat)
 
     def _verify(self, now):
         """Top state confirmed by consecutive good readings for manual_verify_s."""
@@ -1191,6 +1326,14 @@ class Controller:
                     log(f"thermal priority released at {t:.0f}C")
             else:
                 self.th_low_since = None
+        if t is None or t < c["thermal_high_c"] or not self.th_high:
+            self.th_run_since = None
+        else:
+            if self.th_run_since is None or at - self.th_run_at > 2.5 * c["tick_s"]:
+                self.th_run_since = at
+            self.th_run_at = at
+            if c["heat_yields"] and self.valid and at - self.th_run_since >= YIELD_AFTER_S:
+                self._heat(f"{t:.0f}C: at or above thermal_high_c for {YIELD_AFTER_S} s in the top state")
 
     def status(self):
         return {
@@ -1204,7 +1347,7 @@ class Controller:
             "demand_rpm": None if self.demand is None else round(self.demand),
             "ramp_pos_rpm": None if self.pos is None else round(self.pos),
             "exp_rpm": None if self.exp_ema is None else round(self.exp_ema),
-            "transitions": self.transitions, "thermal_high": self.th_high,
+            "transitions": self.transitions, "thermal_high": self.th_high, "policy": self.policy,
         }
 
 
@@ -1334,13 +1477,22 @@ def run():
                     ready = True
                 if ready:
                     notify("WATCHDOG=1")
+        except Yield as e:
+            reason, code = str(e), EXIT_YIELD
         except Fault as e:
             reason, code = str(e), EXIT_FAULT
         except SystemExit:
             reason = "stopped"
         except Exception as e:  # anything unforeseen still ends in recovery
             reason, code = f"controller error: {e!r}", EXIT_ERROR
-    ok = end_of_control(hw, reason, code != EXIT_STOPPED)
+    if cfg["heat_yields"]:
+        write_status({"mode": "ending", "invocation": os.environ.get("INVOCATION_ID"), "time": now_utc()})  # the guard's 30 s start here
+        if code == EXIT_YIELD:
+            try:
+                write_json_atomic(YIELD, {"reason": reason, "time": now_utc()})
+            except OSError:
+                pass
+    ok = end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD))
     return code if ok else EXIT_UNVERIFIED
 
 
@@ -1429,6 +1581,8 @@ def _handback(hw, cfg, st, result):
 
 
 def _experiment_pre(hw, cfg, ident):
+    if cfg["heat_yields"]:
+        raise Refuse("the everyday configuration is active; probe and calibrate need the test configuration")
     if os.path.exists(INHIBIT):
         raise Refuse(f"inhibited: {read(INHIBIT)}")
     if os.path.exists(HB_FAILED):
@@ -1608,7 +1762,8 @@ def abort(reason, hw=None, progress=None):
     Returns 0 only when all of that is confirmed."""
     tick = progress or (lambda: None)
     hw = hw or Hw()
-    deadline = clock() + 60
+    began, capped = clock(), False
+    deadline = began + 60
 
     def budget():  # the true remaining time, at most one manager call's worth
         return max(0.0, min(SYSTEMCTL_TIMEOUT_S, deadline - clock()))
@@ -1632,6 +1787,10 @@ def abort(reason, hw=None, progress=None):
                 "(None = no answer)")
             ok = False
             break
+        if not capped and clock() - began >= FULL_VERIFY_S and not full_now(hw):
+            capped = True  # no cooling for this long: do not wait for the rest of the abort
+            cap_power(hw)
+            tick()
         left = writers_active(timeout=budget())
         tick()
         jobs = writer_jobs(timeout=budget()) if budget() > 0 else None
@@ -1650,6 +1809,8 @@ def abort(reason, hw=None, progress=None):
         final = hw.get_ovr()
     except (OSError, ValueError):
         final = None
+    if not capped and not (spun and final is True):
+        cap_power(hw)
     ok = ok and spun and r["release_ok"] and final is True
     log(f"abort: full speed {'verified' if spun else 'NOT verified'} ({rpm} RPM); release {r['release_ok']}; "
         f"FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
@@ -1659,7 +1820,7 @@ def abort(reason, hw=None, progress=None):
 def guard_reason_temp(cfg, now, temps, temp_ok_at):
     if now - temp_ok_at >= cfg["temp_timeout_s"]:
         return "guard: temperature unreadable"
-    if temps:
+    if temps and not cfg["heat_yields"]:  # everyday use: Guard._answer judges the answer to heat instead
         t_now, t = temps[-1]
         if t >= cfg["guard_abort_c"]:
             return f"guard: {t:.0f}C >= {cfg['guard_abort_c']}C"
@@ -1683,7 +1844,7 @@ class Guard:
     the guard starts a fresh observation and keeps watching the full speed it established: lost protection
     (FanCtrlOvrd Disabled, fan under full speed for 5 s) aborts again at once, lost monitoring (temperature or fan
     speed unreadable) with the 30 s spacing. With guard_max_w set, package power above it over a 5 s window, or
-    unreadable for 5 s, is an emergency too."""
+    unreadable for 5 s, is an emergency too. In everyday use the temperature rules are replaced by _answer."""
 
     def __init__(self, cfg, hw, abort_fn):
         self.cfg, self.hw, self.abort_fn = cfg, hw, abort_fn
@@ -1695,6 +1856,11 @@ class Guard:
         self.emergency, self.resolved, self.aborted_ok, self.next_try, self.ready = None, False, False, 0.0, False
         self.lost_now = False  # a loss of protection already escalated since the last confirmed abort
         self.healthy = False  # this cycle: no emergency and a valid, safe temperature and fan-speed pair
+        self.policy = policy(cfg)
+        self.heat_since = self.cool_since = self.cool_at = self.absent_since = self.low_full_since = None
+        self.heat_n = self.absent_n = self.full_n = 0
+        self.answered = False  # verified full speed since curve control was last seen
+        self.need_caps = False  # an answer never came: cap the power before the abort's own waits
 
     def _raise(self, reason):
         if reason and self.emergency is None:
@@ -1703,6 +1869,9 @@ class Guard:
 
     def _act(self):
         if self.emergency and not self.resolved and clock() >= self.next_try:
+            if self.need_caps:
+                self.need_caps = False
+                cap_power(self.hw)
             self.resolved = self.abort_fn(self.emergency) == 0
             self.next_try = clock() + 30
             if self.resolved:  # fresh observation: evidence from before the abort is not judged against its length
@@ -1736,6 +1905,68 @@ class Guard:
                 return f"guard: package power {self.watts:.0f} W over {c['guard_max_w']} W"
         return None
 
+    def _controlled(self):
+        """A live controller with this policy reported, within FRESH_S, that it starts or holds curve control."""
+        try:
+            s = read_json(STATUS)
+            return s.get("mode") in ("verifying", "curve") and s.get("policy") == self.policy and fresh(s)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def _answer(self, t, r):
+        """Everyday use. Two obligations, each with ANSWER_S from its first observation, never restarted:
+        heat (guard_abort_c) is answered by verified full speed or by 5 s of cooler readings without a gap; the absence of
+        curve control (two observations in a row) only by verified full speed: three readings in a row at FULL_RPM_MIN,
+        each followed by FanCtrlOvrd read Enabled. Once answered, full speed must stay until control starts again."""
+        try:
+            on = self.hw.get_ovr()
+        except (OSError, ValueError):
+            on = None
+        controlled = self._controlled()  # after the override: a start publishes its record before it turns that off
+        now = clock()
+        self.full_n = self.full_n + 1 if on is True and r is not None and r >= FULL_RPM_MIN else 0
+        if t is None:
+            self.cool_since = None
+        elif t >= self.cfg["guard_abort_c"]:
+            self.heat_since = self.temp_ok_at if self.heat_since is None else self.heat_since
+            self.heat_n, self.cool_since = self.heat_n + 1, None
+        elif self.heat_since is not None:
+            if self.cool_since is None or self.temp_ok_at - self.cool_at > 2.5:
+                self.cool_since = self.temp_ok_at
+            self.cool_at = self.temp_ok_at
+            if self.temp_ok_at - self.cool_since >= 5:
+                self.heat_since, self.heat_n = None, 0
+        if self.full_n >= 3:
+            self.heat_since, self.heat_n = None, 0
+        if not controlled:
+            self.absent_n += 1
+            self.absent_since = now if self.absent_since is None else self.absent_since
+            self.answered = self.answered or self.full_n >= 3
+        elif self.answered or self.absent_n < 2:
+            self.absent_since, self.absent_n, self.answered, self.low_full_since = None, 0, False, None
+        elif self.full_n >= 3:
+            self.answered = True
+        why = None
+        if self.heat_since is not None and now - self.heat_since >= ANSWER_S:
+            why = f"{self.cfg['guard_abort_c']}C not answered by full speed in {ANSWER_S} s"
+        elif self.absent_since is not None and not self.answered and now - self.absent_since >= ANSWER_S:
+            why = f"no curve control and full speed not verified in {ANSWER_S} s"
+        elif self.answered and not controlled:
+            if r is not None:
+                self.low_full_since = (self.low_full_since or self.rpm_ok_at) if r < FULL_RPM_MIN else None
+            if on is False:
+                return "guard: full speed lost: FanCtrlOvrd Disabled"
+            if self.low_full_since is not None and now - self.low_full_since >= 5:
+                return "guard: full speed lost: fan under full speed for 5 s"
+        if why:
+            self.need_caps = self.need_caps or self.emergency is None
+            return "guard: " + why
+        return None
+
+    def pending(self):
+        """Everyday use: heat or the end of control not answered yet."""
+        return self.heat_since is not None or (self.absent_since is not None and not self.answered)
+
     def tick(self):
         c, now = self.cfg, clock()
         t = r = None
@@ -1757,6 +1988,8 @@ class Guard:
             now = clock()
         self._raise(guard_reason_rpm(c, now, self.rpm, self.low_since, self.rpm_ok_at))
         self._raise(self._power(now))
+        if c["heat_yields"] and self.emergency is None:
+            self._raise(self._answer(t, r))
         if self.aborted_ok:
             try:
                 on = self.hw.get_ovr()
@@ -1785,7 +2018,8 @@ class Guard:
         self._act()
         self.healthy = (self.emergency is None and t is not None and r is not None
                         and t < c["guard_abort_c"] and r >= c["guard_min_rpm"]
-                        and now - self.temp_ok_at < c["temp_timeout_s"] and now - self.rpm_ok_at < c["rpm_timeout_s"])
+                        and now - self.temp_ok_at < c["temp_timeout_s"] and now - self.rpm_ok_at < c["rpm_timeout_s"]
+                        and not (c["heat_yields"] and self.pending()))
         self.ready = self.ready or self.healthy  # READY=1 once; current health is `healthy`
         return t, r
 
@@ -1836,8 +2070,11 @@ def guard():
 
     g = Guard(cfg, Hw(), do_abort)
     gref.append(g)
-    last_log, sent_ready = 0.0, False
+    last_log, sent_ready, began = 0.0, False, clock()
     while True:
+        if not cfg["heat_yields"] and clock() - began >= GUARD_TEST_S:
+            log("guard: test time over; ending (the stop hook aborts)")
+            return EXIT_ERROR
         t, r = g.tick()
         if g.ready and not sent_ready:
             notify("READY=1")
@@ -1848,7 +2085,9 @@ def guard():
                                              "emergency": g.emergency, "resolved": g.resolved,
                                              "temp_c": t, "rpm": r, "watts": g.watts,
                                              "power_window_s": None if g.window is None else round(g.window, 1),
-                                             "guard_max_w": cfg["guard_max_w"],
+                                             "guard_max_w": cfg["guard_max_w"], "policy": g.policy,
+                                             "yield_request": g.heat_n >= 2, "pending": g.pending(),
+                                             "full_speed": g.answered,
                                              "energy_age_s": None if g.energy_last_at is None
                                              else round(clock() - g.energy_last_at, 1)})
         except OSError as e:
@@ -1861,7 +2100,26 @@ def guard():
         time.sleep(1)
 
 
+@contextlib.contextmanager
+def admission():
+    """One start or guard-disarm at a time. Protection (abort, restore) never takes it."""
+    try:
+        lock = file_lock(ADMISSION, 2, True, "start/disarm lock")
+        lock.__enter__()
+    except LockBusy:
+        raise Refuse("another resume or guard-disarm is running")
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def guard_disarm(hw=None):
+    with admission():
+        return _guard_disarm(hw)
+
+
+def _guard_disarm(hw):
     """Clean end of a test session: refuses unless no owner or load is active, queued or left in a cgroup, the
     current guard invocation is active and healthy, and full speed is verified. Then authorises exactly that
     invocation to exit 0, and succeeds only on its ExecStopPost acknowledgement (written after systemd reported
@@ -1935,6 +2193,11 @@ def load_ok():
 
 
 def resume(hw=None):
+    with admission():
+        return _resume(hw)
+
+
+def _resume(hw):
     """Operator start of curve control. Writes nothing to hardware itself: it leaves a one-use authorisation and
     starts the service, which disables FanCtrlOvrd under the hardware lock and recovers on any failure. Returns 0
     only when the new invocation reports verified curve control carrying this authorisation's nonce. Once the

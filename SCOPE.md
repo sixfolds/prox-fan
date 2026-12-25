@@ -135,51 +135,53 @@ to log `workers started <n>` once every worker exists):
   integration never winds further into saturation of the correction or the levels (140). Status publication
   (`status.json`, fsync) stays synchronous: the guard, load units and resume read it for freshness.
 
-## Revision 14: everyday use at stock power (DESIGN; nothing below is written or runs)
-
-**Review 31: DESIGN AGREED WITH CHANGES** (227-237; seven P1). The changes are not worked into the text below yet. The main ones: a
-fan fault always wins over heat; the guard asks for a yield before its own deadline and then independently requires verified full
-speed; full speed is watched whenever the curve is off; a yield is a separate, verified exit; one lock for every start and disarm;
-the complete revision 13 settings are pinned; and only **one** automatic return per arming.
-
-**Open choice (operator).** (A) *Manual return*: heat yields to full speed without an inhibit, and the operator turns the curve on again with one
-command. No supervisor, so 230-232 and most of 237 fall away. (B) *Automatic return*: the full design below with every change of
-review 31. A is recommended: with one return per arming the supervisor adds little for its complexity, and it can follow later.
-Either needs 227-229 and 233-236, a code review, and the operator's own yes for a supervised session.
+## Revision 14: everyday use at stock power (written and tested offline; NOT approved, NOT installed, never run)
 
 **Why.** Revision 13 passed its session, but only under 30 W caps. At stock power (65/175 W) the host was recorded at 71-97 C with the
-fan at full speed, so there the curve's heat limits are normal weather, not faults. Today `hot_c`, `crit_c` and the guard's
-temperature rules end control with an inhibit: safe, but the first real load would end the curve until an operator returns.
+fan at full speed, so there the curve's heat limits are normal, not faults. In the test configuration `hot_c`, `crit_c` and the
+guard's temperature rules end control with an inhibit: safe, but the first real load would end the curve until a review.
 The operator's rule stands: heat never lowers power, the fan answers it.
 
-**Idea.** Heat hands the fan to the BIOS override (about 5,600 RPM) through the existing, tested end of control, without an inhibit.
-A small supervisor returns to the curve once the package has stayed cool. Every real fault still inhibits and stays at full speed.
-All of it is off by default: with the new keys unset, controller and guard behave as in revision 13.
+**What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
+until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
+controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237).
 
-1. **Controller, `heat_yields` (default false).** When true, three heat conditions end control as a *yield*: `crit_c` (one reading),
-   `hot_c` for `hot_hold_s`, and thermal priority held without a break for `yield_after_s` (30): state 2 is not enough. A yield runs
-   `end_of_control(fault=False)` and the unit's `restore` as now: full speed verified, or the inhibit is written. It leaves
-   `/run/prox-fan/heat-yield` with its invocation. Everyday values: `thermal_high_c` 70, `hot_c` 80, `hot_hold_s` 10, `crit_c` 95, `start_max_c` 65.
-2. **Guard, `guard_heat_grace_s` (default null).** When set (30), the two temperature rules (`guard_abort_c`, fast rise) are replaced
-   by: a reading at or above `guard_abort_c` starts a timer; it is cleared by verified full speed (override Enabled and fan >= 4,500) or
-   by 5 s of readings under `guard_abort_c`; at 30 s it is an emergency as now (abort, inhibit). So the guard no longer judges the heat but whether
-   the fan answered it. Unreadable temperature or fan, low fan speed and lost protection after an abort: unchanged. `guard_max_w` null.
-   The unit's `RuntimeMaxSec=8h` would end it with an abort; an everyday guard must run without it.
-3. **Supervisor, `prox-fan auto` (`prox-fan-auto.service`, `Restart=no`, never enabled at boot).** Starting it is the operator's
-   authorisation for this boot. Every 5 s: an inhibit ends it (full speed stays). Curve control active: nothing to do. Otherwise it goes on only if
-   the last controller invocation is the one in `heat-yield` (any other end, an operator's stop included, ends the supervisor), the guard is
-   healthy, ownership is released and full speed is verified; when the 30 s average temperature has stayed at or under 50 C for
-   300 s it calls the existing `resume()`, whose own checks and one-use authorisation are unchanged. A `Refuse` (for example one
-   warm reading) is retried on the next cool period; a failed resume aborts and inhibits as now, which ends the supervisor.
-   At most one return per 5 min, so the fan cannot hunt between curve and full speed. The supervisor writes nothing to the hardware itself.
-4. **After a reboot** the qualification (probe and calibration of this boot) is gone, so the fan stays at full speed until an operator repeats it.
+**Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
+would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator
+may still ask for it; nothing below stands in its way.
 
-**Not in this revision:** start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
+1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
+   (45 C 2,200 RPM to 70 C the calibrated top, `ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
+   `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95, a mandatory guard and no guard power limit (235). Both processes publish the hash of
+   what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
+2. **Yield** (`Controller._heat`): `crit_c` (one reading), `hot_c` held for `hot_hold_s`, readings without a break at or above 70 C for 30 s in the
+   top state (236), or the guard's request. Only from verified control and a complete valid observation, and only after every fan fault of the same
+   observation was judged (227); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`), `ExecStopPost` restores as always.
+3. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
+   - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. From the second hot reading it asks the controller to yield.
+   - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
+     4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
+   Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower fan after 5 s. The controller publishes its record before it
+   turns the override off, and an `ending` record as soon as it ends. An unanswered obligation is an emergency: power caps, then the abort.
+4. **Guard supervision** (234): the controller faults when its guard has an emergency or has published no good record for 5 s. Heat at verified full speed is
+   neither an emergency nor pending; `healthy` still needs under 85 C, so a start or a disarm waits for that.
+5. **Power caps as the last resort** (233): `cap_power` lowers both limits of every enabled package zone to 30 W, never raises one, reads them back and says so in the inhibit
+   file. Used only when full speed is not verified: by the guard before that abort, by `abort` after 30 s without cooling or at its end, by `recover` when it fails.
+   `ExecStopPost` runs these too if the controller or the guard dies. Never for heat alone; an operator restores the limits.
+6. **`fan on` / `fan off`**: on = no inhibit, everyday configuration saved, guard started and healthy, `resume`; off = stop, then the acknowledged guard-disarm.
+   One admission lock serialises `resume` and `guard-disarm` (231); protection never takes it. `install.sh` now installs `fan`.
+7. **After a reboot** the calibration of this boot is gone and `fan on` refuses. The override is expected to be Enabled then, but a reset while the
+   curve runs may leave it Disabled with the firmware's own fan control: check with `fan` (237).
+
+**Changed in the test configuration too:** the power caps of 5; the admission lock; the guard's 8 h limit moved from the unit into the guard; `policy` and three
+guard fields in the records.
+
+**Not in this revision:** automatic return, start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
 candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
 
-**Qualification, after a review of the code and the operator's own yes:** one attended session at stock power: idle on the curve 30 min
-(T6 limits reported); load 4, then 16 threads until a yield; full speed within 30 s of it; cooling and one automatic return; SIGKILL of the
-controller (inhibit or operator stop: no automatic return) and of the supervisor (curve keeps its guard); stop. Caps are applied only when full speed cannot be verified.
+**Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power with an independent monitor: `fan on`; idle on
+the curve 30 min with the T6 limits; 4, then 16 threads for at most the existing load time each, recording whether each completed or yielded; for a yield: full speed within 30 s,
+no inhibit, stock power unchanged, and `fan on` again after cooling; SIGKILL of the controller; `fan off`. The caps path is shown separately, not by losing the fan.
 
 ## 1. Research findings (unchanged)
 
