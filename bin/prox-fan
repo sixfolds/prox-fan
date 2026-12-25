@@ -2339,7 +2339,9 @@ def guard_record(g, me, t, r):
             "healthy": g.healthy, "emergency": g.emergency, "resolved": g.resolved, "temp_c": t, "rpm": r,
             "watts": g.watts, "power_window_s": None if g.window is None else round(g.window, 1),
             "guard_max_w": g.cfg["guard_max_w"], "everyday": g.cfg["heat_yields"], "policy": g.policy,
-            "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(), "owes": g.owes(),
+            "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(),
+            # what others take over for good: not a single observation without a controller, which the next one may still take back
+            "owes": {k: at for k, at in g.owes().items() if k != "absent" or g.absent_n >= 2},
             "full_at": g.full_at,
             "energy_age_s": None if g.energy_last_at is None else round(clock() - g.energy_last_at, 1)}
 

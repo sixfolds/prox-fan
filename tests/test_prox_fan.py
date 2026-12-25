@@ -2095,6 +2095,22 @@ class TestEverydayGuard(FakeTime):
         self.assertTrue(self.g.healthy)
         self.assertFalse(self.disarm())
 
+    def test_one_observation_without_a_controller_is_not_handed_on(self):
+        """The next one may take it back; whoever took it over could not, and would cap the power under a healthy curve."""
+        owes = lambda: pf.guard_record(self.g, "ME", 50, 1900)["owes"]
+        self.run_g(3)
+        self.curve()
+        self.assertEqual(owes(), {})
+        mode, self.ctl_mode = self.ctl_mode, None
+        self.run_g()
+        self.assertEqual((owes(), list(self.g.owes())), ({}, ["absent"]))
+        self.ctl_mode = mode
+        self.run_g()
+        self.assertEqual(self.g.owes(), {})
+        self.ctl_mode = None
+        self.run_g(2)
+        self.assertEqual(owes(), {"absent": self.clock.t - 1 + 30})
+
     def test_a_hot_guard_at_full_speed_declines_and_goes_on(self):
         """Review 33, 264."""
         self.hw.temp_c = 86

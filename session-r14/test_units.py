@@ -299,12 +299,12 @@ subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-s
 ok("a killed step is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("baseline", "STOP"))
 ok("after which only the way out is left", steps.missing(["baseline"]) and steps.missing(["on"]) and not steps.missing(["abandon"]))
 steps.D = steps.E + "/tests"
-with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(pr, "inhibited", lambda: "another"):  # not what the keeper sees
+with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(pr, "inhibited", mock.Mock(side_effect=[pr.inhibited(), "another"])):  # the watcher goes; the keeper sees another inhibit
     try:
         steps.finish("abandon")
     except steps.Stop:
         pass
-ok("not as it was when it was asked: the keeper refuses and watches on", steps.beating("keeper")["active"] and steps.wait(steps.fresh, 20) and not steps.established())
+ok("not as it was when it was asked: the keeper refuses and watches on", steps.WATCHER == "keeper" and steps.beating("keeper")["active"] and steps.wait(steps.fresh, 20) and not steps.established())
 steps.WATCHER = "watcher"
 do("abandon")
 time.sleep(8)

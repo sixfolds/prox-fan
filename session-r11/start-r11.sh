@@ -23,7 +23,7 @@ tail -1 $E/T0r11-unittest.txt; tail -1 $E/T0r11-r11py.txt; tail -1 $E/T0r11-scri
 grep -q skipped $E/T0r11-unittest.txt $E/T0r11-fan.txt $E/T0r11-r11py.txt; rc=$?; [ $rc = 1 ] || die "tests skipped on prox (or the check failed: $rc)"
 grep -Eqx '([0-9]+) of \1 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixture summary"
 # the exact totals of the reviewed revision (CI and the workstation ran the same files)
-grep -Eq '^Ran 293 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 293 run, all OK"
+grep -Eq '^Ran 294 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 294 run, all OK"
 grep -Eq '^Ran 32 tests in ' $E/T0r11-fan.txt && grep -qx OK $E/T0r11-fan.txt || die "fan command tests: not 32 run, all OK"
 grep -Eq '^Ran 21 tests in ' $E/T0r11-r11py.txt && grep -qx OK $E/T0r11-r11py.txt || die "helper tests: not 21 run, all OK"
 grep -qx '150 of 150 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixtures: not 150 of 150"

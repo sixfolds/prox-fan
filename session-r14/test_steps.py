@@ -687,7 +687,7 @@ class RaiseTest(StepsBase):
     def test_restores_short_term_first(self):
         order, real = [], pr.pf.write
         with mock.patch.object(pr.pf, "write", lambda f, v: (order.append(os.path.basename(f)[:12]), real(f, v))):
-            steps.Raise().go("r.json")
+            self.assertIsNone(self.got(steps.Raise().go, "r.json"))
         self.assertEqual((order, fixture.limits(self.root), pr.power_mode()[0], self.owed()), (["constraint_1", "constraint_0"], [65, 175], "stock", []))
 
     def test_every_failure_puts_the_caps_back(self):
@@ -773,9 +773,12 @@ class RaiseTest(StepsBase):
             with self.subTest(w.__name__):
                 self.setUp()
                 fan = self.root + "/sys/class/hwmon/hwmon1/fan1_input"
-                with mock.patch.object(pr.pf, "write", w):
+                raised = []
+                with mock.patch.object(pr.pf, "write", lambda f, v: (raised.append(os.path.basename(f)[:12]), w(f, v))):
                     with self.assertRaises(Exception):
                         steps.Raise().go("r.json")
+                # what is seen after the first write stops the second; a write that failed or went wrong shows only later
+                self.assertEqual(raised, ["constraint_1", "constraint_0"] if w in (second_fails, wrong) else ["constraint_1"])
                 self.assertEqual((fixture.limits(self.root), "power" in self.owed()), ([30, 30], True))
                 self.assertNotEqual(pr.power_mode()[0], "stock")
                 self.assertTrue(os.path.exists(steps.PHASE()))  # for the stop hook, which caps and verifies once more
@@ -814,7 +817,7 @@ class RaiseTest(StepsBase):
 
     def test_exact_stock_or_stop(self):
         self.stops(steps.stock_exact, "r.json", why="not stock")
-        steps.Raise().go("r.json")
+        self.assertIsNone(self.got(steps.Raise().go, "r.json"))
         steps.stock_exact("r.json")
         self.assertEqual(pr.rj(self.d + "/r.json")["msr_0x610"], steps.STOCK_MSR)
 
