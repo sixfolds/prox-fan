@@ -17,7 +17,7 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   and tests (217, 218), heat alternating around 70 C (222), T9's last-minute window (223). Review 31 confirmed 217, 218 and 223, and
   asked for a stricter 222 test and T9 fixtures (238, 239), made since.
 - **Everyday use at stock power** (same branch): written and tested offline with the changes of review 31, with a manual return to the curve
-  (`fan on`). Reviews 32 to 35 of the code required changes; 240-287 are made (the last three not reviewed again), 288-295 stay open for unattended use. Not installed, never run. An automatic return is the operator's choice and not written.
+  (`fan on`). Reviews 32 to 35 of the code required changes; 240-287 are made, 288-295 stay open for unattended use. Review 36 approved the code for planning one attended session, with one small change (296), made. Not installed, never run. An automatic return is the operator's choice and not written.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.

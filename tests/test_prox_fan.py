@@ -3560,6 +3560,29 @@ class TestAbortCaps(Base):
         self.assertGreater(notes[-2][1], t0 + 80)  # and moved on with the cooling
         self.assertEqual(notes[-1][1:], (None, True))
 
+    def test_a_slow_reading_counts_from_its_end(self):
+        """Review 36, 296: the third fan reading takes 14.5 s, then the second protect as long; the fan is fast all the time."""
+        self.hw.ovr, t0, n, notes, protects = True, self.clock.t, [], [], []
+
+        def fan():
+            n.append(1)
+            if len(n) == 3:
+                self.clock.t += 14.5
+            return 5600
+
+        def protect(hw):
+            protects.append(1)
+            if len(protects) == 2:
+                self.clock.t += 14.5
+            return {"release_ok": True}
+        self.hw.fan = fan
+        with mock.patch.multiple(pf, kill_units=lambda *a, **k: True, writer_jobs=lambda **k: [], busy_cgroups=lambda **k: [], protect=protect,
+                                 writers_active=lambda **k: [] if len(n) >= 3 else ["prox-fan.service"]):
+            self.assertEqual(pf.abort("x", hw=self.hw, note=lambda by, cool=False, at=None: notes.append((by, at))), 0)
+        self.assertNotIn(("cap_power",), self.hw.events)
+        first = next(x for x in notes if x[1] is not None)
+        self.assertEqual(first, (t0 + 46.5, t0 + 16.5))
+
     def test_the_end_of_an_abort_says_what_it_achieved(self):
         self.hw.fan = 1900
         for ok in (True, False):

@@ -144,7 +144,7 @@ The operator's rule stands: heat never lowers power, the fan answers it.
 
 **What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
 until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
-controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 35 read the code and required more (240-287 built since; 288-295 open, below).
+controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 35 read the code and required more (240-287 built since; 288-295 open, below). Review 36 approved the code for planning the session, with one more change (296, built).
 
 **Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
 would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator

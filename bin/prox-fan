@@ -744,12 +744,13 @@ def wait_rpm(hw, minimum, within_s, need=3, each=lambda: None):
 
 
 def full_now(hw):
-    """One reading: the fan at full speed, then FanCtrlOvrd read Enabled."""
+    """One reading: the fan at full speed, then FanCtrlOvrd read Enabled. Returns when the fan speed was read, else None."""
     r = _rpm_or_none(hw)
+    at = clock()
     try:
-        return r is not None and r >= FULL_RPM_MIN and hw.get_ovr() is True
+        return at if r is not None and r >= FULL_RPM_MIN and hw.get_ovr() is True else None
     except (OSError, ValueError):
-        return False
+        return None
 
 
 class CycleLog:
@@ -1994,11 +1995,12 @@ def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False, a
         nonlocal full_n, looked
         if clock() - looked >= 0.9:
             looked = clock()
-            full_n = full_n + 1 if full_now(hw) else 0
+            at = full_now(hw)
+            full_n = 0 if at is None else full_n + 1
             if full_n >= 3:
-                fb.cooled(looked)
+                fb.cooled(at)
             fb.poll()
-            note(fb.by, at=looked if full_n >= 3 else None)
+            note(fb.by, at=at if full_n >= 3 else None)
         tick()
 
     ok = set_inhibit(f"abort: {reason}")
