@@ -3667,7 +3667,8 @@ class TestLoadScript(Base):
                     break
             return lines, p.wait(5)
         finally:
-            os.killpg(p.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):  # "not safe to start": nobody is left
+                os.killpg(p.pid, signal.SIGKILL)
             p.stdout.close()
 
     def test_what_the_load_says(self):
