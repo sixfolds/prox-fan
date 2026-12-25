@@ -41,6 +41,7 @@ M = [  # what is judged
  # the two processes
  (P, "j.proof.at(asked) is not None", "True"), (P, 'silent or inv is not None and inv == left\n', "silent\n"), (P, "silent and inv not in (left, told)", "silent and inv != told"),
  (P, "j is not None and j.on is False and", "j is None or j.on is False and"), (S, "not unread(s) and not s", "not s"),
+ (S, 'need(wait(fresh, 20), "the keeper', 'need(True, "the keeper'), (S, 'start_unit("keeper")  # it finds', "pass  # it finds"),
  # the steps' judgements
  (S, "(done - start_us) / 1e6 >= 289", "True"), (S, "t > start_us > 0", "True"), (S, 'and result == "success"', 'and result in ("success", "")'), (S, "if off >= 2:", "if off >= 1:"),
  (S, "high = high or hot >= 2", "high = high or hot >= 1"), (S, "if at - low >= 5:", "if at - low >= 9:"), (S, "span >= seconds - 0.2", "True"), (S, 'run[-1]["obs_mono"] - r["obs_mono"] > 2.5', "False"),

@@ -273,7 +273,7 @@ fresh("after both hung")
 
 steps.retire("watch")
 steps.WATCHER = "keeper"
-ok("the keeper alone does the watching", steps.wait(lambda: (pr.rj(pr.RUN + "/keeper.json") or {}).get("full_since"), 30))
+ok("the keeper alone does the watching", steps.wait(steps.fresh, 20) and not steps.established())
 for n in (1, 2):  # a second loss after a recovery is answered again
     fan(on=False)
     steps.wait(lambda: open(steps.E + "/keeper.log").read().count("TRIP full-lost") == n and pr.override() is True, 30, 0.2)
@@ -295,7 +295,7 @@ with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(steps, "
         steps.finish("abandon")
     except steps.Stop:
         pass
-ok("full speed not verified at the very end: the keeper watches again", steps.beating("keeper") and steps.wait(lambda: steps.state()["full_since"], 30))
+ok("full speed not verified at the very end: the keeper watches again", steps.beating("keeper") and steps.wait(steps.fresh, 20) and not steps.established())
 steps.WATCHER = "watcher"
 do("abandon")
 time.sleep(8)

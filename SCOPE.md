@@ -246,7 +246,7 @@ reasons a step expects; a reason that arrives meanwhile stays in force. `t6` run
 - `close` and `abandon` put the original settings back and observe 300 s; the watcher retires first, the keeper last, and the step then verifies full speed itself. If that fails the keeper is
   started again. The session is PASS only with every step passed, a yield seen under load and every yield's manual return.
 
-**Offline tests.** `test_protect.py` and `test_steps.py` (83, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
+**Offline tests.** `test_protect.py` and `test_steps.py` (84, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
 watchdogs and stop hooks under systemd on a throwaway CI machine with fake hardware files and `/run` as another filesystem; `.github/breakages.py` puts in deliberate faults one at a time, and each
 must fail an assertion with every test run. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first,
 in that order, before the curve is started.

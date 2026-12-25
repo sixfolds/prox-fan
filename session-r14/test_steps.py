@@ -423,6 +423,27 @@ class RefusalTest(StepsBase):
         steps.established()
         self.assertEqual(self.clock(), t + 1)
 
+    def test_the_end(self):
+        """The keeper takes over although a record of an earlier takeover lies there; whatever fails after its retirement brings it back."""
+        did, old = [], self.record()
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.json", dict(old, mono=1.0))
+        pr.pf.write_json_atomic(pr.pf.OWNER, {"state": "released"})
+
+        def each():
+            self.record()
+            if "watch" in did:
+                pr.pf.write_json_atomic(pr.RUN + "/keeper.json", self.record())
+        self.each = each
+        rest = mock.Mock()
+        with mock.patch.multiple(steps, retire=did.append, start_unit=lambda u: did.append("start " + u), stock_exact=lambda n: None, observe=lambda: "seen", journal=lambda *a: "", rest=rest,
+                                 sh=lambda *a, **k: "disabled"):
+            self.assertEqual((self.got(steps.finish, "close"), did), ("seen", ["watch", "keeper"]))
+            did.clear()
+            steps.WATCHER, rest.side_effect = "watcher", steps.Stop("lost")
+            self.record()
+            self.stops(steps.finish, "close", why="lost")
+            self.assertEqual(did, ["watch", "keeper", "start keeper"])
+
     def test_the_gate(self):
         temps = iter([60.0, 54.0, 56.0, 55.0, 54.0, 53.0])
         self.each = lambda: self.record(temp=next(temps))

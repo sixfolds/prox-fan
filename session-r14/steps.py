@@ -157,9 +157,15 @@ def sha(path):
 
 # ---- the state every step stands on
 
-def state():
+def fresh():
+    """The present record, or None: one of an earlier takeover by the keeper is no record."""
     s = rj(f"{pr.RUN}/{WATCHER}.json")
-    need(s is not None and 0 <= pr.clock() - s["mono"] < pr.BEAT_S, f"no fresh record of the {WATCHER}")
+    return s if s is not None and 0 <= pr.clock() - s["mono"] < pr.BEAT_S else None
+
+
+def state():
+    s = fresh()
+    need(s is not None, f"no fresh record of the {WATCHER}")
     return s
 
 
@@ -1136,7 +1142,8 @@ def finish(name):
             os.remove(f)
     retire("watch")
     WATCHER = "keeper"
-    need(wait(lambda: (rj(f"{pr.RUN}/keeper.json") or {}).get("full_since") and not state()["owed"], 40), "the keeper did not take over")
+    need(wait(fresh, 20), "the keeper did not take over")
+    established()
     sound(False, tripped=True)
     need(reasons() == inhibited, f"the inhibit changed: {reasons()}")
     stock_exact(f"rapl-{name}-keeper.json")
