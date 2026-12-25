@@ -144,7 +144,7 @@ The operator's rule stands: heat never lowers power, the fan answers it.
 
 **What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
 until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
-controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 34 read the code and required more (240-284), built since.
+controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 35 read the code and required more (240-287 built since; 288-295 open, below).
 
 **Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
 would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator
@@ -173,7 +173,7 @@ may still ask for it; nothing below stands in its way.
    known to be down must show its mode by a fresh record of its own (253, 269, 282).
 6. **Power caps as the last resort** (233, 243-246): `cap_power` lowers both limits of every enabled package zone to 30 W. It lowers only what it could read, so it cannot raise
    anything, one bad zone does not stop the others, and it counts as applied only when sysfs and MSR 0x610 both say so. When: 30 s after a recovery began or last
-   verified cooling, by itself or by the guard (`full_at`, 274); and at the end of every recovery that fails, again if the first attempt was not verified. `CapFallback` does it from a thread of its own that makes
+   verified cooling, by itself or by the guard, its own aborts included (`full_at`, 274, 285); and at the end of every recovery that fails, again if the first attempt was not verified. `CapFallback` does it from a thread of its own that makes
    no fan, SMM or BIOS call: a hung driver does not hold up the caps, hung caps do not hold up the recovery, and without a thread the recovery's own loops do it (257, 261). No deadline is shared between processes (259, 260): the guard gives
    its abort what is already due, publishes the abort's own deadline before and during it for its stop hook (273), keeps it due if the abort achieved neither full speed nor caps, and goes on watching the fan whatever
    the abort could confirm (278). It also watches itself: an observation that takes 15 s caps the power before the watchdog kills it at 20 s and is an emergency (258, 279). An attempt is claimed under a lock against the deadline of that
@@ -192,7 +192,10 @@ unit into the guard, its start limit is 45 s, and it loads the `msr` module; the
 **Known and accepted:** starting the probe or calibration unit by hand while the curve runs still stops the curve, because `Conflicts=` acts before any check the unit could make. That is a
 clean stop at verified full speed; the experiment then refuses and leaves this boot's results alone (253).
 
-**Needed before unattended use:** something that watches the fan after the guard itself has died. Its stop hook establishes full speed or caps the power, but nothing observes the host after that hook (243). In an attended
+**Needed before unattended use:** something that watches the fan after the guard itself has died. Its stop hook establishes full speed or caps the power, but nothing observes the host after that hook (243).
+Review 35 adds what the same independent process should take over, because it does not depend on the guard's loop, threads or lifetime: an observation that hangs while an earlier cap still hangs (288),
+a cap that is due before the next abort (289), a cap retry that must outlive its command (290), no thread to be had (291). Also open: a disarm request replaced between check and use (292), a stop during the start
+that hides a late acquisition fault or passes one more write (293) or that the guard takes for lost full speed (294), guard health changing during slow manager answers before a probe or calibration (295). In an attended
 session the independent watcher does this, with its own caps.
 
 **Not in this revision:** automatic return, start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the

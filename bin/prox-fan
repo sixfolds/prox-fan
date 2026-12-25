@@ -852,11 +852,12 @@ class CapFallback:
         """Seconds until the caps are due."""
         if self.own is not None:
             return self.own() - clock()
-        if clock() >= self.by:
+        now = clock()  # one look at the clock: whatever comes due has asked the guard first
+        if now >= self.by:
             at = guard_full_at()
             if at is not None:
                 self.cooled(at)
-        return self.by - clock()
+        return self.by - now
 
     def _run(self):
         while not self.off.is_set():
@@ -1039,16 +1040,20 @@ def current(rec, inv):
 
 
 def guard_healthy(inv=None):
-    """The current guard invocation, with no emergency, reported a valid, safe temperature and fan-speed pair in
-    its latest cycle, within the last FRESH_S. The manager is asked first; freshness is judged after it answers."""
+    return healthy_guard(inv) is not None
+
+
+def healthy_guard(inv=None):
+    """The guard's record if the current invocation, with no emergency, reported a valid, safe temperature and fan-speed pair in
+    its latest cycle, within the last FRESH_S; else None. The manager is asked first; freshness is judged after it answers."""
     try:
         if inv is None:
             inv = unit_invocation("prox-fan-guard.service")
         g = read_json(GUARD_STATUS)
-        return (inv is not None and g.get("invocation") == inv and g.get("emergency") is None
-                and g.get("healthy") is True and fresh(g))
+        return g if (inv is not None and g.get("invocation") == inv and g.get("emergency") is None
+                     and g.get("healthy") is True and fresh(g)) else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def guard_matches(g, cfg):
@@ -1151,8 +1156,10 @@ class Controller:
         checked_at, ginv = clock(), None
         if c["require_guard"]:
             ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
-            if not ginv or not guard_healthy(ginv):
+            g = healthy_guard(ginv) if ginv else None
+            if g is None:
                 raise Refuse("prox-fan-guard is not running healthy")
+            self.guard_mono = g["mono"]  # its records are followed from the first one accepted
         self.ginv = ginv
         self._start_readings()
         top_state, top_rpm = self.levels[1]
@@ -1965,13 +1972,13 @@ def result_ok(name):
     return 0 if ok else 1
 
 
-def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False: None):
+def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False, at=None: None):
     """Inhibit; stop the load; protect at once; kill every manual owner; wait, against an absolute 60 s
     deadline set before the first kill, until no owner or load unit is active or queued and none of their
     cgroups holds a process; protect again; verify full speed. Owner locks are not taken, so it acts even when
     an owner is hung. `progress` is called around every blocking step (the guard pings its watchdog there). `by`: when the power is
-    capped at the latest, if that is already under 30 s from now; `note(by, cool)` is told that time whenever it was judged again, and at the
-    end None, if full speed was verified (cool) or the power was capped.
+    capped at the latest, if that is already under 30 s from now; `note(by, cool, at)` is told that time whenever it was judged again, and at the
+    end None, if full speed was verified (cool) or the power was capped; `at` is when full speed was last verified, if it was.
     Returns 0 only when all of that is confirmed."""
     tick = progress or (lambda: None)
     hw = hw or Hw()
@@ -1989,9 +1996,9 @@ def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False: N
             looked = clock()
             full_n = full_n + 1 if full_now(hw) else 0
             if full_n >= 3:
-                fb.cooled()
+                fb.cooled(looked)
             fb.poll()
-            note(fb.by)
+            note(fb.by, at=looked if full_n >= 3 else None)
         tick()
 
     ok = set_inhibit(f"abort: {reason}")
@@ -2027,6 +2034,7 @@ def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False: N
     r = protect(hw)
     tick()
     spun, rpm = wait_rpm(hw, FULL_RPM_MIN, FULL_VERIFY_S, each=fb.poll)
+    at = clock()
     tick()
     try:
         final = hw.get_ovr()
@@ -2035,7 +2043,7 @@ def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False: N
     tick()
     cool = spun and final is True
     ok = fb.settle(cool, tick) and ok and r["release_ok"]
-    note(None if cool or fb.ok else fb.by, cool)
+    note(None if cool or fb.ok else fb.by, cool, at if cool else None)
     log(f"abort: full speed {'verified' if spun else 'NOT verified'} ({rpm} RPM); release {r['release_ok']}; "
         f"FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
     return 0 if ok else EXIT_UNVERIFIED
@@ -2116,6 +2124,12 @@ class Guard:
             # fresh observation: evidence from before the abort is not judged against its length
             self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = self.ovr_ok_at = now
             self.full_low_since, self.full_n = None, 0
+
+    def noted(self, by, cool, at):
+        """What an abort reports, while it runs and at its end."""
+        self.carry, self.cool = by, cool
+        if at is not None:
+            self.full_at = at
 
     def _count_full(self, on, r):
         self.full_n = self.full_n + 1 if on is True and r is not None and r >= FULL_RPM_MIN else 0
@@ -2371,8 +2385,8 @@ def guard():
         finally:
             sleep = saved
 
-    def note(by, cool=False):  # published at once: if this process is killed, its stop hook goes on from there
-        g.carry, g.cool = by, cool
+    def note(by, cool=False, at=None):  # published at once: for this guard's stop hook if it is killed, and for other recoveries
+        g.noted(by, cool, at)
         try:
             write_json_atomic(GUARD_STATUS, guard_record(g, me, None, g.rpm))
         except OSError as e:

@@ -1562,6 +1562,23 @@ class TestEveryday(FakeTime):
                         with self.assertRaisesRegex(pf.Fault, "silent"):
                             c.start()
 
+    def test_a_guard_silent_before_the_lock_is_noticed_too(self):
+        """Review 35, 287: accepted 2.45 s old, then 2.6 s for the first readings, and a new record just before the first check."""
+        self.hw.temp_c, self.hw.ovr = 50, True
+        c = pf.Controller(self.hw, dict(self.c0), IDENT)
+        self.authorise()
+        self.clock.t += 2.45
+        real, slow = self.hw.temp, [2.6]
+
+        def temp():
+            if slow:
+                self.clock.t += slow.pop()
+                self.guard(mono=self.clock.t)
+            return real()
+        with mock.patch.object(self.hw, "temp", temp), self.assertRaisesRegex(pf.Refuse, "silent"):
+            c.start()
+        self.assertEqual(self.hw.writes(), [])
+
     def test_a_guard_emergency_at_the_manual_acquisition_is_seen_at_once(self):
         self.hw.temp_c, self.hw.ovr = 50, True
         c = pf.Controller(self.hw, dict(self.c0), IDENT)
@@ -2433,6 +2450,41 @@ class TestCapFallback(Base):
                 with mock.patch.object(pf, "protect", lambda hw: self.clock.sleep(2) or hw.set_ovr(True) or {"release_ok": True}):
                     self.assertEqual(pf.recover(self.hw), not caps)
                 self.assertEqual(self.hw.events.count(("cap_power",)), caps)
+
+    def test_a_deadline_that_passes_during_the_look_at_it_still_asks_the_guard(self):
+        """Review 35, 286: 29.99999 s at the first look at the clock, 30.00005 s right after."""
+        t0 = self.clock.t
+        fb = pf.CapFallback(self.hw)
+        pf.write_json_atomic(pf.GUARD_STATUS, {"full_at": t0 + 29.5})
+        times = [t0 + 29.99999]
+        with mock.patch.object(pf, "clock", lambda: times.pop(0) if times else t0 + 30.00005):
+            fb.poll()
+            self.assertFalse(fb.tried)
+            fb.poll()
+        self.assertEqual((fb.tried, fb.by), (False, t0 + 59.5))
+        fb.cooled(t0 + 10)  # older evidence, late
+        self.assertEqual(fb.by, t0 + 59.5)
+
+    def test_full_speed_verified_inside_the_abort_of_the_guard_counts_for_others(self):
+        """Review 35, 285: the guard's abort waits for the units; the recovery of the stop hook is held up for 31 s."""
+        self.hw.ovr, other, seen = True, pf.CapFallback(self.hw), []
+        g = pf.Guard(everyday_cfg(), self.hw, None)
+        g.acting = True
+
+        def note(by, cool=False, at=None):
+            g.noted(by, cool, at)
+            pf.write_json_atomic(pf.GUARD_STATUS, pf.guard_record(g, "ME", None, None))
+            other.poll()
+            seen.append(self.clock.t)
+        t0 = self.clock.t
+        with mock.patch.multiple(pf, **dict(self.QUIET, writers_active=lambda **k: ["prox-fan.service"])):
+            self.assertEqual(pf.abort("x", hw=self.hw, note=note), pf.EXIT_UNVERIFIED)
+        self.assertGreater(seen[-1], t0 + 60)
+        self.assertEqual((other.tried, g.cool, g.carry), (False, True, None))
+        self.assertGreater(g.full_at, seen[-2])  # the last verification counts too
+        self.clock.t = g.full_at + 30
+        other.poll()
+        self.assertTrue(other.tried)
 
     def test_unverified_caps_are_tried_again(self):
         results = [False, True]
@@ -3502,7 +3554,7 @@ class TestAbortCaps(Base):
             return lambda *a, **k: self.clock.sleep(4.9) or answer
         self.hw.ovr, notes, t0 = True, [], self.clock.t
         with mock.patch.multiple(pf, kill_units=slow(True), writer_jobs=slow([]), busy_cgroups=lambda **k: [], writers_active=slow(["prox-fan.service"])):
-            self.assertEqual(pf.abort("x", hw=self.hw, note=lambda by, cool=False: notes.append((self.clock.t, by, cool))), pf.EXIT_UNVERIFIED)
+            self.assertEqual(pf.abort("x", hw=self.hw, note=lambda by, cool=False, at=None: notes.append((self.clock.t, by, cool))), pf.EXIT_UNVERIFIED)
         self.assertNotIn(("cap_power",), self.hw.events)
         self.assertEqual(notes[0], (t0, t0 + 30, False))  # published before anything can block
         self.assertGreater(notes[-2][1], t0 + 80)  # and moved on with the cooling
@@ -3514,8 +3566,9 @@ class TestAbortCaps(Base):
             with self.subTest(ok):
                 self.hw.cap_power, notes, t0 = lambda: ok, [], self.clock.t
                 with mock.patch.multiple(pf, kill_units=lambda *a, **k: True, writers_active=lambda **k: [], writer_jobs=lambda **k: [], busy_cgroups=lambda **k: []):
-                    pf.abort("x", hw=self.hw, note=lambda by, cool=False: notes.append((by, cool)))
-                self.assertEqual(notes[-1], (None if ok else t0 + 30, False))
+                    pf.abort("x", hw=self.hw, note=lambda by, cool=False, at=None: notes.append((by, cool, at)))
+                self.assertEqual(notes[-1], (None if ok else t0 + 30, False, None))
+                self.assertEqual({n[2] for n in notes}, {None})  # a slow fan is never reported as verified
 
     def test_no_caps_when_the_fan_is_fast_and_only_the_units_hang(self):
         self.hw.ovr = True
