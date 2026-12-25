@@ -282,6 +282,11 @@ class JudgementTest(StepsBase):
             self.assertGreaterEqual(asked["at"], 1007)
             self.assertFalse(os.path.exists(pr.RUN + "/challenge.json"))
             self.assertEqual((self.got(steps.guard_alone), len(did)), (GINV, 1))
+            until = self.clock() + 20
+            self.each = lambda: (each(), self.record(full_since=None if self.clock() < until else 1.0))  # a loss that the answers do not show
+            self.assertEqual(self.got(steps.guard_alone), GINV)
+            self.assertGreaterEqual(self.clock(), until)
+            self.each = each
             slow["keeper"] = ("another", 0)  # the keeper of before
             self.stops(steps.guard_alone, why="did not both")
             slow["keeper"] = ("K", 9e9)

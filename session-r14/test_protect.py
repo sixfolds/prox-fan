@@ -732,6 +732,13 @@ class CapperTest(Base):
         open(self.root + "/dev/cpu/0/msr", "w").close()
         self.ref = (pr.rapl(), 0x2000003)
         self.c = pr.Capper(pr.Crew(pr.zones()))
+        self.addCleanup(self.written)
+
+    def written(self):
+        """Its record is written by a thread: not into a folder that is being deleted."""
+        end = time.monotonic() + 2
+        while self.c.crew.busy[("cap", "mode")] and time.monotonic() < end:
+            time.sleep(0.01)
 
     def go(self, wait=True):
         self.c.step("why")
