@@ -714,6 +714,7 @@ def _protect(hw, locked):
                             pass
         if write_now:
             try:
+                log(f"protect: FanCtrlOvrd was {on}, writing Enabled")  # before the write: who sees it Enabled later than this knows by whom
                 hw.set_ovr(True)
                 try:
                     on = hw.get_ovr()
@@ -1587,6 +1588,7 @@ def end_of_control(hw, reason, fault):
     log(f"ending: {reason}")
     if fault:
         set_inhibit(reason)
+    log(f"ending: test load before the kill: {busy_cgroups(owners=False)}")
     kill_units(LOAD_UNITS)
     end, gone = clock() + 3, False  # a short wait: cooling must not depend on it
     while True:

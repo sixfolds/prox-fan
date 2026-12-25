@@ -135,7 +135,9 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 32-35 | CHANGES REQUIRED | revision 14's everyday code: guard deadlines, proof of a yield, late readings; 288-295 left open for unattended use |
 | 36 | APPROVED WITH CHANGES | revision 14's code for planning a session; wrote the requirements of the stock-power session |
 | 37 | CHANGES REQUIRED | stock-power scripts: eleven P1, among them caps that waited for a read, stock power restored without a last safety check, the order of the close; all reworked offline |
-| 38 | CHANGES REQUIRED | session scripts at stock power: ten P1 (a healthy start could cap the power, blocked or exhausted threads, restoration and retirement gaps), twelve P2 (319-341); all made offline, next review pending |
+| 38 | CHANGES REQUIRED | session scripts at stock power: ten P1 (a healthy start could cap the power, blocked or exhausted threads, restoration and retirement gaps), twelve P2 (319-341); all made offline |
+| 39 | CHANGES REQUIRED | the same scripts: nine P1, twelve P2 (342-364), many of them about bringing the machine back to its everyday state |
+| 40 | DESIGN AGREED WITH CHANGES | what counts as a hazard, a simpler design and a closed list of conditions; all made offline, code review pending |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

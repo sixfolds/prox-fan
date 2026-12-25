@@ -12,6 +12,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3642,6 +3643,47 @@ class TestAbortCaps(Base):
                                  writers_active=lambda **k: ["prox-fan.service"]):
             self.assertEqual(pf.abort("x", hw=self.hw), pf.EXIT_UNVERIFIED)
         self.assertNotIn(("cap_power",), self.hw.events)
+
+
+@unittest.skipUnless(os.name == "posix", "runs the unit's own shell script")
+class TestLoadScript(Base):
+    def outcome(self, load_ok, seconds=3):
+        """What the load unit says, line by line, with 4 workers, `load_ok` in place of the check, and `seconds` for 290."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "systemd", "prox-fan-load@.service")) as f:
+            line = next(x for x in f if x.startswith("ExecStart="))
+        script = line.split("/bin/sh -c '", 1)[1].rstrip()[:-1].replace("$$", "$").replace("%%", "%").replace("%i", "4")
+        fake = os.path.join(self.dir, "load-ok")
+        with open(fake, "w") as f:
+            f.write(f"#!/bin/sh\necho x >> {self.dir}/calls; n=$(wc -l < {self.dir}/calls)\n{load_ok}\n")
+        os.chmod(fake, 0o755)
+        self.assertEqual((script.count("+ 290 "), script.count("/usr/local/sbin/prox-fan load-ok")), (1, 2))
+        script = script.replace("+ 290 ", f"+ {seconds} ").replace("/usr/local/sbin/prox-fan load-ok", fake)
+        p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            lines = []
+            for x in p.stdout:  # not to the end of the pipe: workers of a script that failed may still hold it
+                lines.append(x.strip())
+                if x.startswith(("load complete", "protection lost", "worker lost", "not safe")):
+                    break
+            return lines, p.wait(5)
+        finally:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.stdout.close()
+
+    def test_what_the_load_says(self):
+        lines, code = self.outcome("exit 0")
+        self.assertEqual((lines[0], set(lines[1:-1]), lines[-1], code), ("workers started 4", {"workers alive 4"}, "load complete", 0))
+        self.assertGreaterEqual(len(lines), 4)
+        self.assertEqual(self.outcome("exit 1"), (["not safe to start"], 1))
+
+    def test_protection_lost_with_every_worker_there(self):
+        self.assertEqual(self.outcome("[ $n -lt 3 ]"), (["workers started 4"] + ["workers alive 4"] * 3 + ["protection lost; ending load"], 1))
+
+    def test_a_lost_worker_ends_it(self):
+        kill = "kill -9 $(ps -o pid= --ppid $PPID | head -n 1); sleep 0.3"
+        self.assertEqual(self.outcome(f"[ $n -ne 2 ] || {kill}; exit 0"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))
+        os.remove(self.dir + "/calls")
+        self.assertEqual(self.outcome(f"[ $n -ne 2 ] || {{ {kill}; exit 1; }}"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))  # no "protection lost" then
 
 
 class TestLoadsQuiet(Base):

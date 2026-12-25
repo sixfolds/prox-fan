@@ -302,7 +302,31 @@ class JudgeTest(Base):
         self.s.run(3)
         self.assertIsNotNone(self.j.stop_since)
         self.s.free = 14_000_000
-        self.s.run(2)
+        for change in (dict(workers=["prox-fan.service"]), dict(workers=["system-load.slice"]), dict(ctl="deactivating")):  # not all of it is gone
+            was = {k: getattr(self.s, k) for k in change}
+            for k, v in change.items():
+                setattr(self.s, k, v)
+            self.s.run(2)
+            self.assertIsNotNone(self.j.stop_since, change)
+            for k, v in was.items():
+                setattr(self.s, k, v)
+        self.s.run(1)
+        self.assertIsNone(self.j.stop_since)
+
+    def test_what_began_before_the_stop_does_not_end_it(self):
+        self.curve()
+        self.s.attend = 16.0
+        self.s.run(1)
+        self.s.attend = 1.0
+        self.s.ctl, self.s.ovr, self.s.rpm, self.s.status = "inactive", True, 5600, {}
+        for key in ("mgr", "host"):
+            real, asked = self.j.see, self.j.stop_since
+            self.assertIsNotNone(asked)
+            self.j.see = lambda o: real(dict(o, **{key: [(asked - 0.1, at, v) for _, at, v in o[key]]}))
+            self.s.run(2)
+            self.j.see = real
+            self.assertEqual(self.j.stop_since, asked, key)
+        self.s.run(1)
         self.assertIsNone(self.j.stop_since)
 
     def test_energy_has_its_own_time(self):
@@ -366,6 +390,14 @@ class JudgeTest(Base):
         self.s.emergency = "x"
         self.s.run(100)
         self.assertEqual(self.a.keys(), ["guard-emergency"])
+        self.s.judge = self.j = pr.Judge(self.a, self.clock())  # another watch begins when that guard has long ended
+        self.a.trips.clear()
+        self.s.ctl, self.s.gstate, self.s.ovr, self.s.rpm, self.s.status = "inactive", "failed", True, 5600, {}
+        self.s.run(30)
+        self.assertEqual(self.a.trips, [])
+        self.s.gstate = "active"
+        self.s.run(2)
+        self.assertEqual(self.a.keys(), ["guard-emergency"])
 
     def test_a_dead_guard_under_the_curve(self):
         self.curve()
@@ -378,8 +410,19 @@ class JudgeTest(Base):
         self.s.run(1)
         self.assertEqual([x[:2] + (round(x[3] - t),) for x in self.a.owed], [("heat", "hot", 31)])
         self.s.run(12)
-        self.assertEqual(self.a.trips, [])
-        self.assertLessEqual(self.tripped("heat", 4), 4)
+        self.assertEqual((self.a.trips, self.a.stops), ([], []))
+        self.s.run(4)
+        self.assertEqual((self.a.trips, len(self.a.stops)), ([], 1))  # asked to stop, as for a guest that is away: no inhibit, no abort
+        self.assertEqual([x[:2] for x in self.a.owed], [("heat", "hot")])  # and the heat keeps its own deadline
+        self.assertLessEqual(self.tripped("stop", 16), 16)
+        self.setUp()
+        self.curve()
+        self.s.temp = 86
+        self.s.run(16)
+        self.s.end()
+        self.s.ctl, self.s.rpm, self.s.ovr = "inactive", 5600, True
+        self.s.run(30)
+        self.assertEqual((self.a.trips, len(self.a.stops)), ([], 1))
         self.setUp()
         self.curve()
         self.s.temp = 86
@@ -626,6 +669,41 @@ class EnforcerTest(Base):
         self.run_for(1)
         self.assertEqual(len(self.capper.calls), 1)
 
+    def test_the_answer_to_the_challenge(self):
+        """Its own proof and its own reading of the disk, both begun after the question; and nothing owed."""
+        self.run_for(10)
+        answer = lambda: pr.rj(pr.RUN + "/challenge.test.json")
+        ask = lambda: pr.pf.write_json_atomic(pr.RUN + "/challenge.json", {"id": "q", "at": self.clock()})
+        self.assertFalse(self.e.wanted)
+        ask()
+        self.run_for(1)
+        self.assertTrue(self.e.wanted)
+        self.run_for(1)
+        self.assertIsNone(answer())  # the readings of before count for nothing
+        with mock.patch.dict(os.environ, INVOCATION_ID=INV):
+            self.run_for(2)
+        self.assertEqual((answer()["id"], answer()["invocation"], self.e.wanted), ("q", INV, False))
+        os.remove(pr.RUN + "/challenge.test.json")
+        self.run_for(5)
+        self.assertIsNone(answer())  # once
+        for slow in (True, False):
+            pr.pf.write_json_atomic(pr.RUN + "/challenge.json", {"id": f"q{slow}", "at": self.clock() + 1.5})
+            self.run_for(1)
+            if slow:  # a reading of the disk that began before the question and does not end
+                self.e.capper.crew.broken = ("store",)
+                self.run_for(8)
+                self.assertIsNone(answer())
+                self.e.capper.crew.broken = ()
+                self.run_for(2)
+            else:
+                self.e.owe("power", "x", self.clock(), 99, "owed")
+                self.run_for(8)
+                self.assertIsNone(answer())
+                self.e.owed.clear()
+                self.run_for(1)
+            self.assertEqual(answer()["id"], f"q{slow}")
+            os.remove(pr.RUN + "/challenge.test.json")
+
     def test_a_restarted_process_keeps_what_was_owed(self):
         pr.owe("full", "x", self.clock(), 30, "why")
         self.run_for(20, rpm=2000)
@@ -670,6 +748,9 @@ class CapperTest(Base):
         self.assertEqual((fixture.limits(self.root), self.state(), self.c.ok_at), ([30, 30], "capped", self.clock()))
         time.sleep(0.2)
         self.assertEqual(pr.power_mode()[0], "capped")
+        token = pr.power_mode()[2]
+        self.go()
+        self.assertNotEqual(pr.power_mode()[2], token)  # every attempt shows, though the power was capped before
         self.assertEqual(hex(fixture.register(self.root)), "0x4280f0006180f0")
         self.assertIn("99000000", open(self.root + "/sys/class/powercap/intel-rapl:0:0/constraint_0_power_limit_uw").read())  # no subzone
         self.assertIn("260000000", open(fixture.limit_file(self.root, 2)).read())  # nor PL4
@@ -1074,6 +1155,51 @@ class MonitorTest(Base):
             pr.pf.remove(f"{pr.RUN}/{f}")
         self.run_all(8, keeper)
         self.assertEqual(self.acts, [])
+
+
+    def test_no_retirement_by_old_readings_or_at_other_power(self):
+        w, watch = self.process(pr.watch, INV)
+        self.run_all(10, watch)
+        t = self.clock()
+        self.run_all(6, watch)
+        self.assertTrue(w.may_go(t))
+        for k, most in (("temp", 3), ("power", 6), ("mgr", 6), ("vm", 25), ("host", 10), ("ovr", 3)):
+            at = w.judge.at[k]
+            w.judge.at[k] = self.clock() - most - 0.1
+            self.assertFalse(w.may_go(t), k)
+            w.judge.at[k] = at
+        for k in ("temp", "power", "mgr", "vm", "host"):  # complete after it was asked, but begun before
+            t0 = w.judge.t0[k]
+            w.judge.t0[k] = t - 0.1
+            self.assertFalse(w.may_go(t), k)
+            w.judge.t0[k] = t0
+        self.assertTrue(w.may_go(t))
+        with mock.patch.object(pr, "duties", lambda: setattr(self.clock, "t", self.clock.t + 6) or []):
+            self.assertFalse(w.may_go(t))  # the disk took so long that they are old
+        self.run_all(3, watch)
+        self.assertTrue(w.may_go(t))
+        pr.set_power_mode("capped", "x")
+        self.pwr = "capped"
+        self.run_all(3, watch)
+        self.assertEqual(w.judge.pbad, 0)
+        self.assertFalse(w.may_go(t))
+
+    def test_the_keeper_answers_the_challenge_while_it_stands_by(self):
+        w, watch = self.process(pr.watch, INV)
+        k, keeper = self.process(pr.keeper, INV2)
+        self.run_all(20, keeper, watch)
+        pr.pf.write_json_atomic(pr.RUN + "/challenge.json", {"id": "q", "at": self.clock()})
+        self.run_all(6, keeper, watch)
+        self.assertEqual([(pr.rj(f"{pr.RUN}/challenge.{x}.json") or {}).get("id") for x in ("watcher", "keeper")], ["q", "q"])
+        self.assertFalse(k.active or k.src["fan"].when())
+
+    def test_a_late_retirement_is_refused_though_all_is_well(self):
+        w, watch = self.process(pr.watch, INV)
+        self.run_all(10, watch)
+        pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None})
+        w.ask_at = self.clock() - 30
+        self.run_all(1, watch)
+        self.assertFalse(pr.retired("watch", INV) or os.path.exists(pr.RUN + "/watch.retire"))
 
 
 class LogTest(unittest.TestCase):
