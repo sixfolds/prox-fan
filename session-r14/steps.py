@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""The steps of the attended stock-power session on prox, as root (SCOPE.md, "Stock-power session"; astra reviews 36 and 37).
+"""The steps of the attended stock-power session on prox, as root (SCOPE.md, "Stock-power session"; astra reviews 36 to 38).
 
   steps.py run STEP [ARG...]   from ssh: runs the step as the unit s14-step and follows its log. If ssh is lost the step and the
                                protection go on; the curve and the load are stopped (protect.py, attendance). Nothing continues to
@@ -7,16 +7,16 @@
 In this order, each once (ORDER, missing()):
   enter SHA256          the approved package by the digest of its manifest, its tests, the state revision 13 left, install, protection started
   baseline              five minutes at full speed: temperatures, power, VM 100
-  prove watch|keeper|retire|link   the protection itself: hung watcher, killed keeper, clean retirement, lost ssh
+  prove watch|keeper|retire|link   the protection itself: hung watcher, killed keeper, the watcher retired and the keeper alone, lost ssh
   capdemo, restore      the real emergency caps, by a test trigger; then stock power back
-  on                    wait for 55 C, then `/usr/local/sbin/fan on`; whenever the curve is off, after a yield as the manual return
+  on                    wait for 55 C, the guard alone until all three have verified full speed, then `/usr/local/sbin/fan on`; whenever the curve is off, after a yield as the manual return
   t6                    30 minutes at idle;  `listen steady|surged|not-heard` records what the operator heard of it
   load 4|16             one stage at stock power
   fault guard|stall|kill|stop      one deliberate fault at cool idle; the guard first, so that the last one is alive for `close`
   close                 `fan off`, the original settings back, five minutes at stock power, the watcher retired, the keeper last
 When needed:
-  review                archive and clear exactly the inhibit reasons that the step before expects, or a stop by the watcher
-  restore               stock power back after an emergency, by the operator's decision
+  review                archive and clear exactly the inhibit reasons that the step before expects, or a stop by the watcher; goes on if interrupted
+  restore               stock power back after an emergency, by the operator's decision, once prox-fan is gone and 30 W has settled (8 minutes)
   abandon               the end after a trip or a failed step, after which nothing else runs: any inhibit stays
 
 Exit: 0 PASS, 1 STOP (control ended by abort), 2 FAIL, 3 NOT STARTED or INCOMPLETE. A verdict is written last. Every attempt has its own
@@ -191,7 +191,7 @@ def left_by_watcher():
         raise Incomplete(f"the watcher stopped the curve: {rd(f)}")
 
 
-LONGEST = {"temp": 3, "rpm": 5, "ovr": 4, "power": 6, "crit": 8, "mgr": 6, "vm": pr.VM_S, "host": pr.HOST_S}  # between two good readings of a channel, s
+LONGEST = {"temp": 3, "rpm": 5, "ovr": 4, "power": 6, "energy": 6, "crit": 8, "mgr": 6, "vm": pr.VM_S, "host": pr.HOST_S}  # between two good readings of a channel, s
 
 
 def unread(s):
@@ -212,7 +212,7 @@ def sound(curve, mode="stock", tripped=False):
     need(s["unwell"] is None, f"unwell: {s['unwell']}")
     need(not s["critical"], f"critical temperature status: {s['critical']}")
     if curve:
-        need(s["on"] is True and pf.load_ok() == 0, "the curve does not run verified")
+        need(s["on"] is True and pf.load_ok(True) == 0, "the curve does not run verified")
     else:
         need(s["on"] is False and s["full_since"] is not None and s["rpm"] >= pr.FULL_RPM and s["ovr"] is True, "full speed is not established")
         need(not s["owed"] and not pr.duties() and not any(h["owed"] or h["aborting"] for h in beats), f"still owed: {s['owed']}")
@@ -243,18 +243,25 @@ def gaps(rows_, t0, t1):
 
 def covered(t0, extremes=("temp", "rpm", "watts", "vm_ms", "free_kb", "pressure")):
     """The watcher's records since t0, kept, with nothing missing: {channel: [lowest, highest]}."""
-    t1, got = pr.clock() - 3, watch_rows(t0)
+    t1 = pr.clock()
+    wait(lambda: any(r["mono"] >= t1 for r in watch_rows(t1)), 10, 0.5)  # the records reach the end; if not, that is a gap
+    got = watch_rows(t0)
     keep("watcher.jsonl", "".join(json.dumps(r) + "\n" for r in got))
-    bad = gaps([r for r in got if r["mono"] <= t1 + 3], t0, t1)
+    bad = gaps(got, t0, t1)
     out = {k: [min(v), max(v)] for k in extremes for v in [[r[k] for r in got if r[k] is not None]] if v}
     if bad or len(out) != len(extremes):
         raise Incomplete(f"the evidence has gaps: {bad or sorted(set(extremes) - set(out))}")
     return out
 
 
-def quiet_aborts():
+def quiet_aborts(what="sbin/prox-fan abort"):
     """No abort and no stop hook of a protecting unit is running."""
-    return subprocess.run(["pgrep", "-f", "sbin/prox-fan abort|protect.py post"], capture_output=True).returncode == 1
+    return subprocess.run(["pgrep", "-f", what + "|protect.py post"], capture_output=True).returncode == 1
+
+
+def product_gone():
+    """No process of prox-fan is left, the guard and what it started included: none that could still write a limit."""
+    return pf.guard_down() and quiet_aborts("sbin/prox-fan")
 
 
 def aborts_done():
@@ -336,7 +343,7 @@ def start_unit(name):
 
 def retire(name):
     inv = rj(f"{pr.RUN}/{name}.unit")["invocation"]
-    pf.write_json_atomic(f"{pr.RUN}/{name}.retire", {"invocation": inv})
+    pf.write_json_atomic(f"{pr.RUN}/{name}.retire", {"invocation": inv, "inhibit": pr.inhibited()})
     need(wait(lambda: show(f"s14-{name}.service", "ActiveState")["ActiveState"] in ("inactive", "failed"), 30), f"{name} did not retire")
     r = show(f"s14-{name}.service", "ActiveState", "Result")
     need(r["ActiveState"] == "inactive" and r["Result"] == "success" and pr.retired(name, inv), f"{name} did not retire cleanly: {r}")
@@ -437,6 +444,8 @@ def qualified():
     ident = pf.identity(hw)
     need((ident["kernel"], ident["srcversion"], ident["fan_control"], hw.max_state()) == (want["qualified_kernel"], want["qualified_srcversion"], want["qualified_fan_control"], 2),
          f"not the qualified driver: {ident}")
+    fans = glob.glob(hw.hwmon("dell_smm") + "/fan*_input")
+    need([os.path.basename(f) for f in fans] == ["fan1_input"], f"not exactly one fan: {fans}")
     for k in pf.CALIBRATED:
         need(json.loads(json.dumps(cfg[k])) == want[k], f"{k} is {cfg[k]}, not {want[k]}")
     why = pf.qualify(hw, cfg, ident)
@@ -460,7 +469,7 @@ def enter(a):
         need(not re.search("prox-fan|r11-", sh("systemctl", "list-jobs", "--no-legend", "--plain")), "a job is queued")
         need(not os.path.exists(pf.INHIBIT), f"inhibited: {reasons()}; kept")
         approved(a[0])
-        need((pr.attend_age() or 99) < pr.ATTEND_S, "no attended session (`protect.py attend`)")
+        need(pr.attend_age() is not None and pr.attend_age() < pr.ATTEND_S, "no attended session (`protect.py attend`)")
         say("the state that revision 13 left")
         for f, h in CLOSED.items():
             need(sha(f"{ALL_EVIDENCE}/{f}") == h, f"{f} is not of the reviewed close")
@@ -547,6 +556,15 @@ def baseline(_):
     return json.dumps(lo_hi)
 
 
+def hand_over():
+    """The watcher retires; from here on the keeper alone watches, and its record is the state."""
+    global WATCHER
+    retire("watch")
+    WATCHER = "keeper"
+    need(wait(fresh, 20), "the keeper did not take over")
+    established()
+
+
 def prove(a):
     what = a[0]
     sound(False)
@@ -582,15 +600,18 @@ def prove(a):
         pf.write_json_atomic(f"{pr.RUN}/restart.json", {"unit": what})
         return f"{what} lost: seen by the {other} and by its stop hook, full speed verified, stock power kept"
     if what == "retire":
-        retire("watch")
-        retire("keeper")
-        sleep(3)
-        need(not os.path.exists(pf.INHIBIT) and not os.path.exists(f"{pr.RUN}/tripped"), "a retirement was taken for a loss")
-        start_unit("keeper")
+        hand_over()
+        try:
+            for _ in range(10):
+                sound(False)
+                sleep(1)
+        finally:
+            globals().update(WATCHER="watcher")
         start_unit("watch")
+        need(wait(fresh, 20) and wait(lambda: not beating("keeper")["active"], 20, 0.5), "the keeper did not hand back")
         established()
         sound(False)
-        return "both retired without an abort and were started again"
+        return "the watcher retired without an abort, the keeper watched alone, a new watcher took over again"
     need(what == "link", f"prove {what}?")
     say("end the attended session now (120 s)")
     need(wait(lambda: state()["unwell"] == "attendance lost", 120), "the attendance was not lost")
@@ -631,9 +652,17 @@ def claim_inhibit(found):
         os.rename(pf.INHIBIT, pf.INHIBIT + CLAIMED)
     got = [line.split(" ", 1)[1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()]
     if got != found:  # written without the lock just before: all of it stays in force
-        for r in reversed(got):
-            pf.set_inhibit(r)
+        reinstate()
         raise Stop(f"a reason was added during the review: {got}")
+
+
+def reinstate():
+    """The reasons that an unfinished review took are in force again."""
+    f = pf.INHIBIT + CLAIMED
+    if os.path.exists(f):
+        for r in reversed([line.split(" ", 1)[1] for line in rd(f).splitlines()]):
+            pf.set_inhibit(r)
+        os.remove(f)
 
 
 def review(_):
@@ -642,7 +671,9 @@ def review(_):
     if x is None:
         return review_stop()
     need(not pr.duties() and pf.writers_quiet() and quiet_aborts(), "something is still running or owed")
-    if not os.path.exists(pf.INHIBIT + CLAIMED):  # otherwise an interrupted review goes on where it was
+    if os.path.exists(pf.INHIBIT + CLAIMED):  # an interrupted review goes on where it was, with the same reasons and no new one
+        need(not os.path.exists(pf.INHIBIT) and [line.split(" ", 1)[1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()] == x["found"], f"not the review that was interrupted: {reasons()}")
+    else:
         found = reasons()
         need(found == x["found"] and not unexplained(found, x["required"], x["optional"]), f"the inhibit changed since: {found}")
         claim_inhibit(found)
@@ -680,63 +711,98 @@ def capdemo(_):
     return f"30/30 W applied by the protection itself in {took:.1f} s, every other field unchanged; now `restore`"
 
 
+PHASE = lambda: f"{pr.RUN}/restoring.json"  # there from before the first write until everything is verified: ended() undoes what it finds
+
+
 class Raise:
-    """Stock power back. From the first write until everything is verified, any failure lowers both limits again before anything else."""
+    """Stock power back. From the first write until everything is verified, any failure lowers both limits again before anything else; if this process
+    is gone, its stop hook does, and the watcher and the keeper do after MOVING_S."""
 
     def __init__(self):
         self.z = pr.p("/sys/class/powercap/intel-rapl:0")
-        self.token, self.trips = None, self.noted()
+        self.token, self.end, self.trips, self.inhibit = None, None, self.noted(), pr.inhibited()
+        self.capper = pr.Capper(pr.Crew(pr.zones()))  # its threads are there before anything is written
 
     @staticmethod
     def noted():
         f = f"{pr.RUN}/tripped"
         return rd(f) if os.path.exists(f) else None
 
-    def caps(self):
-        for i in (0, 1):
-            pr.spawn(pr.lower, self.z, i)
-
     def safe(self):
-        """Before every write and before stock is accepted: the whole protection, the guest, the operator and the cooling are there, nothing
-        but this step moves the power, and no earlier cap or abort can still write."""
-        beats, s = protected(), state()
-        need(not any(h["owed"] or h["writers"] or h["aborting"] for h in beats) and not s["owed"] and not pr.duties() and quiet_aborts(), "a cap, an abort or a duty is outstanding")
-        need(s["unwell"] is None and s["on"] is False and not s["loads"] and s["full_since"] is not None and s["temp"] is not None, f"not at rest: {s}")
+        """What may take time: the units, the cooling, the registers; no cap, abort or process of the product can still write. Then still()."""
+        s = protected() and state()
+        need(quiet_aborts() and product_gone(), "an abort or a process of prox-fan is outstanding")
+        need(s["on"] is False and not s["loads"] and s["full_since"] is not None and s["temp"] is not None, f"not at rest: {s}")
         released()
-        need(self.noted() == self.trips, "the protection tripped meanwhile")
         need(pr.msr(0, 0x1B2) == pr.reference()[1], "MSR 0x1B2 is not the record's")
         need(pr.rpm() >= pr.FULL_RPM and pr.override() is True, "full speed was lost meanwhile")
+        self.still()
+
+    def still(self):
+        """Immediately before each write: by the clock of now, from files in memory only. Nothing here waits for systemd, the hardware or the guest."""
+        s = state()
+        beats = [rj(f"{pr.RUN}/{name}.hb") or {} for name in PROTECTORS]
+        mode, _, token = pr.power_mode()
+        here = pr.attend_age()
+        need(all(pf.is_num(h.get("mono")) and pr.clock() - h["mono"] < pr.BEAT_S for h in beats), "the watcher or the keeper is silent")
+        need(not any(h["owed"] or h["writers"] or h["aborting"] for h in beats) and not s["owed"] and not pr.duties(), "a cap, an abort or a duty is outstanding")
+        need(s["unwell"] is None and pr.clock() - s["at"]["vm"] <= pr.VM_S and pr.clock() - s["at"]["host"] <= pr.HOST_S and here is not None and here <= pr.ATTEND_S, f"unwell: {s['unwell'] or 'guest, host or attendance too old'}")
+        need(s["on"] is False and s["full_since"] is not None and s["rpm"] >= pr.FULL_RPM, "full speed was lost meanwhile")
+        need(self.noted() == self.trips and pr.inhibited() == self.inhibit, "the protection tripped meanwhile")
         if self.token is not None:
-            mode, _, token = pr.power_mode()
-            need(mode == "moving" and token == self.token, "the protection capped the power meanwhile")
+            need(mode == "moving" and token == self.token and all(h.get("moving") == token for h in beats), "the protection capped the power meanwhile")
+            need(pr.clock() < self.end, f"not finished in {pr.MOVING_S} s")
 
     def go(self, name):
         ref, _ = pr.reference()
         lim = ref["zones"]["intel-rapl:0"]
         self.safe()
-        self.token = pr.set_power_mode("moving", "operator: stock power back")  # from here on watcher and keeper cap after MOVING_S
         try:
+            pf.write_json_atomic(PHASE(), {"invocation": os.environ.get("INVOCATION_ID")})
+            self.token = pr.set_power_mode("moving", "operator: stock power back")  # from here on watcher and keeper cap after MOVING_S
+            self.end = pr.power_mode()[1] + pr.MOVING_S
+            need(wait(lambda: all((rj(f"{pr.RUN}/{name}.hb") or {}).get("moving") == self.token for name in PROTECTORS), 6, 0.2), "the watcher and the keeper did not take note")
             for i, k in ((1, "short_term"), (0, "long_term")):  # PL2 first
                 self.safe()
                 pf.write(f"{self.z}/constraint_{i}_power_limit_uw", lim[k]["power_limit_uw"])
             need(wait(lambda: pr.power_now() == "stock", 2, 0.2), "the limits are not the stock record")
+            stock_exact(name)
             self.safe()
             pr.set_power_mode("stock", "operator: verified against the reviewed record")
             sleep(4)
             stock_exact(name)
             sound(False, tripped=True)
+            pf.remove(PHASE())
         except BaseException as e:
-            self.caps()
-            pr.owe("power", "restore", pr.clock(), 0, f"restoration failed: {e!r}")
+            done = pr.rollback(self.capper, f"restoration failed: {e!r}")
+            say(f"30 W again: {'verified' if done else 'NOT VERIFIED; the watcher and the keeper go on'}")
             raise
 
 
 def restore(_):
-    """The operator's decision, after the demonstration or after an emergency whose cause is gone."""
+    """The operator's decision, after the demonstration or after an emergency whose cause is gone; then only once the package has settled at 30 W."""
+    keep("why-capped.json", rj(f"{pr.RUN}/power.json") or {})
     cool_gate("capped", True)
+    if [x[:2] for x in history()[-1:]] != [("capdemo", "PASS")]:
+        settle()
     need(r11.rapl_diff(pr.reference()[0], pr.rapl(), pr.CAP_W) == {}, "not the exact 30/30 W state")
     Raise().go("rapl-restored.json")
     return "stock power verified in every field"
+
+
+def settle():
+    """180 s, then 300 s in which the means of the first and the last minute differ by 2.0 C at most (as in revision 13), everything checked each 10 s."""
+    t0, seen = pr.clock(), []
+    while pr.clock() - t0 <= 480:
+        s = sound(False, "capped", True)
+        seen.append((pr.clock() - t0 - 180, s["temp"]))
+        sleep(10)
+    first, last = [t for at, t in seen if 0 <= at < 60], [t for at, t in seen if at >= 240]
+    need(len(first) >= 3 and len(last) >= 3, f"too few readings: {len(first)}, {len(last)}")
+    a, b = sum(first) / len(first), sum(last) / len(last)
+    say(f"at 30 W: {a:.1f} C in the first minute, {b:.1f} C in the last of 300 s")
+    if abs(b - a) > 2.0:
+        raise Kept(f"NOT STARTED: not settled at 30 W, {b - a:+.1f} C in 300 s; `restore` again")
 
 
 def cool_gate(mode="stock", tripped=False):
@@ -752,6 +818,22 @@ def cool_gate(mode="stock", tripped=False):
     say(f"cool: {s['temp']:.0f} C")
 
 
+def guard_alone():
+    """The guard without the curve, until it, the watcher and the keeper have each verified full speed and wait for nothing; its invocation."""
+    if show(GUARD, "ActiveState")["ActiveState"] != "active":
+        say(sh(FAN, "on", "guard", timeout=120).strip())
+    alone = show(GUARD, "InvocationID")["InvocationID"]
+
+    def at_rest():
+        g = rj(pf.GUARD_STATUS) or {}
+        return pf.guard_healthy(alone) and g.get("invocation") == alone and g.get("owes") == {} and state()["guard"] == alone
+    need(wait(at_rest, 40), "the guard still waits for something")
+    sleep(3)  # what it did wait for has reached the watcher and the keeper by now
+    established()
+    need(at_rest(), "the guard waits for something again")
+    return alone
+
+
 def on(_):
     want, policy = everyday()
     before, came = get("control"), get("last-end")
@@ -759,6 +841,7 @@ def on(_):
     released()
     qualified()
     cool_gate()
+    alone = guard_alone()
     say(sh(FAN, "on", timeout=240).strip())
     need(wait(lambda: (lambda x: x["on"] is True and x["ovr"] is False)(state()), 10, 0.5), "the watcher does not see the curve")
     s, g = rj(pf.STATUS), rj(pf.GUARD_STATUS)
@@ -770,6 +853,7 @@ def on(_):
          and c["ActiveState"] == u["ActiveState"] == "active", "the records are not of the running units")
     need(now["nonce"] and now["nonce"] != (before or {}).get("nonce") and now["controller"] != (before or {}).get("controller"), "not a new start")
     back = (came or {}).get("kind") == "yield"
+    need(now["guard"] == alone, "not the guard that was waited for")
     need(not back or now["guard"] == before["guard"], "the guard changed over the yield")
     need((rj(pf.OWNER) or {}).get("state") == "held", "ownership is not held")
     put("control", now)
@@ -812,8 +896,12 @@ def cycles(name, inv):
 
 
 def t6(_, seconds=1800):
-    c = running()
-    t0, started = pr.clock(), c["mono"]
+    c, before = running(), get("t6") or {}
+    if before.get("controller") == c["controller"]:  # that interval was judged already: a repeat needs one of its own
+        end_cleanly("T6-before")
+        say(on([]))
+        c = running()
+    t0 = started = c["mono"]
     while pr.clock() - started < seconds + 30:
         x = sound_or_yield(c)
         if x is not None:
@@ -883,32 +971,32 @@ def sound_or_yield(c):
 
 
 def thermal_errors(recs):
-    """Where thermal priority does not follow its rule: on after two readings in a row at or above 70 C, off after 5 s at or under 67 C.
-    One record of difference is not judged: a record's time is some milliseconds after its reading's, which moves the 5 s by one cycle."""
-    bad, hot, low, high, last, off = [], 0, None, False, None, 0
-    for r in recs:
-        t, at = r.get("temp_c"), r.get("obs_mono")
-        if t is None or at is None or r.get("valid") is not True:
+    """Where thermal priority does not follow its rule: on after two readings in a row at or above 70 C, off after 5 s at or under 67 C, by
+    the times of the readings themselves (temp_mono), as the controller judges it. No record at all, or a missing one, is an error too."""
+    bad, hot, low, high, last = [] if recs else ["no records"], 0, None, False, None
+    for n, r in enumerate(recs):
+        t, at = r.get("temp_c"), r.get("temp_mono")
+        if n and r.get("seq", r.get("cycle_seq")) != recs[n - 1]["seq"] + 1:
+            bad.append({"seq": recs[n - 1]["seq"] + 1, "missing": True})
+        if t is None or at is None:
             hot, low, last = 0, None, None
-            high = r.get("thermal_high") is True
-            continue
-        gap = last is not None and at - last > 2.5
-        if t >= 70:
-            low, hot = None, 1 if gap else hot + 1
-            high = high or hot >= 2
         else:
-            hot = 0
-            if high and t <= 67:
-                low = at if low is None or gap else low
-                if at - low >= 5:
-                    high, low = False, None
+            gap = last is None or at - last > 2.5
+            if t >= 70:
+                low, hot = None, 1 if gap else hot + 1
+                high = high or hot >= 2
             else:
-                low = None
-        last = at
-        off = off + 1 if high is not (r.get("thermal_high") is True) else 0
-        if off >= 2:
-            bad.append({"seq": r.get("seq"), "temp": t, "expected": high})
-            high, low, off = not high, None, 0
+                hot = 0
+                if high and t <= 67:
+                    low = at if low is None or gap else low
+                    if at - low >= 5:
+                        high, low = False, None
+                else:
+                    low = None
+            last = at
+        if high is not (r.get("thermal_high") is True):
+            bad.append({"seq": r.get("seq", r.get("cycle_seq")), "temp": t, "expected": high})
+            high, low = not high, None
     return bad
 
 
@@ -919,17 +1007,19 @@ def trigger(rec, recs, c):
     if (last.get("invocation"), last.get("nonce"), last.get("policy"), last.get("mode"), last.get("valid")) != (c["controller"], c["nonce"], c["policy"], "curve", True):
         return None
     t, at = last.get("temp_c"), last.get("obs_mono")
-    if t is None or at is None or not recs or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
+    if t is None or at is None or not recs or last.get("cycle_seq") != recs[-1]["seq"] + 1 or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
         return None
 
-    def held(limit, seconds, more=lambda r: True):
+    def held(limit, seconds, when, more=lambda r: True):
+        """`when`: the time by which the controller's own timer of this rule runs."""
         run = []
-        for r in [last, *reversed(recs)]:
-            if r.get("temp_c") is None or r.get("obs_mono") is None or r["temp_c"] < limit or not more(r) or (run and run[-1]["obs_mono"] - r["obs_mono"] > 2.5):
+        for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:
+            if (r.get("valid") is not True or r.get("temp_c") is None or r.get(when) is None or r["temp_c"] < limit or not more(r)
+                    or (run and (run[-1]["seq"] != r["seq"] + 1 or run[-1][when] - r[when] > 2.5))):
                 break
             run.append(r)
-        span = run[0]["obs_mono"] - run[-1]["obs_mono"] if run else 0
-        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds - 0.2 else None
+        span = run[0][when] - run[-1][when] if run else 0
+        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds else None
 
     def says(pattern):
         m = re.fullmatch(pattern, reason)
@@ -937,9 +1027,9 @@ def trigger(rec, recs, c):
     if says(r"critical (\d+)C") and t >= 95:
         return f"one valid reading of {t} C"
     if says(r"(\d+)C >= hot_c: full speed"):
-        return held(80, 10)
+        return held(80, 10, "obs_mono")
     if says(r"(\d+)C: at or above thermal_high_c for 30 s in the top state"):
-        return held(70, 30, lambda r: r.get("valid") is True and r.get("thermal_high") is True and r.get("state") == 2)
+        return held(70, 30, "temp_mono", lambda r: r.get("thermal_high") is True and r.get("state") == 2)
     g = last.get("guard_asked") or {}
     if reason == "the guard saw heat without an answer" and (g.get("invocation"), g.get("policy"), g.get("yield_request")) == (c["guard"], c["policy"], True) \
             and -1 <= at - g["mono"] <= 3:
@@ -947,17 +1037,18 @@ def trigger(rec, recs, c):
     return None
 
 
-def settle_yield(c, name, since):
-    """A yield, every part of it verified: the reason measured, its own and the hook's recovery, 30 s, stock power, no inhibit, no restart. Returns the
-    controller's own record of it."""
+def settle_yield(c, name, since, load=None):
+    """A yield, every part of it verified: the reason measured, its own and the hook's recovery, 30 s, stock power, no inhibit, no restart. `load`: when the
+    workers of a load of this controller ran, by its journal. Returns the controller's own record, and whether it was decided under that load."""
     rec = end_of(c["controller"], name, pf.EXIT_YIELD)
     need(rec["nonce"] == c["nonce"], "the yield is not of this start")
     full_again(since)
     recs = cycles(f"{name}-cycles.jsonl", c["controller"])
     why = trigger(rec, recs, c)
     need(why, f"no measurements for the reason '{rec['reason']}'")
-    bad = thermal_errors(recs)
+    bad = thermal_errors([*recs, rec["last"]])
     need(not bad, f"thermal priority did not follow its rule: {bad[:3]}")
+    under = load is not None and load[0] < rec["last"]["obs_mono"] <= load[1]
     g = rj(pf.GUARD_STATUS) or {}
     need(g.get("invocation") == c["guard"] and g.get("emergency") is None and 0 <= pr.clock() - g["mono"] < 5, "the guard did not come through the yield")
     need(pf.loads_quiet(), "load processes are left")
@@ -968,32 +1059,33 @@ def settle_yield(c, name, since):
     now = show(CTL, "ActiveState", "InvocationID")
     need(now["ActiveState"] != "active" and now["InvocationID"] in ("", c["controller"]), f"control came back by itself: {now}")
     put("last-end", {"kind": "yield", "controller": c["controller"]})
-    put("yields", {"list": (get("yields") or {"list": []})["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "returned": None}]})
+    put("yields", {"list": (get("yields") or {"list": []})["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "under_load": under, "returned": None}]})
     say(f"yield: {rec['reason']}; {why}")
-    return rec
+    return rec, under
 
 
 def load_outcome(js, start_us, n, result):
     """What the load itself recorded: 'refused', 'complete', 'protection' (it saw protection lost) or 'ended' (from outside), once its workers had started;
-    'fault' if they never did."""
+    'fault' if they never did. And when they started and ended (s; None if it does not say)."""
     at = lambda e: int(e["__MONOTONIC_TIMESTAMP"])
     say_ = [(e.get("MESSAGE"), at(e)) for e in js]
     if any(m == "not safe to start" for m, _ in say_):
-        return "refused"
+        return "refused", None, None
     began = next((t for m, t in say_ if m == f"workers started {n}" and t > start_us > 0), None)
     if began is None:
-        return "fault"
+        return "fault", None, None
     done = next((t for m, t in say_ if m == "load complete"), None)
+    lost = next((t for m, t in say_ if m == "protection lost; ending load"), None)
     if done is not None:
-        return "complete" if (done - start_us) / 1e6 >= 289 and result == "success" else "fault"
-    return "protection" if any(m == "protection lost; ending load" for m, _ in say_) else "ended"
+        return "complete" if (done - start_us) / 1e6 >= 289 and result == "success" else "fault", began / 1e6, done / 1e6
+    return "ended" if lost is None else "protection", began / 1e6, None if lost is None else lost / 1e6
 
 
 def load(a):
     n = int(a[0])
     c, name = running(), f"T7-{n}"
     need(pf.loads_quiet(), "a load is still there")
-    if not pf.guard_healthy() or state()["temp"] > 65:
+    if pf.load_ok() != 0 or state()["temp"] > 65:
         raise Kept(f"NOT STARTED: not cool idle: {state()['temp']} C")
     unit, t0 = f"prox-fan-load@{n}.service", pr.clock()
     subprocess.run(["systemctl", "reset-failed", unit], capture_output=True)
@@ -1018,16 +1110,19 @@ def load(a):
     said = [e for e in rows(journal(f"{name}-manager.json", "-u", unit, "-o", "json")) if e.get("INVOCATION_ID") == inv]
     if not result["InvocationID"]:  # unloaded after its end: then systemd's own message must say how it ended
         result["Result"] = "success" if any(e.get("MESSAGE") == f"{unit}: Deactivated successfully." for e in said) else "unknown"
-    how = load_outcome(js, start, n, result["Result"])
+    how, began, over = load_outcome(js, start, n, result["Result"])
+    if over is None:  # ended from outside: systemd saw it
+        over = min((int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 for e in said if re.search("exited|Deactivated|Failed", str(e.get("MESSAGE")))), default=None)
     need(wait(pf.loads_quiet, 10), "load processes are left")
     y = y or sound_or_yield(c)
+    slow_smm(f"kernel-{name}.txt")
     top = {k: v[1] for k, v in covered(t0).items()}
     out = {"load": inv, "outcome": how, "yield": None if y is None else y["reason"], "seconds": round(pr.clock() - t0), "highest": top}
     say(json.dumps(out))
     need(how not in ("fault", "refused"), f"load: {how}")
     if y is not None:
-        rec = settle_yield(c, name, t0)
-        if how != "complete" and all(int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 >= rec["last"]["obs_mono"] - 2 for e in said if "Deactivated" in str(e.get("MESSAGE")) or "Failed" in str(e.get("MESSAGE"))):
+        rec, under = settle_yield(c, name, t0, None if None in (began, over) else (began, over))
+        if how != "complete" and under:
             put(f"load-{n}", dict(out, outcome="yielded"))
             return f"YIELDED: {rec['reason']}; highest {top}. The curve is off; `on` is the manual return"
         need(how == "complete", f"the load ended before the yield: {how}")
@@ -1045,6 +1140,16 @@ def load(a):
     return f"COMPLETED at stock power; highest {top}. The curve runs on"
 
 
+def not_by_abort(found, abort, journal_, t0):
+    """The abort writes its reason first, then the override; the controller may see either only after that, and only after the kill at t0. `found`: newest first."""
+    out = []
+    for r in ("inhibit file present", "FanCtrlOvrd turned on outside prox-fan"):
+        seen = [int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 for e in journal_ if r in str(e.get("MESSAGE"))]
+        if r in found and not (found.index(r) < found.index(abort) and seen and min(seen) > t0):
+            out.append(r)
+    return out
+
+
 def fault(a):
     kind = a[0]
     c, name = running(), f"fault-{kind}"
@@ -1059,6 +1164,7 @@ def fault(a):
     t0 = pr.clock()
     if kind == "stop":
         end_cleanly(name)
+        slow_smm(f"kernel-{name}.txt")
         need(not os.path.exists(pf.INHIBIT), "an inhibit after a clean stop")
         return "recorded end 0, confirmed by the stop hook, full speed in time, no inhibit"
     if kind == "stall":
@@ -1078,9 +1184,9 @@ def fault(a):
         text = journal(f"{name}-guard.txt", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={c['guard']}")
         need(re.search(r"^abort: full speed verified \(\d+ RPM\); release True; FanCtrlOvrd True; OK$", text, re.M), "the guard's stop hook did not verify its abort")
         expect(name, [rf"abort: guard ended: {how}"],  # the controller or the watcher may notice before the abort has ended control
-               [r"no good record of the guard", r"the guard was silent", r"inhibit file present", r"s14 watcher: no record of the guard", r"abort: s14 watcher: no record of the guard"])
-        found = reasons()  # newest first
-        need("inhibit file present" not in found or found.index("inhibit file present") < found.index(f"abort: guard ended: {how}"), "the controller saw an inhibit that was not this abort's")
+               [r"no good record of the guard", r"the guard was silent", r"inhibit file present", r"FanCtrlOvrd turned on outside prox-fan", r"s14 watcher: no record of the guard", r"abort: s14 watcher: no record of the guard"])
+        bad = not_by_abort(reasons(), f"abort: guard ended: {how}", rows(rd(f"{D}/{name}-controller.json")), t0)
+        need(not bad, f"not this abort's doing: {bad}")
     else:
         need(not os.path.exists(f"{pr.RUN}/tripped"), "the watcher tripped as well")
         g = rj(pf.GUARD_STATUS) or {}
@@ -1090,6 +1196,7 @@ def fault(a):
             need(len(said) == 1 and 0 < int(said[0]["__MONOTONIC_TIMESTAMP"]) / 1e6 - t0 <= 17, f"not one watchdog timeout after the stall: {said}")
         expect(name, [rf"everyday control ended abnormally \({how}, recorded end None\)"])
     stock_exact(f"rapl-{name}.json")
+    slow_smm(f"kernel-{name}.txt")
     sleep(5)
     need(show(CTL, "ActiveState")["ActiveState"] != "active", "control came back by itself")
     put("last-end", {"kind": "fault", "controller": c["controller"]})
@@ -1126,8 +1233,8 @@ def put_config():
 
 def finish(name):
     """The settings, the observation, the retirement and the last checks, alike for a good and an abandoned session. The keeper takes over from
-    the watcher and stays until everything else is checked."""
-    global WATCHER
+    the watcher and stays until everything else is checked. Its own readings after the request are the last check: full speed, stock power, VM, host,
+    the inhibit unchanged, nothing owed. Refused, it goes on watching; so nothing is left to be checked while nobody watches."""
     inhibited = reasons()
     released()
     if os.path.exists(f"{E}/original-config.json"):  # an entry that never came to its install changed nothing
@@ -1136,14 +1243,11 @@ def finish(name):
     stock_exact(f"rapl-{name}.json")
     seen = observe()
     say(f"stock power, full speed: {seen}")
-    for f in (f"{pr.RUN}/tripped", f"{pr.RUN}/stopped", pf.INHIBIT + CLAIMED):  # only after a trip; the watcher retires only without them
+    for f in (f"{pr.RUN}/tripped", f"{pr.RUN}/stopped"):  # only after a trip; the watcher retires only without them
         if os.path.exists(f):
             archive(f, f"{D}/{os.path.basename(f)}")
             os.remove(f)
-    retire("watch")
-    WATCHER = "keeper"
-    need(wait(fresh, 20), "the keeper did not take over")
-    established()
+    hand_over()
     sound(False, tripped=True)
     need(reasons() == inhibited, f"the inhibit changed: {reasons()}")
     stock_exact(f"rapl-{name}-keeper.json")
@@ -1153,13 +1257,7 @@ def finish(name):
         if os.path.exists(f):
             archive(f, f"{D}/{os.path.basename(f)}")
     shutil.copytree(f"{pr.RUN}/duty", f"{D}/duty", dirs_exist_ok=True)
-    retire("keeper")  # by its own readings after this request: full speed, stock power, nothing owed
-    try:
-        rest("nobody watches any more")
-        stock_exact(f"rapl-{name}-last.json")
-    except BaseException:
-        start_unit("keeper")  # it finds the watcher retired: watches everything, owes full speed in 30 s and caps
-        raise
+    retire("keeper")
     return seen
 
 
@@ -1208,7 +1306,7 @@ def close(_):
     seen = finish("close")
     done = {n: ([v for m, v, _ in history() if m == n] or [None])[-1] for n in ORDER}
     yields = (get("yields") or {"list": []})["list"]
-    under_load = [y for y in yields if y["step"].startswith("T7-")]
+    under_load = [y for y in yields if y["under_load"]]
     whole = all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] for y in yields) and ack.endswith("its disarm")
     for k, v in done.items():
         say(f"  {k}: {v or 'not run'}")
@@ -1218,6 +1316,7 @@ def close(_):
 
 def abandon(_):
     """After a trip or a stop. A guard that works is asked to leave as in `close`; one in an emergency is stopped, and its stop hook aborts once more."""
+    reinstate()
     if show(CTL, "ActiveState")["ActiveState"] not in ("inactive", "failed"):
         subprocess.run(["systemctl", "stop", CTL], capture_output=True, timeout=120)
     for unit in PROTECTORS[::-1]:  # one that died is needed again for the way out
@@ -1229,6 +1328,7 @@ def abandon(_):
     aborts_done()
     established(60)
     if pr.power_mode()[0] != "stock":
+        need(wait(product_gone, 60), "a process of prox-fan is left")
         raise Kept("the power is capped: `restore` is the operator's decision, then `abandon` again")
     seen = finish("abandon")
     return f"closed; inhibit kept: {reasons() or 'none'}", {"overall": "ABANDONED", "inhibit": reasons(), "stock": seen}
@@ -1238,7 +1338,7 @@ STEPS = {f.__name__: f for f in (enter, baseline, prove, capdemo, restore, on, t
 ARGS = {"prove": ("watch", "keeper", "retire", "link"), "listen": ("steady", "surged", "not-heard"), "load": ("4", "16"), "fault": ("guard", "stall", "kill", "stop")}
 ORDER = ("enter", "baseline", "prove-watch", "prove-keeper", "prove-retire", "prove-link", "capdemo", "restore", "t6", "listen-steady", "load-4", "load-16",
          "fault-guard", "fault-stall", "fault-kill", "fault-stop")
-LONGEST_STEP = {"enter": 2400, "baseline": 600, "prove": 1200, "capdemo": 120, "restore": 1500, "on": 1700, "t6": 2400, "listen": 60, "load": 900, "fault": 900, "review": 300,
+LONGEST_STEP = {"enter": 2400, "baseline": 600, "prove": 1200, "capdemo": 120, "restore": 2400, "on": 1800, "t6": 4400, "listen": 60, "load": 900, "fault": 900, "review": 300,
                 "close": 2400, "abandon": 2400}  # s; systemd ends a step that takes longer, and its stop hook does what the step cannot
 
 
@@ -1263,10 +1363,13 @@ def missing(a):
         return []
     if name == "abandon":
         return ["no step has run"]
-    bad = [n for n, v, _ in h if v in ("FAIL", "STOP") and n != "abandon"]
+    bad = [n for i, (n, v, _) in enumerate(h) if v in ("FAIL", "STOP") and n != "abandon" and not (n == "review" and any(m == "review" and w == "PASS" for m, w, _ in h[i + 1:]))]
+    if name == "review" and set(bad) == {"review"} and os.path.exists(f"{pr.RUN}/expected.json"):
+        return []  # one that was interrupted goes on
     if bad:
         return [f"{bad[-1]} failed: only `abandon` (and `restore`)"]
-    passed = lambda n: [v for m, v, _ in h if m == n][-1:] == ["PASS"]
+    passed = lambda n: any(m == n and v == "PASS" for m, v, _ in h)  # once and for all, whatever was asked for later
+    t6_stands = [v for m, v, _ in h if m == "t6"][-1:] == ["PASS"]
     before = lambda n: [f"{x} first" for x in ORDER[:ORDER.index(n)] if not passed(x)]
     if name in ("review", "close"):
         return before("baseline")
@@ -1274,14 +1377,15 @@ def missing(a):
         return before("t6")
     after = [n for n, _, _ in h][max((i for i, x in enumerate(h) if x[0] == "t6"), default=0):]  # since the last T6
     if a[0] == "listen":
-        return before("t6") + ([] if passed("t6") else ["t6 first"]) + (["that T6 is judged already"] if any(n.startswith("listen") for n in after) else [])
+        return before("t6") + ([] if t6_stands else ["t6 first"]) + (["that T6 is judged already"] if any(n.startswith("listen") for n in after) else [])
     if name == "t6" and passed("t6"):
-        return [] if "listen-not-heard" in after and "listen-steady" not in after else ["t6 passed already"]
+        return [] if not t6_stands or "listen-not-heard" in after and "listen-steady" not in after else ["t6 passed already"]
     out = before(name) + ([f"{name} passed already"] if passed(name) else [])
     if a[0] in ("load", "fault") and "listen-steady" not in after:
         out.append("listen steady, of the last T6, first")
-    if a[0] == "load" and sum(n == name and os.path.exists(f"{d}/attempted.json") for n, _, d in h) > 1:
-        out.append("this stage was tried twice")
+    tried = [i for i, (n, _, d) in enumerate(h) if n == name and os.path.exists(f"{d}/attempted.json")]
+    if a[0] == "load" and tried and (len(tried) > 1 or h[tried[0]][1] != "INCOMPLETE" or not any(n == "review" and v == "PASS" for n, v, _ in h[tried[0] + 1:])):
+        out.append("this stage was tried already; one repeat, and only after the `review` of a stop by the protection")
     return out
 
 
@@ -1312,9 +1416,13 @@ def recover_control(why, clean):
     return f"abort: exit {r.returncode} ({r.stdout.strip().splitlines()[-1:]})"
 
 
+def newest_log():
+    return max(glob.glob(f"{E}/step-*.log"), key=os.path.getmtime, default=None)
+
+
 def hashes():
-    """Every file of the session but the log that is still written."""
-    logs = sorted(glob.glob(f"{E}/step-*.log"), key=os.path.getmtime)[-1:]
+    """Every file of the session but the log that is still written; its hash is the stop hook's."""
+    logs = [newest_log()]
     text = "".join(f"{sha(os.path.join(d, f))}  {os.path.relpath(os.path.join(d, f), E)}\n" for d, _, fs in sorted(os.walk(E)) for f in sorted(fs) if os.path.join(d, f) not in logs)
     pf.write_sync(f"{E}/SHA256SUMS", text)
     need(rd(f"{E}/SHA256SUMS") == text.strip(), "the hashes were not written")
@@ -1326,16 +1434,15 @@ def step(a):
     global D
     name, code, final, D = label(a), 0, None, None
     why = missing(a)
+    if why:  # refused before it began: no attempt
+        say(f"{name.upper()} INCOMPLETE NOT STARTED: {'; '.join(why)}")
+        return 3
     D = f"{E}/{max([int(os.path.basename(d)[:3]) for d in glob.glob(f'{E}/[0-9][0-9][0-9]-*')], default=0) + 1:03d}-{name}"
     try:
         os.makedirs(f"{E}/state", exist_ok=True)
         os.mkdir(D)
-        if why:
-            raise Kept(f"NOT STARTED: {'; '.join(why)}")
         text = STEPS[a[0]](a[1:])
         verdict, (text, final) = "PASS", text if isinstance(text, tuple) else (text, None)
-        if final is not None:  # the verdict of a session stands on complete evidence
-            final["evidence"] = hashes()
     except Refused as e:
         verdict, text, code = "INCOMPLETE", str(e), 3
     except Kept as e:
@@ -1348,9 +1455,9 @@ def step(a):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         verdict, text, code = "STOP", f"{e if isinstance(e, Stop) else repr(e)}; {attempt(repr(e), False)}", 1
     try:
-        if final is not None and code == 0:
-            pf.write_sync(f"{E}/session.json", json.dumps(final, indent=1) + "\n")
         keep("verdict.json", {"verdict": verdict, "text": text, "time": pf.now_utc()})
+        if final is not None:  # the one mark of a finished session: last, over the hashes of everything else
+            pf.write_sync(f"{E}/session.json", json.dumps(dict(final, evidence=hashes()), indent=1) + "\n")
     except Exception as e:  # no result without its evidence, and no curve without a result
         for f in (f"{D}/verdict.json", f"{E}/session.json" if final is not None else None):
             if f:
@@ -1360,7 +1467,17 @@ def step(a):
     return code
 
 
+def owned():
+    """Is this session the one that the pointer names? Until `enter` has written it, nothing on this machine is this step's to end."""
+    try:
+        return rd(f"{pr.RUN}/evidence") == E
+    except OSError:
+        return not D.endswith("-enter")
+
+
 def attempt(why, clean):
+    if not owned():
+        return "it was not a session yet: nothing was changed and nothing is ended"
     try:
         return recover_control(why, clean)
     except BaseException as e:
@@ -1368,18 +1485,28 @@ def attempt(why, clean):
 
 
 def ended():
-    """The stop hook of s14-step: a step that ended without a verdict, by a kill or by its time, ends control as a stop does."""
+    """The stop hook of s14-step. First, whatever else hangs: a restoration of power that did not finish is undone. Then a step that ended without
+    a verdict, by a kill or by its time, ends control as a stop does; so does the last step without the mark of a finished session. The hash of
+    the last log is written here, where neither ssh nor the step itself can lose it."""
     global D
+    undone = ""
+    if os.path.exists(PHASE()):
+        done = pr.rollback(pr.Capper(pr.Crew(pr.zones())), "the restoration was ended from outside")
+        undone = f"the restoration was undone, 30 W {'verified' if done else 'NOT VERIFIED; the watcher and the keeper go on'}; "
+        if done:
+            pf.remove(PHASE())
     ds = sorted(glob.glob(f"{E}/[0-9][0-9][0-9]-*"))
-    if not ds or os.path.exists(f"{ds[-1]}/verdict.json"):
-        return 0
-    D = ds[-1]
-    if os.path.basename(D)[4:] == "enter" and (not os.path.exists(f"{pr.RUN}/evidence") or rd(f"{pr.RUN}/evidence") != E):
-        text = "ended before it was a session; nothing changed"
-    else:
-        text = f"the step was ended from outside; {attempt('the step was ended from outside', False)}"
-    say(f"{os.path.basename(D)[4:].upper()} STOP {text}")
-    keep("verdict.json", {"verdict": "STOP", "text": text, "time": pf.now_utc()})
+    D = ds[-1] if ds else None
+    verdict = (rj(f"{D}/verdict.json") or {}).get("verdict") if ds else "none"
+    closed = os.path.exists(f"{E}/session.json")
+    if verdict is None or verdict == "PASS" and os.path.basename(D)[4:] in ("close", "abandon") and not closed:
+        text = f"the step was ended from outside; {undone}{attempt('the step was ended from outside', False)}"
+        say(f"{os.path.basename(D)[4:].upper()} STOP {text}")
+        keep("verdict.json", {"verdict": "STOP", "text": text, "time": pf.now_utc()})
+    log = newest_log()
+    if closed and log and not os.path.exists(f"{E}/last-log.sha256"):
+        sys.stdout.flush()
+        pf.write_sync(f"{E}/last-log.sha256", f"{sha(log)}  {os.path.basename(log)}\n")
     return 0
 
 
@@ -1407,8 +1534,6 @@ def run(a):
         if not alive:
             break
         time.sleep(1)
-    if os.path.exists(f"{where}/session.json"):
-        pf.write_sync(f"{log}.sha256", f"{sha(log)}  {os.path.basename(log)}\n")
     m = re.findall(rf"^\S+Z {re.escape(label(a).upper())} (PASS|FAIL|INCOMPLETE|STOP) ", text, re.M)
     return {"PASS": 0, "FAIL": 2, "INCOMPLETE": 3}.get(m[-1] if m else None, 1)
 

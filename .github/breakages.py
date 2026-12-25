@@ -1,5 +1,6 @@
-"""CI: every one of these deliberate faults in session-r14 must fail an assertion of a test. Works on copies; needs POSIX for some of them.
-A run that does not run every test (import error, crash, time out) is a failure of this experiment, not a caught fault."""
+"""CI: every one of these deliberate faults in session-r14 must fail an assertion of the test that is there for it (breakages.json: the change and
+the names of those tests). Works on copies; needs POSIX for some of them. A run that does not run every test, skips one or ends in another
+way (import error, crash, time out) is a failure of this experiment, not a caught fault. `breakages.py N...` runs only these, `list` prints what failed."""
 import json
 import os
 import re
@@ -12,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P, S = "protect.py", "steps.py"
 TOTAL = json.load(open(f"{ROOT}/session-r14/totals.json"))["session"]
 M = [  # what is judged
- (P, "stuck = quiet is not None and now - quiet >= 5", "stuck = False"), (P, "self.valid_at if self.valid_at is not None else self.dis_at", "self.valid_at"),
+ (P, "stuck = quiet is not None and now - quiet >= 5", "stuck = False"), (P, "self.valid_at if self.valid_at is not None else self.took", "self.valid_at"),
  (P, '0 <= now - e["at"] < 30', "True"), (P, 'e.get("invocation") == self.inv and pf', "pf"),
  (P, 'A.owe("full", "lost", quiet + 5, ANSWER_S, "no valid controller cycle for 5 s")', "pass"), (P, "self.zeros >= 2", "self.zeros >= 9"),
  (P, "now - self.low >= 3", "False"), (P, "now - self.under >= 5", "False"), (P, "now - self.short >= 20", "now - self.short >= 2"), (P, "now - self.short >= 20", "False"),
@@ -20,7 +21,10 @@ M = [  # what is judged
  (P, 'self.pbad >= 2 and state not in', "self.pbad >= 1 and state not in"), (P, 'self.pbad >= 2 and state not in ("capped", "low")', "False"),
  (P, 'self._power_lost(now - since["power"] >= BEAT_S', "self._power_lost(False"), (P, "(on and now - self.guard_at >= 5)", "(on and now - self.guard_at >= 15)"),
  (P, "(self.gstate in ON and now - self.guard_at >= 15)", "False"), (P, 'if g.get("emergency") is not None:', "if False:"),
- (P, 'A.owe("heat" if on else "full", "guard"', '0 and A.owe("heat" if on else "full", "guard"'), (P, "now - self.inhibit_since >= 5", "False"),
+ (P, 'A.owe("heat" if kind == "heat" else "full", f"guard', 'A.owe("heat", f"guard'), (P, 'A.owe("heat" if kind == "heat" else "full", f"guard', '0 and A.owe("heat" if kind == "heat" else "full", f"guard'),
+ (P, "            if self.on and self.took is None:\n                self.took = self.dis_at", "            self.took = self.dis_at"), (P, 'if on is False and self.est_at is None and not A.owing("full"):', "if False:"),
+ (P, "        if self.on is False and self.est_at is None:  # with", "        if False:  # with"), (P, 'bool(on) and o["mode"][0] == "capped"', "False"),
+ (P, 'min(since["mgr"], since["host"]) > self.stop_since', "True"), (P, ' or self.units[u]["Job"] not in ("", "0"))]', ")]"), (P, "        if self.watts is not None:\n            self.at", "        if True:\n            self.at"), (P, "now - self.inhibit_since >= 5", "False"),
  (P, "if age is not None and age >= BEAT_S:", "if False:"), (P, 'self._while("stop", now - self.stop_since >= 15', 'self._while("stop", False'),
  (P, "attend_age is None or attend_age > ATTEND_S", "attend_age is None"), (P, 'if now - self.at["vm"] > VM_S:', "if False:"), (P, 'if now - self.at["host"] > HOST_S:', "if False:"),
  (P, "self.squeezed >= 3", "False"), (P, '("ovr", 3 if on else 10', '("ovr", 10'), (P, "self.est_at < self.dis_at <= t0", "self.est_at < self.dis_at"),
@@ -31,38 +35,57 @@ M = [  # what is judged
  (P, 'due = [d for d in self.left if now >= d["by"]]', "due = self.left"), (P, 'due = [d for d in self.left if now >= d["by"]]', "due = self.left if all(now >= d['by'] for d in self.left) else []"),
  (P, 'elif d["kind"] == "heat" and self.cooler', "elif self.cooler"), (P, "self.at - max(self.since, since) >= 5", "True"),
  (P, 'else {"kind": "power", "name": "unreadable", "since": 0.0, "by": 0.0,', 'else {"kind": "power", "name": "unreadable", "since": 0.0, "by": 1e18,'),
- (P, 'x["by"] <= d["by"] for x in self.owed.values()', "True for x in self.owed.values()"), (P, 'if mode == "moving" and clock() - since > MOVING_S and', "if False and"),
+ (P, 'x["by"] <= d["by"] for x in self.owed.values()', "True for x in self.owed.values()"), (P, 'if moving is not None and clock() - moving[0] > MOVING_S:', "if False:"),
  (P, "            self.want, start, self.aborting = reason, not self.aborting, True", "            self.want, start, self.aborting = reason if not self.aborting else None, not self.aborting, True"),
- (P, 'if how == "success exited 0" and retired(name, env("INVOCATION_ID")):', 'if how == "success exited 0":'),
- (P, 'if how == "success exited 0" and retired(name, env("INVOCATION_ID")):', 'if retired(name, env("INVOCATION_ID")):'), (P, 'min(now, h["mono"] + BEAT_S)', "now"),
+ (P, 'if how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):', 'if how == "success exited 0":'),
+ (P, 'if how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):', 'if soon(crew, lambda: retired(name, env("INVOCATION_ID"))):'), (P, 'if pf.is_num(h.get("mono")) and h["mono"] + BEAT_S < now:', "if False:"),
+ (P, 'self.capper.crew.send(("store",), self._look, most=1, here=False)', "try:\n            self._look()\n        except OSError:\n            pass"), (P, "            elif here:\n                self._do(*job)", "            elif here:\n                pass"),
+ (P, 'if self.may_go(self.ask_at) and inhibited() == r.get("inhibit"):', "if self.may_go(self.ask_at):"), (P, "moving=(self.enf.moving or (None, None))[1])", "moving=None)"),
  # the caps
  (P, "> CAP_W * 1_000_000", "!= CAP_W * 1_000_000"), (P, 'in ("long_term", "short_term") and int', 'in ("long_term", "short_term", "peak_power") and int'),
- (P, 'and rd(zone + "/enabled") == "1"', ""), (P, "            self.jobs.put((key, fn, args))", "            pass"), (P, "        self.last, self.tries = clock(), self.tries + 1", "        self.last, self.tries = clock(), self.tries + 1; rapl()"),
+ (P, 'and rd(zone + "/enabled") == "1"', ""), (P, "            if lane is not None:\n                lane.put(job)", "            if lane is not None:\n                pass"), (P, "        self.last, self.tries = clock(), self.tries + 1", "        self.last, self.tries = clock(), self.tries + 1; rapl()"),
  # the two processes
  (P, "j.proof.at(asked) is not None", "True"), (P, 'silent or inv is not None and inv == left\n', "silent\n"), (P, "silent and inv not in (left, told)", "silent and inv != told"),
  (P, "j is not None and j.on is False and", "j is None or j.on is False and"), (S, "not unread(s) and not s", "not s"),
- (S, 'need(wait(fresh, 20), "the keeper', 'need(True, "the keeper'), (S, 'start_unit("keeper")  # it finds', "pass  # it finds"),
+ (S, 'need(wait(fresh, 20), "the keeper', 'need(True, "the keeper'),
  # the steps' judgements
- (S, "(done - start_us) / 1e6 >= 289", "True"), (S, "t > start_us > 0", "True"), (S, 'and result == "success"', 'and result in ("success", "")'), (S, "if off >= 2:", "if off >= 1:"),
- (S, "high = high or hot >= 2", "high = high or hot >= 1"), (S, "if at - low >= 5:", "if at - low >= 9:"), (S, "span >= seconds - 0.2", "True"), (S, 'run[-1]["obs_mono"] - r["obs_mono"] > 2.5', "False"),
- (S, "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5", "False"), (S, "for r in [last, *reversed(recs)]:", "for r in reversed(recs):"), (S, 'last.get("nonce"), last.get("policy")', 'c["nonce"], last.get("policy")'),
+ (S, "(done - start_us) / 1e6 >= 289", "True"), (S, "t > start_us > 0", "True"), (S, 'and result == "success"', 'and result in ("success", "")'), (S, '["no records"]', "[]"), (S, 'bad.append({"seq": recs[n - 1]["seq"] + 1, "missing": True})', "pass"), (S, 'thermal_errors([*recs, rec["last"]])', "thermal_errors(recs)"),
+ (S, 'last.get("cycle_seq") != recs[-1]["seq"] + 1 or', ""), (S, 'run[-1]["seq"] != r["seq"] + 1 or', ""), (S, 'if (r.get("valid") is not True or r.get("temp_c")', 'if (r.get("temp_c")'),
+ (S, 'load[0] < rec["last"]["obs_mono"] <= load[1]', "True"), (S, "wait(lambda: any(r[\"mono\"] >= t1 for r in watch_rows(t1)), 10, 0.5)", "pass"),
+ (S, "seen and min(seen) > t0", "seen"), (S, "found.index(r) < found.index(abort) and", ""), (S, "    established()\n    need(at_rest()", "    need(at_rest()"), (S, 'g.get("owes") == {} and', ""),
+ (S, "if abs(b - a) > 2.0:", "if b - a > 2.0:"), (S, "for at, t in seen if 0 <= at < 60]", "for at, t in seen if at < 60]"),
+ (S, "high = high or hot >= 2", "high = high or hot >= 1"), (S, "if at - low >= 5:", "if at - low >= 9:"), (S, "span >= seconds else", "True else"), (S, 'run[-1][when] - r[when] > 2.5', "False"),
+ (S, "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5", "False"), (S, 'for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:', "for r in reversed(recs):"), (S, 'last.get("nonce"), last.get("policy")', 'c["nonce"], last.get("policy")'),
  (S, '-1 <= at - g["mono"] <= 3', "True"), (S, "if worst > limit + 1:", "if False:"), (S, 'rows_[0]["lost_lines"] != rows_[-1]["lost_lines"]', "False"), (S, "if v and clock() <= end:", "if v:"),
  (S, 'need(found == x["found"] and', "need("), (S, "    if got != found:", "    if False:"), (S, 'all(x["late"] is False for x in m.values())', 'any(x["late"] is False for x in m.values())'),
  (S, 'if d["since"] < since:', "if False:"), (S, 's["unwell"] is None, f"unwell', 'True, f"unwell'), (S, 'need(s["mode"] == mode and', "need("),
  (S, ' and s["ovr"] is True, "full speed is not', ', "full speed is not'), (S, "need(not old and not unread(s),", "need(not unread(s),"), (S, 'need(not s["critical"],', "need(True,"),
- (S, "and pf.load_ok() == 0", ""), (S, "    n, end = 0, clock() + 1200", "    n, end = 2, clock() + 1200"), (S, 'n = n + 1 if s["temp"] <= 55 else 0', 'n = n + 1 if s["temp"] <= 55 else n'),
+ (S, "and pf.load_ok(True) == 0", ""), (S, "    n, end = 0, clock() + 1200", "    n, end = 2, clock() + 1200"), (S, 'n = n + 1 if s["temp"] <= 55 else 0', 'n = n + 1 if s["temp"] <= 55 else n'),
  (S, "        left_by_watcher()\n        return rec\n    try", "        return rec\n    try"), (S, "raise Kept(f\"NOT STARTED: {state()['unwell']}\")", "pass"),
  (S, 'not os.path.exists(f"{pr.RUN}/tripped") and not os.path.exists(pf.INHIBIT), f"more', 'True, f"more'),
  # their order and verdicts
- (S, 'if v in ("FAIL", "STOP") and n != "abandon"]', 'if v == "FAIL" and n != "abandon"]'), (S, '.get("verdict", "STOP")', '.get("verdict", "INCOMPLETE")'),
- (S, 'if x[0] == "t6"), default=0):]', "if False), default=0):]"), (S, "for n, _, d in h) > 1:", "for n, _, d in h) > 2:"), (S, "need(not unresolved(),", "need(True,"),
+ (S, 'if v in ("FAIL", "STOP") and n != "abandon" and', 'if v == "FAIL" and n != "abandon" and'), (S, 'n == "review" and any(', 'n == "review" and 0 and any('), (S, 'set(bad) == {"review"} and', "bad and"),
+ (S, "            pf.set_inhibit(r)\n        os.remove(f)", "            pass\n        os.remove(f)"), (S, 'if before.get("controller") == c["controller"]:', "if False:"),
+ (S, "        return rd(f\"{pr.RUN}/evidence\") == E", "        return True"), (S, 'verdict == "PASS" and os.path.basename(D)[4:] in ("close", "abandon") and not closed', "False"), (S, "    if os.path.exists(PHASE()):", "    if False:"),
+ (S, "any(m == n and v == \"PASS\" for m, v, _ in h)  #", "[v for m, v, _ in h if m == n][-1:] == [\"PASS\"]  #"), (S, "if not t6_stands or", "if"), (S, '.get("verdict", "STOP")', '.get("verdict", "INCOMPLETE")'),
+ (S, 'if x[0] == "t6"), default=0):]', "if False), default=0):]"), (S, "len(tried) > 1 or", ""), (S, 'not any(n == "review" and v == "PASS" for n, v, _ in h[tried[0] + 1:])', "False"), (S, "need(not unresolved(),", "need(True,"),
  (S, "    except Refused as e:\n        verdict, text, code = \"INCOMPLETE\", str(e), 3\n", ""), (S, 'if s in ("inactive", "failed") and pf.loads_quiet():\n            rest(', 'if s in ("inactive", "failed") and pf.loads_quiet():\n            str('),
  (S, 'verdict, text, code = "STOP", f"{text}; the evidence was not written: {e!r}; {attempt(repr(e), False)}", 1', "pass"),
  # stock power back; these need the POSIX tests
- (S, '((1, "short_term"), (0, "long_term"))', '((0, "long_term"), (1, "short_term"))'), (S, "            self.caps()\n", ""), (S, '            pr.owe("power", "restore"', '            0 and pr.owe("power", "restore"'),
- (S, "need(self.noted() == self.trips,", "need(True,"), (S, "need(pr.rpm() >= pr.FULL_RPM and pr.override() is True", "need(True"), (S, 'h["owed"] or h["writers"] or h["aborting"]', 'h["owed"] or h["aborting"]'),
- (S, 'and not pr.duties() and quiet_aborts(), "a cap', 'and not pr.duties(), "a cap'), (S, 'need(s["unwell"] is None and s["on"] is False', 'need(s["on"] is False'),
- (S, 'need(mode == "moving" and token == self.token', "need(True"), (S, "            sound(False, tripped=True)\n        except", "        except")]
+ (S, '((1, "short_term"), (0, "long_term"))', '((0, "long_term"), (1, "short_term"))'), (S, 'done = pr.rollback(self.capper, f"restoration failed', 'done = str(f"restoration failed'),
+ (S, "need(self.noted() == self.trips and", "need("), (S, "need(pr.rpm() >= pr.FULL_RPM and pr.override() is True", "need(True"), (S, 'h["owed"] or h["writers"] or h["aborting"] for h in beats)', 'h["owed"] or h["aborting"] for h in beats)'),
+ (S, 'and not s["owed"] and not pr.duties(), "a cap', 'and not s["owed"], "a cap'), (S, 'need(quiet_aborts() and product_gone(),', "need(quiet_aborts(),"), (S, "need(quiet_aborts() and product_gone(),", "need(product_gone(),"),
+ (S, 'need(s["unwell"] is None and pr.clock()', "need(pr.clock()"), (S, 'need(mode == "moving" and token == self.token and', "need("), (S, "            need(pr.clock() < self.end,", "            need(True,"),
+ (S, 'pr.clock() - s["at"]["vm"] <= pr.VM_S and', ""), (S, "and here is not None and here <= pr.ATTEND_S, f", ", f"), (S, 'pr.clock() - h["mono"] < pr.BEAT_S for h in beats)', "True for h in beats)"),
+ (S, 'all((rj(f"{pr.RUN}/{name}.hb") or {}).get("moving") == self.token for name in PROTECTORS)', "True"), (S, "            sound(False, tripped=True)\n            pf.remove", "            pf.remove")]
+
+RUNNER = """
+import io, json, sys, unittest
+r = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.defaultTestLoader.loadTestsFromNames(["test_protect", "test_steps"]))
+name = lambda t: getattr(t, "test_case", t).id().split(".")[-1]
+print("RESULT " + json.dumps({"ran": r.testsRun, "skipped": len(r.skipped), "errors": sorted({name(t) for t, _ in r.errors}), "failed": sorted({name(t) for t, _ in r.failures})}))
+"""
+WANT = json.load(open(f"{ROOT}/.github/breakages.json"))
 
 
 def run(i):
@@ -76,22 +99,34 @@ def run(i):
         return i, f"PATTERN x{s.count(a)}"
     open(p, "w", encoding="utf-8", newline="").write(s.replace(a, b))
     try:
-        r = subprocess.run([sys.executable, "-m", "unittest", "test_protect.py", "test_steps.py"], cwd=f"{d}/session-r14", capture_output=True, text=True, timeout=240, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        r = subprocess.run([sys.executable, "-c", RUNNER], cwd=f"{d}/session-r14", capture_output=True, text=True, timeout=240, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     except subprocess.TimeoutExpired:
         return i, "TIMEOUT"
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    if not re.search(rf"^Ran {TOTAL} tests in ", r.stderr, re.M):
-        return i, "NOT EVERY TEST RAN"
-    if r.returncode == 0:
+    m = re.search("^RESULT (.*)$", r.stdout, re.M)
+    if r.returncode != 0 or not m:
+        return i, f"NO RESULT (exit {r.returncode})"
+    got = json.loads(m[1])
+    if "list" in sys.argv:
+        return i, got
+    if got["ran"] != TOTAL or got["skipped"]:
+        return i, f"NOT EVERY TEST RAN: {got['ran']}, {got['skipped']} skipped"
+    if not got["failed"] and not got["errors"]:
         return i, "SURVIVED"
-    return i, "caught" if re.search("^AssertionError", r.stderr, re.M) else "ONLY ERRORS"
+    if got["errors"]:
+        return i, f"ERRORS: {got}"
+    return i, "caught" if set(got["failed"]) & set(WANT.get(M[i][1] + " -> " + M[i][2], ())) else f"NOT BY ITS OWN TEST: {got['failed']}"
 
 
 with ThreadPoolExecutor(6) as ex:
-    out = list(ex.map(run, range(len(M))))
+    out = list(ex.map(run, [int(x) for x in sys.argv[1:] if x.isdigit()] or range(len(M))))
+if "list" in sys.argv:
+    for i, r in out:
+        print(json.dumps([i, M[i][1] + " -> " + M[i][2], r]))
+    sys.exit()
 for i, r in out:
     if r != "caught":
         print(r, i, M[i][:2], "->", M[i][2][:80])
-print(sum(r == "caught" for _, r in out), "of", len(M), "caught")
+print(sum(r == "caught" for _, r in out), "of", len(out), "caught")
 sys.exit(any(r != "caught" for _, r in out))

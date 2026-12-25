@@ -58,6 +58,9 @@ class Recorder:
         if (kind, name, since) not in [x[:3] for x in self.owed]:
             self.owed.append((kind, name, since, since + within))
 
+    def owing(self, kind):
+        return any(x[0] == kind for x in self.owed) or bool(self.trips)
+
     def product_capped(self, why):
         self.capped.append(self.clock())
 
@@ -73,7 +76,7 @@ class Sim:
         self.ctl, self.inv, self.gstate, self.ginv = "inactive", "", "inactive", ""
         self.temp, self.rpm, self.ovr, self.power, self.vm, self.crit = 50.0, 5600, True, "stock", 1.0, ([], [])
         self.valid = self.guard_ok = True
-        self.status, self.guard, self.emergency, self.exp, self.due = {}, {}, None, None, None
+        self.status, self.guard, self.emergency, self.exp, self.owes = {}, {}, None, None, {}
         self.mode, self.expect, self.inhibit, self.attend, self.peer = ("stock", 0.0, None), None, False, 1.0, ("k", 0.5)
         self.free, self.pressure, self.loads, self.workers = 14_000_000, 0.0, (), []
         self.judge = pr.Judge(self.act, clock())
@@ -98,7 +101,7 @@ class Sim:
         if self.ctl == "active" and self.valid:
             self.status = {"mode": "curve", "invocation": self.inv, "valid": True, "mono": t - 0.2, "exp_rpm": self.exp, "policy": "p"}
         if self.gstate == "active" and self.guard_ok:
-            self.guard = {"invocation": self.ginv, "mono": t - 0.2, "emergency": self.emergency, "policy": "p", "caps_due": self.due}
+            self.guard = {"invocation": self.ginv, "mono": t - 0.2, "emergency": self.emergency, "policy": "p", "owes": self.owes}
         one = lambda v: [(t - 0.1, t - 0.05, v)]
         self.judge.see(dict(temp=one(self.temp), fan=one((self.rpm, t - 0.08, self.ovr, t - 0.06)), power=one(None if self.power is None else (self.power, 20.0, 1.0)),
                             crit=one(self.crit), mgr=one(self.units()), vm=one(self.vm), host=one(None if self.free is None else (self.free, self.pressure, self.workers)), status=self.status, guard=self.guard,
@@ -240,9 +243,79 @@ class JudgeTest(Base):
 
     def test_what_the_guard_waits_for_is_owed_here_too(self):
         t = self.curve()
-        self.s.due = t + 12.0
+        self.s.owes = {"heat": t + 12.0, "absent": t + 14.0}
         self.s.run(3)
-        self.assertEqual(self.a.owed, [("heat", "guard", t - 18, t + 12)])
+        self.assertEqual(self.a.owed, [("heat", "guard-heat", t - 18, t + 12), ("full", "guard-absent", t - 16, t + 14)])  # cooler readings answer only the first
+
+    def test_a_loss_in_the_batch_that_established_full_speed(self):
+        self.setUp()
+        t = self.clock()
+        s = pr.Judge(self.a, t)
+        s.on, s.off_since, s.est_at = False, t, None
+        for k in (1, 2, 3):
+            s._fan(5600, t + k, True, t + k)
+        self.assertIsNotNone(s.est_at)
+        s._fan(5600, t + 4, False, t + 4)
+        self.assertEqual((s.est_at is None, s.dis_at), (False, t + 4))
+
+    def test_never_without_full_speed_or_a_wait_for_it(self):
+        self.a.owed.clear()
+        self.j.est_at, self.s.rpm = None, 3000
+        self.s.run(1)
+        self.assertEqual([x[:2] for x in self.a.owed], [("full", "again")])
+
+    def test_the_first_cycle_is_due_even_if_the_override_comes_back(self):
+        self.s.on()
+        self.s.ctl, self.s.valid = "activating", False
+        self.s.run(2)
+        self.s.ovr = True  # EC or firmware; the controller has still not reported
+        self.assertLessEqual(self.tripped("cycle", 6), 6)
+
+    def test_a_stop_that_was_asked_for_is_not_forgotten(self):
+        """The controller changes, or a load is only queued: the 15 s run on."""
+        self.curve()
+        self.s.attend = 16.0
+        self.s.run(1)
+        self.assertEqual(len(self.a.stops), 1)
+        self.s.on(INV2)  # another start in between
+        self.assertLessEqual(self.tripped("stop", 16), 16)
+        self.setUp()
+        self.curve()
+        real = self.s.units
+
+        def queued():
+            u = real()
+            u[pr.LOADS[0]]["Job"] = "77"
+            return u
+        with mock.patch.object(self.s, "units", queued):
+            self.s.attend = 16.0
+            self.s.run(1)
+            self.s.ctl, self.s.ovr, self.s.rpm, self.s.status = "inactive", True, 5600, {}
+            self.assertLessEqual(self.tripped("stop", 17), 17)
+
+    def test_a_stop_is_over_only_by_what_was_read_after_it(self):
+        self.curve()
+        self.s.attend = 16.0
+        self.s.run(1)
+        self.s.attend, self.s.free = 1.0, None  # nobody can say whether workers are left
+        self.s.ctl, self.s.ovr, self.s.rpm, self.s.status = "inactive", True, 5600, {}
+        self.s.run(3)
+        self.assertIsNotNone(self.j.stop_since)
+        self.s.free = 14_000_000
+        self.s.run(2)
+        self.assertIsNone(self.j.stop_since)
+
+    def test_energy_has_its_own_time(self):
+        t = self.j.at["energy"]
+        self.assertGreater(t, 1000)
+        self.j._power(("stock", None, None), "stock", self.clock() + 1)
+        self.assertEqual((self.j.at["energy"], self.j.at["power"]), (t, self.clock() + 1))
+
+    def test_the_curve_at_capped_power(self):
+        self.curve()
+        self.s.power, self.s.mode = "capped", ("capped", self.clock(), "t")
+        self.s.run(1)
+        self.assertEqual(self.a.keys(), ["capped-on"])
 
     def test_a_slow_manager_hides_no_loss(self):
         self.s.ovr = False
@@ -393,10 +466,10 @@ class JudgeTest(Base):
 class FakeCrew:
     """Does it at once."""
 
-    def __init__(self):
+    def __init__(self, zones_=()):
         self.sent, self.busy, self.broken = [], {}, ()
 
-    def send(self, key, fn, *args, most=20):
+    def send(self, key, fn, *args, most=20, here=True):
         self.sent.append(key)
         if key[0] in self.broken:
             return False
@@ -446,9 +519,9 @@ class EnforcerTest(Base):
         for k in (0.5, 1.5, 2.5):
             other.proof.add(5600, t + k, True, t + k)
         other.step()
-        self.assertEqual((other.left, self.met("x", "other")["late"], pr.duties()), ([], False, []))
+        self.assertEqual((other.left, (self.met("x", "other") or {}).get("late"), pr.duties()), ([], False, []))
         self.run_for(30, rpm=3000)
-        self.assertEqual(self.capper.calls[0], t + 30)
+        self.assertEqual(self.capper.calls[:1], [t + 30])
         self.assertEqual(pr.met(pr.duty_file("full", "x", t)), {"other": self.met("x", "other")})
 
     def test_without_a_disk(self):
@@ -482,7 +555,7 @@ class EnforcerTest(Base):
         self.run_for(2)
         self.assertIsNone(self.met("x"))  # the readings before it do not count
         self.run_for(1)
-        self.assertIs(self.met("x")["late"], False)
+        self.assertIs((self.met("x") or {}).get("late"), False)
         self.assertEqual((self.capper.calls, pr.duties()), ([], []))
 
     def test_caps_at_the_deadline_and_not_before(self):
@@ -506,7 +579,7 @@ class EnforcerTest(Base):
         self.assertGreater(len(self.capper.calls), 5)
         self.capper.works = True
         self.run_for(2)
-        self.assertIs(self.met("x")["late"], True)
+        self.assertIs((self.met("x") or {}).get("late"), True)
 
     def test_a_reading_complete_in_time_but_judged_late(self):
         pr.owe("full", "x", self.clock(), 30, "why")
@@ -515,7 +588,7 @@ class EnforcerTest(Base):
             self.fan.append((t + k, t + k, (5600, t + k, True, t + k)))
         self.clock.t += 33
         self.e.step()
-        self.assertEqual((self.met("x")["late"], self.capper.calls), (False, []))
+        self.assertEqual(((self.met("x") or {}).get("late"), self.capper.calls), (False, []))
         self.setUp()
         pr.owe("full", "x", self.clock(), 30, "why")
         for k in (27, 28, 30.1):
@@ -532,7 +605,7 @@ class EnforcerTest(Base):
         self.run_for(5, rpm=2500, on=False, temp=80.0)
         self.assertIsNone(self.met("hot"))
         self.run_for(1, rpm=2500, on=False, temp=80.0)
-        self.assertIs(self.met("hot")["late"], False)
+        self.assertIs((self.met("hot") or {}).get("late"), False)
         pr.owe("full", "x", self.clock(), 30, "why")
         self.run_for(12, rpm=2500, on=False, temp=50.0)
         self.assertIsNone(self.met("-x"))  # a cool CPU answers heat only
@@ -559,7 +632,7 @@ class EnforcerTest(Base):
         self.e = pr.Enforcer("another", self.fan, self.temp, self.capper)
         t = self.clock()
         self.run_for(11, rpm=2000)
-        self.assertEqual(self.capper.calls[0], t + 10)
+        self.assertEqual(self.capper.calls[:1], [t + 10])
 
 
 @POSIX
@@ -580,7 +653,7 @@ class CapperTest(Base):
             self.addCleanup(m.stop)
         open(self.root + "/dev/cpu/0/msr", "w").close()
         self.ref = (pr.rapl(), 0x2000003)
-        self.c = pr.Capper(pr.Crew(2))
+        self.c = pr.Capper(pr.Crew(pr.zones()))
 
     def go(self, wait=True):
         self.c.step("why")
@@ -728,6 +801,72 @@ class CapperTest(Base):
                 pr.guest()
 
 
+class CrewTest(Base):
+    def quiet(self, crew):
+        end = time.monotonic() + 5
+        while any(crew.busy.values()) and time.monotonic() < end:
+            time.sleep(0.01)
+
+    def test_one_that_blocks_holds_up_only_its_own_kind(self):
+        gate, did = threading.Event(), []
+        self.addCleanup(gate.set)
+        crew = pr.Crew(["z"])
+        with mock.patch.object(pr, "spawn", mock.Mock(side_effect=RuntimeError("can't start new thread"))):
+            for key in list(crew.lanes)[1:]:  # every kind but the first limit hangs, and no new thread is to be had
+                self.assertTrue(crew.send(key, gate.wait, 20))
+            crew.send(("cap", "z", 0), did.append, 0)
+            end = time.monotonic() + 5
+            while not did and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertEqual(did, [0])
+            crew.send(("cap", "z", 1), did.append, 1)  # waits for its own thread
+            self.assertEqual(did, [0])
+            gate.set()
+            self.quiet(crew)
+            self.assertEqual(did, [0, 1])
+
+    def test_without_the_reserve(self):
+        """Some or all of the threads could not be started beforehand: what they were for is still done, by the caller if need be."""
+        real, n, did = pr.spawn, [0], []
+
+        def some(fn, *a):
+            n[0] += 1
+            if n[0] > most:
+                raise RuntimeError("can't start new thread")
+            real(fn, *a)
+        for most in (0, 1, 2):
+            n[0] = 0
+            did.clear()
+            with mock.patch.object(pr, "spawn", some):
+                crew = pr.Crew(["z"])
+                for i in range(3):
+                    self.assertTrue(crew.send(("cap", "z", i), did.append, i))
+                self.assertFalse(crew.send(("store",), did.append, "s", here=False))
+            self.quiet(crew)
+            self.assertEqual((sorted(did), sum(crew.busy.values())), ([0, 1, 2], 0))
+
+    def test_a_store_that_hangs(self):
+        """The duties cannot be read any more: what is owed already is enforced in time."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        capper = FakeCapper()
+        capper.crew = pr.Crew()
+        e = pr.Enforcer("me", collections.deque(), collections.deque(), capper)
+        with mock.patch.object(pr, "duties", lambda: gate.wait(6) and [] or []):
+            t0, t = time.monotonic(), self.clock()
+            e.owe("full", "x", t, 30, "why")
+            for _ in range(32):
+                if time.monotonic() - t0 < 5:
+                    e.step()
+                self.clock.t += 1
+            took = time.monotonic() - t0
+            gate.set()
+            self.quiet(capper.crew)
+            self.assertLess(took, 5)
+            self.assertEqual(capper.calls[:1], [t + 30])
+            self.assertLessEqual(capper.crew.busy[("store",)], 1)
+
+
 class ActTest(Base):
     def setUp(self):
         super().setUp()
@@ -752,7 +891,7 @@ class ActTest(Base):
             m = mock.patch.object(target, name, new)
             m.start()
             self.addCleanup(m.stop)
-        self.act = pr.Act("watcher", self.crew, self.enf.owe)
+        self.act = pr.Act("watcher", self.crew, self.enf.owe, self.enf.owing)
 
     def test_a_trip(self):
         self.act.trip("cycle", "why", 990.0)
@@ -785,7 +924,7 @@ class ActTest(Base):
                 self.crew.broken = (broken,)
                 self.act.trip("x", "why", 1000.0)
                 self.assertEqual([d["name"] for d in self.enf.left], ["x"])
-                self.assertEqual([len(x) for x in (self.kills, self.inhibits, self.aborts)], [int(broken != k) for k in ("kill", "inhibit", "abort")])
+                self.assertEqual([len(x) for x in (self.kills, self.inhibits, self.aborts)], [int(broken != k) for k in ("kill", "inhibit")] + [1])  # an abort that no thread can wait for is started all the same
 
     def test_stop_hook(self):
         env = {"SERVICE_RESULT": "watchdog", "EXIT_CODE": "killed", "EXIT_STATUS": "ABRT", "INVOCATION_ID": INV}
@@ -805,7 +944,7 @@ class ActTest(Base):
             self.assertEqual(pr.post("watch"), 0)
             self.assertEqual((self.inhibits, self.aborts), (["s14 watch stop hook: watch ended (watchdog killed ABRT)"],) * 2)
             d = [pr.rj(f"{pr.RUN}/duty/{f}") for f in os.listdir(pr.RUN + "/duty") if f.endswith(".json")]
-            self.assertEqual([x["by"] for x in d], [990.0 + 6 + 30])  # from its last sign of life, not from now
+            self.assertEqual(min(x["by"] for x in d), 990.0 + 6 + 30)  # from its last sign of life, not from now
             self.assertEqual(pr.rj(pr.RUN + "/watch.ended")["invocation"], INV)
             for how, retired, acts in (("success exited 0", INV, 1), ("success exited 0", INV2, 2), ("signal killed KILL", INV, 3)):
                 pr.pf.write_json_atomic(pr.RUN + "/watch.retired", {"invocation": retired})
@@ -854,7 +993,7 @@ class MonitorTest(Base):
             m.enf.step()
             with mock.patch.dict(os.environ, INVOCATION_ID=inv):
                 done = fn()
-                pr.beat(name, owed=len(m.enf.owed))
+                m.beat(name)
             return done
         return m, second
 
@@ -891,7 +1030,16 @@ class MonitorTest(Base):
         pr.set_power_mode("moving", "restoration")
         self.pwr, t = "other", self.clock()
         self.run_all(24, keeper)
-        self.assertEqual(min(a[2] for a in self.acts if a[0] == "cap") - t, 21)
+        self.assertEqual([a[2] - t for a in self.acts if a[0] == "cap"][:1], [21])
+
+    def test_both_take_note_of_a_restoration(self):
+        w, watch = self.process(pr.watch, INV)
+        k, keeper = self.process(pr.keeper, INV2)
+        self.run_all(5, keeper, watch)
+        self.assertEqual([pr.rj(f"{pr.RUN}/{n}.hb")["moving"] for n in ("watch", "keeper")], [None, None])
+        token = pr.set_power_mode("moving", "x")
+        self.run_all(2, keeper, watch)
+        self.assertEqual([pr.rj(f"{pr.RUN}/{n}.hb")["moving"] for n in ("watch", "keeper")], [token, token])
 
     def test_retirement(self):
         w, watch = self.process(pr.watch, INV)
@@ -916,7 +1064,10 @@ class MonitorTest(Base):
         self.assertTrue(pr.retired("watch", INV) and k.active)
         self.run_all(12, keeper)
         self.assertEqual(self.acts, [])
-        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2})
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": "T another"})  # something changed since it was asked
+        self.run_all(28, keeper)
+        self.assertFalse(pr.retired("keeper", INV2) or os.path.exists(pr.RUN + "/keeper.retire"))
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": None})
         self.run_all(5, keeper)
         self.assertTrue(pr.retired("keeper", INV2))
         for f in ("watch.retired", "watch.hb"):  # a new watcher is started

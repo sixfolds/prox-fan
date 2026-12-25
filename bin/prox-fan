@@ -1510,7 +1510,7 @@ class Controller:
             "ovr": False if self.valid else None,  # Disabled only as read, and re-read at every write, this cycle
             "pid": os.getpid(), "invocation": os.environ.get("INVOCATION_ID"), "nonce": self.nonce,
             "time": now_utc(), "wall": time.time(), "mono": time.monotonic(), "obs_mono": self.obs_mono,
-            "temp_c": self.temp, "ema_c": None if self.ema is None else round(self.ema, 1), "rpm": self.rpm,
+            "temp_c": self.temp, "temp_mono": self.temp_ok_at, "ema_c": None if self.ema is None else round(self.ema, 1), "rpm": self.rpm,
             "target_rpm": None if self.target is None else round(self.target), "state": self.cur_state,
             "meas_ema_rpm": None if self.meas_ema is None else round(self.meas_ema),
             "demand_rpm": None if self.demand is None else round(self.demand),
@@ -1610,7 +1610,7 @@ def run():
     except (OSError, ValueError) as e:
         log(f"config: {e}")
         return EXIT_CONFIG
-    hw, ctl = Hw(), None
+    hw, ctl, cl = Hw(), None, None
     try:
         nonce = read_json(RESUME_AUTH)["nonce"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -1637,7 +1637,7 @@ def run():
         reason, code = "stopped", EXIT_STOPPED
         try:
             next_t, ready = clock(), False
-            cl, cl_failed = None, False
+            cl_failed = False
             if cfg["cycle_log"]:
                 try:
                     cl = CycleLog(CYCLES)
@@ -1676,7 +1676,7 @@ def run():
                       "policy": policy(cfg), "nonce": nonce, "reason": reason})
         last = None
         try:  # the observation that ended it, which no cycle record has; the recovery must not depend on it
-            last = dict(ctl.status(), hot_since=ctl.hot_since, th_run_since=ctl.th_run_since, guard_asked=ctl.guard_asked)
+            last = dict(ctl.status(), hot_since=ctl.hot_since, th_run_since=ctl.th_run_since, guard_asked=ctl.guard_asked, cycle_seq=None if cl is None else cl.seq + 1)
         except Exception as e:
             log(f"no last observation: {e!r}")
         try:
@@ -2233,12 +2233,16 @@ class Guard:
                 why = "full speed lost: fan under full speed for 5 s"
         return why and "guard: " + why
 
+    def owes(self):
+        """When the caps are due for each kind of what is unanswered now, whatever the emergency. Cooler readings answer only `heat`."""
+        since = {} if self.acting else {"heat": self.heat_since, "low": self.low_full_since, "after-abort": self.full_low_since,
+                                        "absent": None if self.answered else self.absent_since}
+        out = {k: s + ANSWER_S for k, s in since.items() if s is not None}
+        return out if self.carry is None else dict(out, carried=self.carry)
+
     def due(self):
-        """When the caps are due for what is unanswered now, whatever the emergency; None if nothing is."""
-        if self.acting:
-            return self.carry
-        since = (self.heat_since, self.low_full_since, self.full_low_since, None if self.answered else self.absent_since)
-        return min([s + ANSWER_S for s in since if s is not None] + ([] if self.carry is None else [self.carry]), default=None)
+        """The earliest of them; None if nothing is owed."""
+        return min(self.owes().values(), default=None)
 
     def self_due(self):
         """For a CapFallback beside tick(): this guard hangs in an observation, or did not act on what was due 2 s ago (in an emergency its
@@ -2335,7 +2339,7 @@ def guard_record(g, me, t, r):
             "healthy": g.healthy, "emergency": g.emergency, "resolved": g.resolved, "temp_c": t, "rpm": r,
             "watts": g.watts, "power_window_s": None if g.window is None else round(g.window, 1),
             "guard_max_w": g.cfg["guard_max_w"], "everyday": g.cfg["heat_yields"], "policy": g.policy,
-            "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(),
+            "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(), "owes": g.owes(),
             "full_at": g.full_at,
             "energy_age_s": None if g.energy_last_at is None else round(clock() - g.energy_last_at, 1)}
 
@@ -2527,17 +2531,19 @@ def guard_ack(hw=None):
         fb.off.set()
 
 
-def load_ok():
+def load_ok(running=False):
     """For prox-fan-load@: 0 only while no inhibit, a healthy guard, and the current controller invocation
-    reporting, within FRESH_S, verified curve control from a cycle with all its readings valid."""
+    reporting, within FRESH_S, verified curve control from a cycle with all its readings valid. A load that is `running` also goes on in
+    everyday use while the guard waits for an answer to heat, and to nothing else, with both its readings good: that is no lost protection; the
+    controller yields, or the guard acts, by its deadline."""
     try:
         ginv, cinv = unit_invocation("prox-fan-guard.service"), unit_invocation("prox-fan.service")
         if ginv is None or cinv is None:
             return 1
         s, g = read_json(STATUS), read_json(GUARD_STATUS)  # every record judged after the blocking manager calls
-        # everyday use: heat being answered is no lost protection; the controller yields, or the guard acts, by its deadline
-        guarded = guard_healthy(ginv) or (g.get("everyday") is True and g.get("pending") is True and g.get("invocation") == ginv
-                                          and g.get("emergency") is None and fresh(g))
+        guarded = guard_healthy(ginv) or (running and g.get("everyday") is True and list(g.get("owes") or ()) == ["heat"] and g.get("invocation") == ginv
+                                          and is_num(g.get("temp_c")) and is_num(g.get("rpm")) and g["rpm"] >= DEFAULTS["guard_min_rpm"]
+                                          and g.get("policy") == s.get("policy") and g.get("emergency") is None and fresh(g))
         ok = (cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"
               and s.get("valid") is True and s.get("ovr") is False and fresh(s)
               and guarded and not os.path.exists(INHIBIT))
@@ -2820,7 +2826,7 @@ def main(argv):
         if cmd == "guard-disarm":
             return guard_disarm()
         if cmd == "load-ok":
-            return load_ok()
+            return load_ok(argv[2:] == ["running"])
         if cmd == "writers-quiet":
             return 0 if writers_quiet() else 1
         if cmd == "rapl":

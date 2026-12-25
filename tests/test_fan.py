@@ -283,6 +283,16 @@ class FanTest(unittest.TestCase):
         self.assertEqual((rc, pf.load_config(pf.CONF)), (1, saved), out)
         self.assertIn("qualified everyday settings", out)
 
+    def test_on_guard_starts_no_curve(self):
+        calls = self.switch()
+        rc, out = self.run_fan("on", "guard")
+        self.assertEqual((rc, calls), (0, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service")]), out)
+        saved = pf.load_config(pf.CONF)
+        self.assertEqual(saved, pf.everyday(saved))
+        self.assertEqual(self.run_fan("on", "x")[0], 2)
+        self.assertEqual(self.run_fan("on")[0], 0)
+        self.assertEqual(calls[2:], [("resume",)])
+
     def test_on_again_after_heat_uses_the_running_guard(self):
         pf.write_json_atomic(pf.CONF, pf.everyday(pf.load_config(pf.CONF)))
         end = {"invocation": "INV", "end": 8, "reason": "critical 96C", "time": "T"}

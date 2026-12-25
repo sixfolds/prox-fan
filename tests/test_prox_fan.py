@@ -2117,6 +2117,7 @@ class TestEverydayGuard(FakeTime):
         self.run_g(4)
         self.assertEqual(self.g.self_due(), self.clock.t + 15)
         self.g.heat_since = self.clock.t - 20
+        self.assertEqual(self.g.owes(), {"heat": self.clock.t + 10, "low": lost + 30})
         self.assertEqual(self.g.self_due(), self.clock.t + 12)  # not acted on 2 s after it was due
         self.g.acting = True
         self.assertEqual(self.g.self_due(), float("inf"))  # the abort has its own
@@ -3352,11 +3353,13 @@ class TestGuard(Base):
 
         def guard(**kw):
             pf.write_json_atomic(pf.GUARD_STATUS, dict({"pid": os.getpid(), "mono": time.monotonic(), "healthy": False, "pending": True, "everyday": True,
-                                                        "emergency": None, "invocation": "GUARDINV"}, **kw))
-            put()
-            return pf.load_ok()
+                                                        "emergency": None, "invocation": "GUARDINV", "owes": {"heat": 1.0}, "temp_c": 86.0, "rpm": 4000, "policy": "p"}, **kw))
+            put(policy="p")
+            return pf.load_ok(True)
         self.assertEqual(guard(), 0)  # everyday use: a reading of 86 C that is being answered ends no load
-        for kw in ({"everyday": False}, {"pending": False}, {"emergency": "x"}, {"invocation": "OLD"}, {"mono": time.monotonic() - 10}):
+        self.assertEqual(pf.load_ok(), 1)  # but starts none
+        for kw in ({"everyday": False}, {"owes": {}}, {"owes": {"heat": 1.0, "absent": 2.0}}, {"owes": {"absent": 1.0}}, {"temp_c": None}, {"rpm": None}, {"rpm": 300}, {"policy": "q"},
+                   {"emergency": "x"}, {"invocation": "OLD"}, {"mono": time.monotonic() - 10}):
             with self.subTest(guard=kw):
                 self.assertEqual(guard(**kw), 1)
 

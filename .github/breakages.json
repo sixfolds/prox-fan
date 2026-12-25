@@ -1,0 +1,457 @@
+{
+ "stuck = quiet is not None and now - quiet >= 5 -> stuck = False": [
+  "test_controller_silent",
+  "test_the_first_cycle_is_due_even_if_the_override_comes_back"
+ ],
+ "self.valid_at if self.valid_at is not None else self.took -> self.valid_at": [
+  "test_the_first_cycle_is_due_even_if_the_override_comes_back",
+  "test_the_first_cycle_never_comes"
+ ],
+ "0 <= now - e[\"at\"] < 30 -> True": [
+  "test_the_expected_stall_only"
+ ],
+ "e.get(\"invocation\") == self.inv and pf -> pf": [
+  "test_the_expected_stall_only"
+ ],
+ "A.owe(\"full\", \"lost\", quiet + 5, ANSWER_S, \"no valid controller cycle for 5 s\") -> pass": [
+  "test_controller_silent",
+  "test_the_first_cycle_never_comes"
+ ],
+ "self.zeros >= 2 -> self.zeros >= 9": [
+  "test_stopped_and_slow_fan"
+ ],
+ "now - self.low >= 3 -> False": [
+  "test_stopped_and_slow_fan"
+ ],
+ "now - self.under >= 5 -> False": [
+  "test_slow_fan_at_established_full_speed"
+ ],
+ "now - self.short >= 20 -> now - self.short >= 2": [
+  "test_stopped_and_slow_fan"
+ ],
+ "now - self.short >= 20 -> False": [
+  "test_stopped_and_slow_fan"
+ ],
+ "now - self.hot >= 15 -> False": [
+  "test_heat"
+ ],
+ "if t >= HOT_C and self.est_at is None: -> if t >= HOT_C:": [
+  "test_heat"
+ ],
+ "self.pbad >= 2 and state in (\"capped\", \"low\") -> False": [
+  "test_power"
+ ],
+ "self.pbad >= 2 and state not in -> self.pbad >= 1 and state not in": [
+  "test_power"
+ ],
+ "self.pbad >= 2 and state not in (\"capped\", \"low\") -> False": [
+  "test_power"
+ ],
+ "self._power_lost(now - since[\"power\"] >= BEAT_S -> self._power_lost(False": [
+  "test_power"
+ ],
+ "(on and now - self.guard_at >= 5) -> (on and now - self.guard_at >= 15)": [
+  "test_a_dead_guard_under_the_curve",
+  "test_guard"
+ ],
+ "(self.gstate in ON and now - self.guard_at >= 15) -> False": [
+  "test_guard"
+ ],
+ "if g.get(\"emergency\") is not None: -> if False:": [
+  "test_guard"
+ ],
+ "A.owe(\"heat\" if kind == \"heat\" else \"full\", f\"guard -> A.owe(\"heat\", f\"guard": [
+  "test_what_the_guard_waits_for_is_owed_here_too"
+ ],
+ "A.owe(\"heat\" if kind == \"heat\" else \"full\", f\"guard -> 0 and A.owe(\"heat\" if kind == \"heat\" else \"full\", f\"guard": [
+  "test_what_the_guard_waits_for_is_owed_here_too"
+ ],
+ "            if self.on and self.took is None:\n                self.took = self.dis_at ->             self.took = self.dis_at": [
+  "test_the_first_cycle_is_due_even_if_the_override_comes_back"
+ ],
+ "if on is False and self.est_at is None and not A.owing(\"full\"): -> if False:": [
+  "test_never_without_full_speed_or_a_wait_for_it"
+ ],
+ "        if self.on is False and self.est_at is None:  # with ->         if False:  # with": [
+  "test_a_loss_in_the_batch_that_established_full_speed",
+  "test_override_disabled_at_established_full_speed"
+ ],
+ "bool(on) and o[\"mode\"][0] == \"capped\" -> False": [
+  "test_the_curve_at_capped_power"
+ ],
+ "min(since[\"mgr\"], since[\"host\"]) > self.stop_since -> True": [
+  "test_a_stop_is_over_only_by_what_was_read_after_it"
+ ],
+ " or self.units[u][\"Job\"] not in (\"\", \"0\"))] -> )]": [
+  "test_a_stop_that_was_asked_for_is_not_forgotten"
+ ],
+ "        if self.watts is not None:\n            self.at ->         if True:\n            self.at": [
+  "test_energy_has_its_own_time"
+ ],
+ "now - self.inhibit_since >= 5 -> False": [
+  "test_other_trips"
+ ],
+ "if age is not None and age >= BEAT_S: -> if False:": [
+  "test_other_trips"
+ ],
+ "self._while(\"stop\", now - self.stop_since >= 15 -> self._while(\"stop\", False": [
+  "test_a_stop_that_was_asked_for_is_not_forgotten",
+  "test_attendance_and_vm"
+ ],
+ "attend_age is None or attend_age > ATTEND_S -> attend_age is None": [
+  "test_attendance_and_vm"
+ ],
+ "if now - self.at[\"vm\"] > VM_S: -> if False:": [
+  "test_attendance_and_vm"
+ ],
+ "if now - self.at[\"host\"] > HOST_S: -> if False:": [
+  "test_attendance_and_vm"
+ ],
+ "self.squeezed >= 3 -> False": [
+  "test_attendance_and_vm"
+ ],
+ "(\"ovr\", 3 if on else 10 -> (\"ovr\", 10": [
+  "test_unreadable"
+ ],
+ "self.est_at < self.dis_at <= t0 -> self.est_at < self.dis_at": [
+  "test_the_start_of_the_curve_is_no_loss"
+ ],
+ "self.dis_at = (self.dis_at or oa) if -> self.dis_at = oa if": [
+  "test_a_slow_manager_hides_no_loss"
+ ],
+ "            self.live.pop(key, None) ->             pass": [
+  "test_a_loss_that_comes_back_is_one_at_once"
+ ],
+ "self.loads = sorted({*units, *([\"unreadable\"] if self.workers is None else self.workers)}) -> self.loads = units": [
+  "test_attendance_and_vm"
+ ],
+ "elif inv and inv != self.inv: -> elif False:": [
+  "test_a_run_between_two_answers_is_owed"
+ ],
+ "if at is not None and (at <= d[\"by\"] or capped): -> if at is not None:": [
+  "test_a_reading_complete_in_time_but_judged_late",
+  "test_late_cooling_needs_the_caps"
+ ],
+ "self.proof.at(d[\"since\"]) if -> self.proof.at(0) if": [
+  "test_full_speed_in_time"
+ ],
+ "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left if all(now >= d['by'] for d in self.left) else []": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "elif d[\"kind\"] == \"heat\" and self.cooler -> elif self.cooler": [
+  "test_heat_is_answered_by_cooling_down"
+ ],
+ "self.at - max(self.since, since) >= 5 -> True": [
+  "test_heat_is_answered_by_cooling_down"
+ ],
+ "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
+  "test_an_unreadable_duty_is_due"
+ ],
+ "x[\"by\"] <= d[\"by\"] for x in self.owed.values() -> True for x in self.owed.values()": [
+  "test_the_earlier_deadline_stays"
+ ],
+ "if moving is not None and clock() - moving[0] > MOVING_S: -> if False:": [
+  "test_a_restoration_that_does_not_end",
+  "test_the_power_after_the_watchers_death"
+ ],
+ "            self.want, start, self.aborting = reason, not self.aborting, True ->             self.want, start, self.aborting = reason if not self.aborting else None, not self.aborting, True": [
+  "test_a_loss_during_an_abort_is_followed_by_another"
+ ],
+ "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if how == \"success exited 0\":": [
+  "test_stop_hook"
+ ],
+ "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_stop_hook"
+ ],
+ "if pf.is_num(h.get(\"mono\")) and h[\"mono\"] + BEAT_S < now: -> if False:": [
+  "test_stop_hook"
+ ],
+ "self.capper.crew.send((\"store\",), self._look, most=1, here=False) -> try:\n            self._look()\n        except OSError:\n            pass": [
+  "test_a_store_that_hangs"
+ ],
+ "            elif here:\n                self._do(*job) ->             elif here:\n                pass": [
+  "test_without_the_reserve"
+ ],
+ "if self.may_go(self.ask_at) and inhibited() == r.get(\"inhibit\"): -> if self.may_go(self.ask_at):": [
+  "test_retirement"
+ ],
+ "moving=(self.enf.moving or (None, None))[1]) -> moving=None)": [
+  "test_both_take_note_of_a_restoration"
+ ],
+ "> CAP_W * 1_000_000 -> != CAP_W * 1_000_000": [
+  "test_never_raises_a_limit"
+ ],
+ "in (\"long_term\", \"short_term\") and int -> in (\"long_term\", \"short_term\", \"peak_power\") and int": [
+  "test_applies_both_and_verifies",
+  "test_never_raises_a_limit"
+ ],
+ "and rd(zone + \"/enabled\") == \"1\" -> ": [
+  "test_a_zone_that_is_off_is_left_alone"
+ ],
+ "            if lane is not None:\n                lane.put(job) ->             if lane is not None:\n                pass": [
+  "test_one_that_blocks_holds_up_only_its_own_kind"
+ ],
+ "        self.last, self.tries = clock(), self.tries + 1 ->         self.last, self.tries = clock(), self.tries + 1; rapl()": [
+  "test_no_reading_comes_before_the_writes"
+ ],
+ "j.proof.at(asked) is not None -> True": [
+  "test_retirement"
+ ],
+ "silent or inv is not None and inv == left\n -> silent\n": [
+  "test_retirement"
+ ],
+ "silent and inv not in (left, told) -> silent and inv != told": [
+  "test_retirement"
+ ],
+ "j is not None and j.on is False and -> j is None or j.on is False and": [
+  "test_retirement"
+ ],
+ "not unread(s) and not s -> not s": [
+  "test_a_process_that_has_just_started_is_waited_for"
+ ],
+ "need(wait(fresh, 20), \"the keeper -> need(True, \"the keeper": [
+  "test_the_end"
+ ],
+ "(done - start_us) / 1e6 >= 289 -> True": [
+  "test_load_outcome"
+ ],
+ "t > start_us > 0 -> True": [
+  "test_load_outcome"
+ ],
+ "and result == \"success\" -> and result in (\"success\", \"\")": [
+  "test_load_outcome"
+ ],
+ "[\"no records\"] -> []": [
+  "test_thermal_rule"
+ ],
+ "bad.append({\"seq\": recs[n - 1][\"seq\"] + 1, \"missing\": True}) -> pass": [
+  "test_thermal_rule"
+ ],
+ "thermal_errors([*recs, rec[\"last\"]]) -> thermal_errors(recs)": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "last.get(\"cycle_seq\") != recs[-1][\"seq\"] + 1 or -> ": [
+  "test_trigger"
+ ],
+ "run[-1][\"seq\"] != r[\"seq\"] + 1 or -> ": [
+  "test_trigger"
+ ],
+ "if (r.get(\"valid\") is not True or r.get(\"temp_c\") -> if (r.get(\"temp_c\")": [
+  "test_trigger"
+ ],
+ "load[0] < rec[\"last\"][\"obs_mono\"] <= load[1] -> True": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "wait(lambda: any(r[\"mono\"] >= t1 for r in watch_rows(t1)), 10, 0.5) -> pass": [
+  "test_covered"
+ ],
+ "seen and min(seen) > t0 -> seen": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "found.index(r) < found.index(abort) and -> ": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "    established()\n    need(at_rest() ->     need(at_rest()": [
+  "test_the_guard_comes_first"
+ ],
+ "g.get(\"owes\") == {} and -> ": [
+  "test_the_guard_comes_first"
+ ],
+ "if abs(b - a) > 2.0: -> if b - a > 2.0:": [
+  "test_settled_at_30_w"
+ ],
+ "for at, t in seen if 0 <= at < 60] -> for at, t in seen if at < 60]": [
+  "test_settled_at_30_w"
+ ],
+ "high = high or hot >= 2 -> high = high or hot >= 1": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under",
+  "test_thermal_rule"
+ ],
+ "if at - low >= 5: -> if at - low >= 9:": [
+  "test_thermal_rule"
+ ],
+ "span >= seconds else -> True else": [
+  "test_trigger"
+ ],
+ "run[-1][when] - r[when] > 2.5 -> False": [
+  "test_trigger"
+ ],
+ "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5 -> False": [
+  "test_trigger"
+ ],
+ "for r in [dict(last, seq=last[\"cycle_seq\"]), *reversed(recs)]: -> for r in reversed(recs):": [
+  "test_trigger"
+ ],
+ "last.get(\"nonce\"), last.get(\"policy\") -> c[\"nonce\"], last.get(\"policy\")": [
+  "test_trigger"
+ ],
+ "-1 <= at - g[\"mono\"] <= 3 -> True": [
+  "test_trigger"
+ ],
+ "if worst > limit + 1: -> if False:": [
+  "test_covered",
+  "test_gaps"
+ ],
+ "rows_[0][\"lost_lines\"] != rows_[-1][\"lost_lines\"] -> False": [
+  "test_gaps"
+ ],
+ "if v and clock() <= end: -> if v:": [
+  "test_an_answer_after_its_time_does_not_count"
+ ],
+ "need(found == x[\"found\"] and -> need(": [
+  "test_review_of_another_reason_of_the_same_form"
+ ],
+ "    if got != found: ->     if False:": [
+  "test_a_reason_that_comes_during_the_review_stays"
+ ],
+ "all(x[\"late\"] is False for x in m.values()) -> any(x[\"late\"] is False for x in m.values())": [
+  "test_answered"
+ ],
+ "if d[\"since\"] < since: -> if False:": [
+  "test_answered"
+ ],
+ "s[\"unwell\"] is None, f\"unwell -> True, f\"unwell": [
+  "test_sound"
+ ],
+ "need(s[\"mode\"] == mode and -> need(": [
+  "test_sound"
+ ],
+ " and s[\"ovr\"] is True, \"full speed is not -> , \"full speed is not": [
+  "test_the_gate",
+  "test_sound"
+ ],
+ "need(not old and not unread(s), -> need(not unread(s),": [
+  "test_sound"
+ ],
+ "need(not s[\"critical\"], -> need(True,": [
+  "test_sound"
+ ],
+ "and pf.load_ok(True) == 0 -> ": [
+  "test_sound"
+ ],
+ "    n, end = 0, clock() + 1200 ->     n, end = 2, clock() + 1200": [
+  "test_the_gate"
+ ],
+ "n = n + 1 if s[\"temp\"] <= 55 else 0 -> n = n + 1 if s[\"temp\"] <= 55 else n": [
+  "test_the_gate"
+ ],
+ "        left_by_watcher()\n        return rec\n    try ->         return rec\n    try": [
+  "test_yield_or_fault_during_the_curve"
+ ],
+ "raise Kept(f\"NOT STARTED: {state()['unwell']}\") -> pass": [
+  "test_review_of_a_stop"
+ ],
+ "not os.path.exists(f\"{pr.RUN}/tripped\") and not os.path.exists(pf.INHIBIT), f\"more -> True, f\"more": [
+  "test_review_of_a_stop"
+ ],
+ "if v in (\"FAIL\", \"STOP\") and n != \"abandon\" and -> if v == \"FAIL\" and n != \"abandon\" and": [
+  "test_after_a_failure_only_the_way_out",
+  "test_an_interrupted_review_is_the_one_stop_that_goes_on"
+ ],
+ "n == \"review\" and any( -> n == \"review\" and 0 and any(": [
+  "test_an_interrupted_review_is_the_one_stop_that_goes_on"
+ ],
+ "set(bad) == {\"review\"} and -> bad and": [
+  "test_an_interrupted_review_is_the_one_stop_that_goes_on"
+ ],
+ "            pf.set_inhibit(r)\n        os.remove(f) ->             pass\n        os.remove(f)": [
+  "test_an_unfinished_review_puts_its_reasons_back",
+  "test_a_reason_that_comes_during_the_review_stays"
+ ],
+ "if before.get(\"controller\") == c[\"controller\"]: -> if False:": [
+  "test_a_repeated_t6_has_its_own_interval"
+ ],
+ "        return rd(f\"{pr.RUN}/evidence\") == E ->         return True": [
+  "test_enter_leaves_another_session_alone"
+ ],
+ "verdict == \"PASS\" and os.path.basename(D)[4:] in (\"close\", \"abandon\") and not closed -> False": [
+  "test_ended_from_outside"
+ ],
+ "    if os.path.exists(PHASE()): ->     if False:": [
+  "test_a_restoration_ended_from_outside_is_undone_first"
+ ],
+ "any(m == n and v == \"PASS\" for m, v, _ in h)  # -> [v for m, v, _ in h if m == n][-1:] == [\"PASS\"]  #": [
+  "test_what_passed_is_not_repeated"
+ ],
+ "if not t6_stands or -> if": [
+  "test_a_repeated_t6_needs_its_own_listening"
+ ],
+ ".get(\"verdict\", \"STOP\") -> .get(\"verdict\", \"INCOMPLETE\")": [
+  "test_after_a_failure_only_the_way_out",
+  "test_an_interrupted_review_is_the_one_stop_that_goes_on"
+ ],
+ "if x[0] == \"t6\"), default=0):] -> if False), default=0):]": [
+  "test_a_repeated_t6_needs_its_own_listening"
+ ],
+ "len(tried) > 1 or -> ": [
+  "test_a_load_is_tried_twice_at_most"
+ ],
+ "not any(n == \"review\" and v == \"PASS\" for n, v, _ in h[tried[0] + 1:]) -> False": [
+  "test_a_load_is_tried_twice_at_most"
+ ],
+ "need(not unresolved(), -> need(True,": [
+  "test_enter_leaves_another_session_alone"
+ ],
+ "    except Refused as e:\n        verdict, text, code = \"INCOMPLETE\", str(e), 3\n -> ": [
+  "test_the_verdict",
+  "test_enter_leaves_another_session_alone"
+ ],
+ "if s in (\"inactive\", \"failed\") and pf.loads_quiet():\n            rest( -> if s in (\"inactive\", \"failed\") and pf.loads_quiet():\n            str(": [
+  "test_no_result_without_full_speed"
+ ],
+ "verdict, text, code = \"STOP\", f\"{text}; the evidence was not written: {e!r}; {attempt(repr(e), False)}\", 1 -> pass": [
+  "test_the_verdict",
+  "test_enter_leaves_another_session_alone"
+ ],
+ "((1, \"short_term\"), (0, \"long_term\")) -> ((0, \"long_term\"), (1, \"short_term\"))": [
+  "test_restores_short_term_first"
+ ],
+ "done = pr.rollback(self.capper, f\"restoration failed -> done = str(f\"restoration failed": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(self.noted() == self.trips and -> need(": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(pr.rpm() >= pr.FULL_RPM and pr.override() is True -> need(True": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "h[\"owed\"] or h[\"writers\"] or h[\"aborting\"] for h in beats) -> h[\"owed\"] or h[\"aborting\"] for h in beats)": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "and not s[\"owed\"] and not pr.duties(), \"a cap -> and not s[\"owed\"], \"a cap": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(quiet_aborts() and product_gone(), -> need(quiet_aborts(),": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(quiet_aborts() and product_gone(), -> need(product_gone(),": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(s[\"unwell\"] is None and pr.clock() -> need(pr.clock()": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "need(mode == \"moving\" and token == self.token and -> need(": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "            need(pr.clock() < self.end, ->             need(True,": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "pr.clock() - s[\"at\"][\"vm\"] <= pr.VM_S and -> ": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "and here is not None and here <= pr.ATTEND_S, f -> , f": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "pr.clock() - h[\"mono\"] < pr.BEAT_S for h in beats) -> True for h in beats)": [
+  "test_every_failure_puts_the_caps_back"
+ ],
+ "all((rj(f\"{pr.RUN}/{name}.hb\") or {}).get(\"moving\") == self.token for name in PROTECTORS) -> True": [
+  "test_nothing_is_written_before_both_took_note"
+ ],
+ "            sound(False, tripped=True)\n            pf.remove ->             pf.remove": [
+  "test_a_loss_after_the_commit"
+ ]
+}

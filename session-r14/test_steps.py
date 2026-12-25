@@ -9,14 +9,14 @@ from unittest import mock
 import fixture
 import protect as pr
 import steps
-from test_protect import GINV, INV, INV2, POSIX, Base
+from test_protect import GINV, INV, INV2, POSIX, Base, FakeCrew
 
 steps.say = lambda msg: None
 SHOWN = {"ActiveState": "active", "InvocationID": INV}
 
 
 def cycle(seq, temp, at, high=False, state=2, valid=True):
-    return {"seq": seq, "temp_c": temp, "obs_mono": at, "thermal_high": high, "state": state, "valid": valid}
+    return {"seq": seq, "temp_c": temp, "obs_mono": at, "temp_mono": at, "thermal_high": high, "state": state, "valid": valid}
 
 
 class StepsBase(Base):
@@ -36,7 +36,7 @@ class StepsBase(Base):
             self.each()
         self.each = lambda: None
         for target, name, new in ((steps, "E", self.e), (steps, "D", self.d), (steps, "WATCHER", "watcher"), (steps, "quiet_aborts", lambda: True), (steps, "clock", self.clock), (steps, "sleep", sleep), (steps, "show", lambda unit, *a: dict(SHOWN)),
-                                  (steps, "protected", lambda: self.beats), (pr.pf, "load_ok", lambda: 0), (pr.pf, "writers_quiet", lambda: True)):
+                                  (steps, "protected", lambda: self.beats), (pr.pf, "load_ok", lambda running=False: 0), (pr.pf, "writers_quiet", lambda: True), (pr, "sleep", sleep)):
             m = mock.patch.object(target, name, new)
             m.start()
             self.addCleanup(m.stop)
@@ -51,7 +51,7 @@ class StepsBase(Base):
     def got(self, fn, *a):
         try:
             return fn(*a)
-        except steps.Stop as e:
+        except Exception as e:
             return e
 
     def stops(self, fn, *a, why=None, kind=steps.Stop, **k):
@@ -73,8 +73,9 @@ class JudgementTest(StepsBase):
                                     ("fault", (("workers started 16", 900_000), done), "success"), ("fault", (done,), "success"), ("fault", (), ""),
                                     ("refused", (("not safe to start", 1_200_000),), "exit-code"), ("protection", (began, ("protection lost; ending load", 2_000_000)), "exit-code"),
                                     ("ended", (began,), "signal")):
-            self.assertEqual(steps.load_outcome(js(*lines), s, 16, result), want, lines)
-        self.assertEqual(steps.load_outcome(js(began, done), 0, 16, "success"), "fault")  # no start time
+            self.assertEqual(steps.load_outcome(js(*lines), s, 16, result)[0], want, lines)
+        self.assertEqual(steps.load_outcome(js(began, done), s, 16, "success"), ("complete", 1.5, 291.0))
+        self.assertEqual(steps.load_outcome(js(began, done), 0, 16, "success")[0], "fault")  # no start time
 
     def test_trigger(self):
         c = {"controller": INV, "guard": GINV, "nonce": "n", "policy": "p"}
@@ -82,7 +83,7 @@ class JudgementTest(StepsBase):
         def T(reason, temps, last, high=True, state=2, end=None, **k):
             """Cycles of `temps`, one a second from 1.0 on, then the deciding observation."""
             recs = [cycle(i, t, i + 1.0, high=high, state=state) for i, t in enumerate(temps)]
-            obs = dict({"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": last, "obs_mono": end or len(temps) + 1.0,
+            obs = dict({"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": last, "obs_mono": end or len(temps) + 1.0, "temp_mono": end or len(temps) + 1.0, "cycle_seq": len(temps),
                         "thermal_high": high, "state": state, "guard_asked": None}, **k)
             return steps.trigger({"reason": reason, "last": obs}, recs, c)
         hot, top = "81C >= hot_c: full speed", "71C: at or above thermal_high_c for 30 s in the top state"
@@ -96,10 +97,17 @@ class JudgementTest(StepsBase):
         self.assertIsNone(T("79C >= hot_c: full speed", [81.0] * 12, 79.0))
         self.assertIsNone(T(hot, [81.0] * 12, 81.0, end=16.0))  # a gap before it
         self.assertIsNone(T("critical 95C", [60.0], 95.0, end=9.0))
+        self.assertIsNone(T("critical 95C", [60.0], 95.0, cycle_seq=2))  # a cycle before it is missing
         self.assertIsNone(T(hot, [], 81.0))
         late = [cycle(i, 81.0, i + 1.0 + 3 * (i > 5)) for i in range(12)]  # a gap among the cycles
-        obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 81.0, "obs_mono": 16.0}
+        obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 81.0, "obs_mono": 16.0, "cycle_seq": 12}
         self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, late, c))
+        whole = [cycle(i, 81.0, i + 4.0) for i in range(12)]
+        self.assertIsNotNone(steps.trigger({"reason": hot, "last": obs}, whole, c))
+        self.assertIsNone(steps.trigger({"reason": hot, "last": dict(obs, cycle_seq=13)}, whole, c))  # one is missing before the last
+        self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, whole[:6] + whole[7:], c))
+        self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, whole[:6] + [dict(whole[6], valid=False)] + whole[7:], c))
+        self.assertIsNone(T(hot, [60.0] + [81.0] * 10, 81.0, end=11.9))  # 9.9 s are not 10 s
         self.assertIsNotNone(T(top, [71.0] * 30, 71.0))
         self.assertIsNone(T(top, [71.0] * 29, 71.0))
         self.assertIsNone(T(top, [71.0] * 40, 71.0, state=1))
@@ -140,10 +148,104 @@ class JudgementTest(StepsBase):
         temps = [60, 71, 60, 71, 72] + [66] * 6 + [60] * 5
         good = [False] * 4 + [True] * 6 + [False] * 6
         self.assertEqual(run(temps, good), [])
-        self.assertEqual(run(temps, good[:10] + [True] + good[11:]), [])  # one cycle later: the reading's own time
+        self.assertNotEqual(run(temps, good[:10] + [True] + good[11:]), [])  # one cycle late
+        self.assertNotEqual(steps.thermal_errors([]), [])
+        whole = [cycle(i, t, float(i), h) for i, (t, h) in enumerate(zip(temps, good))]
+        self.assertEqual(steps.thermal_errors(whole[:2] + whole[3:])[0], {"seq": 2, "missing": True})
         self.assertNotEqual(run(temps, [False] * 16), [])
         self.assertNotEqual(run(temps, [False] * 4 + [True] * 12), [])
         self.assertNotEqual(run([60, 71, 60, 60, 60], [False, True, True, True, True]), [])  # one reading is not heat
+
+    def test_what_the_abort_after_the_killed_guard_explains(self):
+        abort, r = "abort: guard ended: signal killed KILL", "FanCtrlOvrd turned on outside prox-fan"
+        j = [{"MESSAGE": r, "__MONOTONIC_TIMESTAMP": "1002000000"}]
+        self.assertEqual(steps.not_by_abort([abort], abort, [], 1000.0), [])
+        self.assertEqual(steps.not_by_abort([r, abort], abort, j, 1000.0), [])
+        self.assertEqual(steps.not_by_abort([abort, r], abort, j, 1000.0), [r])  # it was there first
+        self.assertEqual(steps.not_by_abort([r, abort], abort, j, 1003.0), [r])  # seen before the kill
+        self.assertEqual(steps.not_by_abort([r, abort], abort, [], 1000.0), [r])
+
+    def test_covered(self):
+        def log(n, **k):
+            with open(self.e + "/watch.log", "w") as f:
+                for i in range(n):
+                    t = 1000.0 + i
+                    f.write("x " + json.dumps(dict({"mono": t, "lost_lines": 0, "at": dict.fromkeys(steps.LONGEST, t)}, **dict(dict.fromkeys(("temp", "rpm", "watts", "vm_ms", "free_kb", "pressure"), 1.0), **k))) + "\n")
+        self.clock.t = 1001.5
+        log(4)
+        self.assertEqual(steps.covered(1000.5)["watts"], [1.0, 1.0])  # one second is an interval too
+        t = self.clock()
+        log(2)
+        self.assertEqual(steps.covered(1000.5)["temp"], [1.0, 1.0])  # it waited for the end, 10 s
+        self.assertGreaterEqual(self.clock(), t + 10)
+        self.clock.t = 1100.0
+        log(60)
+        self.stops(steps.covered, 1000.0, kind=steps.Incomplete, why="without a reading")
+        self.clock.t = 1100.0
+        log(101, watts=None)
+        self.stops(steps.covered, 1000.0, kind=steps.Incomplete, why="watts")
+
+    def test_a_yield_counts_for_the_load_it_was_decided_under(self):
+        c = {"controller": INV, "guard": GINV, "nonce": "n", "policy": "p"}
+        self.record()
+        pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "emergency": None, "mono": self.clock()})
+        last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 2, "thermal_high": False}
+        rec, ran = {"nonce": "n", "reason": "critical 96C", "last": last}, []
+
+        def each():
+            self.record()
+        self.each = each
+        with mock.patch.multiple(steps, end_of=lambda *a: rec, full_again=lambda t: None, cycles=lambda *a: [cycle(1, 60.0, 49.0)], stock_exact=lambda n: None,
+                                 show=lambda *a: {"ActiveState": "inactive", "InvocationID": ""}), mock.patch.object(pr.pf, "loads_quiet", lambda: True):
+            for load, under in (((40.0, 50.0), True), ((40.0, 49.9), False), ((50.0, 60.0), False), (None, False)):
+                self.clock.t = 1000.0
+                self.record()
+                got = self.got(steps.settle_yield, c, "T7-4", 1.0, load)
+                self.assertEqual(got, (rec, under))
+                ran.append(under)
+                self.assertEqual([y["under_load"] for y in steps.get("yields")["list"]], ran)
+            last["thermal_high"] = True  # the terminal observation is judged as well
+            self.clock.t = 1000.0
+            self.record()
+            self.stops(steps.settle_yield, c, "T7-4", 1.0, why="thermal priority")
+
+    def test_the_guard_comes_first(self):
+        did, owes = [], {"absent": 1.0}
+        shown = {"ActiveState": "inactive", "InvocationID": GINV}
+
+        def sh(*a, **k):
+            did.append(a[1:])
+            shown["ActiveState"] = "active"
+            return ""
+
+        def each():
+            self.record()
+            if self.clock() > 1005:
+                owes.clear()
+            self.beats[1]["owed"] = int(self.clock() < 1012)  # its readings come later than the guard's
+            pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "owes": owes})
+        self.each = each
+        each()
+        with mock.patch.multiple(steps, show=lambda *a: dict(shown), sh=sh), mock.patch.object(pr.pf, "guard_healthy", lambda inv: inv == GINV):
+            self.assertEqual((steps.guard_alone(), did), (GINV, [("on", "guard")]))
+            self.assertGreaterEqual(self.clock(), 1012)
+            steps.guard_alone()
+            self.assertEqual(len(did), 1)
+            self.each = self.record
+            pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "owes": {"heat": 5.0}})
+            self.stops(steps.guard_alone, why="still waits")
+
+    def test_settled_at_30_w(self):
+        for drift, kind in ((0.0, None), (-1.9, None), (-2.5, steps.Kept), (2.5, steps.Kept)):
+            with self.subTest(drift):
+                self.clock.t = t0 = 1000.0
+                self.each = lambda: self.record(power="capped", mode="capped", temp=50.0 + (20 if self.clock() < t0 + 170 else drift if self.clock() > t0 + 400 else 0))
+                self.each()
+                if kind:
+                    self.stops(steps.settle, kind=kind, why="not settled")
+                else:
+                    self.assertIsNone(self.got(steps.settle))
+                self.assertGreaterEqual(self.clock(), t0 + 480)
 
     def test_inhibit_reasons(self):
         U = steps.unexplained
@@ -262,7 +364,7 @@ class RefusalTest(StepsBase):
             self.stops(steps.sound, False)
         self.record(on=True, ovr=False, rpm=2400, full_since=None)
         steps.sound(True)
-        with mock.patch.object(pr.pf, "load_ok", lambda: 1):
+        with mock.patch.object(pr.pf, "load_ok", lambda running: 1):
             self.stops(steps.sound, True)
         self.record()
         self.stops(steps.sound, True)
@@ -334,6 +436,7 @@ class RefusalTest(StepsBase):
         self.assertTrue(self.may("t6"))
         self.verdict("t6", "INCOMPLETE")
         self.assertFalse(self.may("listen-steady"))
+        self.assertTrue(self.may("t6"))
         self.verdict("t6")
         self.assertTrue(self.may("listen-steady"))
         self.verdict("listen-steady")
@@ -343,10 +446,59 @@ class RefusalTest(StepsBase):
         for n in steps.ORDER[:steps.ORDER.index("load-4")]:
             self.verdict(n)
         self.verdict("load-4", "INCOMPLETE")  # not started
-        self.verdict("load-4", "INCOMPLETE", tried=True)
         self.assertTrue(self.may("load-4"))
         self.verdict("load-4", "INCOMPLETE", tried=True)
+        self.assertFalse(self.may("load-4"))
+        self.verdict("review")
+        self.assertTrue(self.may("load-4"))
+        self.verdict("load-4", "INCOMPLETE", tried=True)
+        self.verdict("review")
         self.assertFalse(self.may("load-4") or self.may("load-16"))
+
+    def test_what_passed_is_not_repeated(self):
+        for n in steps.ORDER[:steps.ORDER.index("load-16")]:
+            self.verdict(n, tried=n == "load-4")
+        self.verdict("load-4", "INCOMPLETE")
+        self.verdict("review")
+        self.assertFalse(self.may("load-4") or self.may("baseline"))
+        self.assertTrue(self.may("load-16"))
+
+    def test_an_interrupted_review_is_the_one_stop_that_goes_on(self):
+        for n in steps.ORDER[:3]:
+            self.verdict(n)
+        self.verdict("review", None)
+        self.assertEqual(self.everything(), {"abandon"})
+        pr.pf.write_json_atomic(pr.RUN + "/expected.json", {})
+        self.assertEqual(self.everything(), {"abandon", "review"})
+        self.verdict("review")
+        self.assertTrue(self.may("prove-keeper"))
+        self.verdict("prove-keeper", "FAIL")
+        self.verdict("review", None)
+        self.assertEqual(self.everything(), {"abandon"})  # an interrupted review excuses no other failure
+
+    def test_an_unfinished_review_puts_its_reasons_back(self):
+        pr.pf.set_inhibit("a 1")
+        pr.pf.set_inhibit("a 2")
+        steps.claim_inhibit(["a 2", "a 1"])
+        self.assertEqual(steps.reasons(), [])
+        pr.pf.set_inhibit("new")
+        steps.reinstate()
+        self.assertEqual((steps.reasons(), os.path.exists(pr.pf.INHIBIT + steps.CLAIMED)), (["a 2", "a 1", "new"], False))
+        steps.reinstate()
+        self.assertEqual(len(steps.reasons()), 3)
+
+    def test_a_repeated_t6_has_its_own_interval(self):
+        did, runs = [], [{"controller": INV, "mono": 1.0}, {"controller": INV2, "mono": 2.0}]
+        steps.put("t6", {"controller": INV})
+
+        class Enough(Exception):
+            pass
+        with mock.patch.multiple(steps, running=lambda: runs.pop(0), end_cleanly=did.append, on=lambda a: did.append("on") or "", sound_or_yield=mock.Mock(side_effect=Enough)):
+            self.stops(steps.t6, [], kind=Enough)
+            self.assertEqual((did, runs), (["T6-before", "on"], []))
+            runs[:] = [{"controller": INV2, "mono": 2.0}]
+            self.stops(steps.t6, [], kind=Enough)
+            self.assertEqual(len(did), 2)
 
     def test_enter_leaves_another_session_alone(self):
         other = self.root + "/other"
@@ -360,17 +512,44 @@ class RefusalTest(StepsBase):
             pr.pf.write_json_atomic(other + "/session.json", {})
             self.assertIsNone(steps.unresolved())
             self.assertEqual(steps.step(["enter", "0" * 64]), 3)  # not the approved manifest
+            with mock.patch.object(steps, "keep", mock.Mock(side_effect=OSError("disk full"))):
+                self.assertEqual(steps.step(["enter", "0" * 64]), 1)
+            with mock.patch.object(steps.os, "mkdir", mock.Mock(side_effect=OSError("disk full"))):
+                self.assertEqual(steps.step(["enter", "0" * 64]), 1)
+            self.assertEqual(ran, [])  # not even then
         with mock.patch.object(steps, "sh", lambda *a, **k: "s14-step.service x\nprox-fan.service x"):
             self.stops(steps.enter, ["0" * 64], kind=steps.Refused, why="running")
 
     def test_ended_from_outside(self):
         made = []
         with mock.patch.object(steps, "recover_control", lambda why, clean: made.append(clean) or "ended"):
+            pr.pf.write_sync(pr.RUN + "/evidence", self.e)
             self.verdict("on")
             self.assertEqual((steps.ended(), made), (0, []))
             d = self.verdict("load-4", None)
             steps.ended()
             self.assertEqual((made, pr.rj(d + "/verdict.json")["verdict"]), ([False], "STOP"))
+            d = self.verdict("close")
+            steps.ended()
+            self.assertEqual((len(made), pr.rj(d + "/verdict.json")["verdict"]), (2, "STOP"))  # no mark of a finished session: it was not finished
+            d = self.verdict("abandon")
+            pr.pf.write_json_atomic(self.e + "/session.json", {})
+            with open(self.e + "/step-1-abandon.log", "w") as f:
+                f.write("x")
+            steps.ended()
+            self.assertEqual((len(made), pr.rj(d + "/verdict.json")["verdict"]), (2, "PASS"))
+            self.assertIn(hashlib.sha256(b"x").hexdigest(), pr.rd(self.e + "/last-log.sha256"))
+
+    def test_a_restoration_ended_from_outside_is_undone_first(self):
+        did = []
+        pr.pf.write_sync(pr.RUN + "/evidence", self.e)
+        pr.pf.write_json_atomic(steps.PHASE(), {"invocation": INV})
+        self.verdict("restore", None)
+        with mock.patch.object(pr, "Crew", FakeCrew), mock.patch.object(pr, "rollback", lambda c, why: did.append("caps") or True), mock.patch.object(steps, "recover_control", lambda *a: did.append("control") or "ended"):
+            steps.ended()
+            self.assertEqual((did, os.path.exists(steps.PHASE())), (["caps", "control"], False))
+            steps.ended()
+        self.assertEqual(len(did), 2)
 
     def test_no_result_without_full_speed(self):
         proof = [False]
@@ -398,6 +577,7 @@ class RefusalTest(StepsBase):
                     raise exc
                 return "text"
             return f
+        pr.pf.write_sync(pr.RUN + "/evidence", self.e)
         last = lambda: steps.rj(sorted(x for x in (f"{self.e}/{y}/verdict.json" for y in os.listdir(self.e)) if os.path.exists(x))[-1])["verdict"]
         with mock.patch.object(steps, "recover_control", lambda why, clean: made.append(clean) or "ended"), mock.patch.object(steps.signal, "signal", lambda *a: None):
             for exc, verdict, code, ends in ((None, "PASS", 0, []), (steps.Kept("x"), "INCOMPLETE", 3, []), (steps.Refused("x"), "INCOMPLETE", 3, []), (steps.Incomplete("x"), "INCOMPLETE", 3, [True]),
@@ -424,7 +604,7 @@ class RefusalTest(StepsBase):
         self.assertEqual(self.clock(), t + 1)
 
     def test_the_end(self):
-        """The keeper takes over although a record of an earlier takeover lies there; whatever fails after its retirement brings it back."""
+        """The keeper takes over although a record of an earlier takeover lies there, and nothing is left to be done after its retirement."""
         did, old = [], self.record()
         pr.pf.write_json_atomic(pr.RUN + "/keeper.json", dict(old, mono=1.0))
         pr.pf.write_json_atomic(pr.pf.OWNER, {"state": "released"})
@@ -434,15 +614,9 @@ class RefusalTest(StepsBase):
             if "watch" in did:
                 pr.pf.write_json_atomic(pr.RUN + "/keeper.json", self.record())
         self.each = each
-        rest = mock.Mock()
-        with mock.patch.multiple(steps, retire=did.append, start_unit=lambda u: did.append("start " + u), stock_exact=lambda n: None, observe=lambda: "seen", journal=lambda *a: "", rest=rest,
+        with mock.patch.multiple(steps, retire=did.append, stock_exact=lambda n: did.append("stock"), observe=lambda: "seen", journal=lambda *a: did.append("journal") or "",
                                  sh=lambda *a, **k: "disabled"):
-            self.assertEqual((self.got(steps.finish, "close"), did), ("seen", ["watch", "keeper"]))
-            did.clear()
-            steps.WATCHER, rest.side_effect = "watcher", steps.Stop("lost")
-            self.record()
-            self.stops(steps.finish, "close", why="lost")
-            self.assertEqual(did, ["watch", "keeper", "start keeper"])
+            self.assertEqual((self.got(steps.finish, "close"), did), ("seen", ["stock", "watch", "stock", "journal", "journal", "keeper"]))
 
     def test_the_gate(self):
         temps = iter([60.0, 54.0, 56.0, 55.0, 54.0, 53.0])
@@ -486,7 +660,7 @@ class RaiseTest(StepsBase):
         open(self.root + "/dev/cpu/0/msr", "w").close()
         self.ref = None
         for target, name, new in ((pr.pf, "_msr", lambda fd, reg: {0x606: 0xA0E03, 0x610: fixture.register(self.root), 0x1B2: 0x2000003}[reg]), (pr, "reference", lambda: self.ref), (steps, "released", lambda: None),
-                                  (pr, "spawn", lambda fn, *a: fn(*a))):
+                                  (steps, "product_gone", lambda: True), (pr, "Crew", FakeCrew), (pr.time, "sleep", lambda s: None)):
             m = mock.patch.object(target, name, new)
             m.start()
             self.addCleanup(m.stop)
@@ -495,8 +669,17 @@ class RaiseTest(StepsBase):
             pr.lower(self.root + "/sys/class/powercap/intel-rapl:0", i)
         pr.set_power_mode("capped", "test")
         self.assertEqual(fixture.limits(self.root), [30, 30])
-        self.each = lambda: self.record(power=pr.power_now(), mode=pr.power_mode()[0])
-        self.record(power="capped", mode="capped")
+        self.deaf = False
+        self.each = self.live
+        self.live()
+
+    def live(self, **k):
+        """What the watcher and the keeper publish every second."""
+        mode, _, token = pr.power_mode()
+        self.record(**dict(dict(power=pr.power_now(), mode=mode), **k))
+        for name, b in zip(steps.PROTECTORS, self.beats):
+            pr.pf.write_json_atomic(f"{pr.RUN}/{name}.hb", dict(b, mono=self.clock(), moving=token if mode == "moving" and not self.deaf else None))
+        pr.pf.write_json_atomic(pr.RUN + "/attend", {"mono": self.clock()})
 
     def owed(self):
         return [d["kind"] for d in pr.duties()]
@@ -535,13 +718,14 @@ class RaiseTest(StepsBase):
         def after(**k):
             def f(path, v):
                 real(path, v)
-                self.record(**k)
+                self.live(**k)
             return f
 
         def beat(k):
             def f(path, v):
                 real(path, v)
                 self.beats[1][k] = 1
+                self.live()
             f.__name__ = k
             return f
 
@@ -557,11 +741,35 @@ class RaiseTest(StepsBase):
             m.start()
             self.addCleanup(m.stop)
 
+        def too_late(f, v):
+            real(f, v)
+            self.clock.t += pr.MOVING_S
+            self.live()
+
+        def old_guest(f, v):
+            real(f, v)
+            self.live(at=dict(dict.fromkeys(steps.LONGEST, self.clock()), vm=self.clock() - pr.VM_S - 1))
+
+        def alone(f, v):
+            real(f, v)
+            os.remove(pr.RUN + "/attend")
+
+        def quiet_keeper(f, v):
+            real(f, v)
+            self.clock.t += pr.BEAT_S
+            self.record(power=pr.power_now(), mode="moving")
+
+        def guard_left(f, v):
+            real(f, v)
+            m = mock.patch.object(steps, "product_gone", lambda: False)
+            m.start()
+            self.addCleanup(m.stop)
+
         def owed_now(f, v):
             real(f, v)
             pr.owe("full", "lost", self.clock(), 30, "x")
         for w in (second_fails, capped_meanwhile, fan_lost, tripped, wrong, after(unwell="attendance lost"), after(on=True), after(loads=["x"]), after(temp=None), beat("owed"), beat("writers"),
-                  beat("aborting"), silent, abort_runs, owed_now):
+                  beat("aborting"), silent, abort_runs, owed_now, too_late, old_guest, alone, quiet_keeper, guard_left):
             with self.subTest(w.__name__):
                 self.setUp()
                 fan = self.root + "/sys/class/hwmon/hwmon1/fan1_input"
@@ -570,6 +778,25 @@ class RaiseTest(StepsBase):
                         steps.Raise().go("r.json")
                 self.assertEqual((fixture.limits(self.root), "power" in self.owed()), ([30, 30], True))
                 self.assertNotEqual(pr.power_mode()[0], "stock")
+                self.assertTrue(os.path.exists(steps.PHASE()))  # for the stop hook, which caps and verifies once more
+
+    def test_nothing_is_written_before_both_took_note(self):
+        self.deaf = True
+        with mock.patch.object(pr.pf, "write", mock.Mock()) as w:
+            self.stops(steps.Raise().go, "r.json", why="take note")
+            self.assertEqual(w.call_count, 0)
+
+    def test_the_checks_that_take_time_are_followed_by_those_that_do_not(self):
+        """The watcher dies while systemd answers slowly: the second write does not happen."""
+        n = []
+
+        def slow():
+            n.append(1)
+            if len(n) == 3:
+                self.clock.t += pr.BEAT_S
+        with mock.patch.object(steps, "released", slow), mock.patch.object(pr.pf, "write", mock.Mock()) as w:
+            self.stops(steps.Raise().go, "r.json", why="no fresh record")
+            self.assertEqual(w.call_count, 1)
 
     def test_nothing_is_written_while_something_is_outstanding(self):
         self.beats[0]["writers"] = 1
@@ -580,7 +807,7 @@ class RaiseTest(StepsBase):
     def test_a_loss_after_the_commit(self):
         """Verified, committed, and the protection sees the fan slow down in the 4 s after it."""
         def later():
-            self.record(power=pr.power_now(), mode=pr.power_mode()[0], rpm=3000 if pr.power_mode()[0] == "stock" else 5600)
+            self.live(rpm=3000 if pr.power_mode()[0] == "stock" else 5600)
         self.each = later
         self.stops(steps.Raise().go, "r.json", why="full speed")
         self.assertEqual((fixture.limits(self.root), self.owed()), ([30, 30], ["power"]))

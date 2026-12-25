@@ -194,8 +194,17 @@ threading.Thread(target=cut, daemon=True).start()
 do("prove", "link")
 do("capdemo")
 ok("30 W by the units themselves", fixture.limits(ROOT) == [30, 30])
+side = subprocess.Popen([sys.executable, pr.HERE + "/steps.py", "run", "restore"])
+steps.wait(lambda: fixture.limits(ROOT)[1] == 175, 60, 0.05)
+subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-step"], check=True)
+t0 = time.monotonic()
+back = steps.wait(lambda: fixture.limits(ROOT) == [30, 30], 15, 0.1)
+ok(f"a restoration killed after its first write is undone by the stop hook in {time.monotonic() - t0:.1f} s", back and time.monotonic() - t0 < 5)
+ok("and is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("restore", "STOP") and not os.path.exists(steps.PHASE()) and pr.power_mode()[0] == "capped")
+shutil.rmtree(steps.history()[-1][2])  # as if it had not been tried
+time.sleep(3)
 do("restore")
-ok("stock power back", fixture.limits(ROOT) == [65, 175])
+ok("stock power back", fixture.limits(ROOT) == [65, 175] and not os.path.exists(steps.PHASE()))
 steps.D = steps.E + "/tests"
 time.sleep(5)
 steps.sound(False)
@@ -290,12 +299,12 @@ subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-s
 ok("a killed step is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("baseline", "STOP"))
 ok("after which only the way out is left", steps.missing(["baseline"]) and steps.missing(["on"]) and not steps.missing(["abandon"]))
 steps.D = steps.E + "/tests"
-with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(steps, "rest", mock.Mock(side_effect=steps.Stop("lost"))):
+with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(pr, "inhibited", lambda: "another"):  # not what the keeper sees
     try:
         steps.finish("abandon")
     except steps.Stop:
         pass
-ok("full speed not verified at the very end: the keeper watches again", steps.beating("keeper") and steps.wait(steps.fresh, 20) and not steps.established())
+ok("not as it was when it was asked: the keeper refuses and watches on", steps.beating("keeper")["active"] and steps.wait(steps.fresh, 20) and not steps.established())
 steps.WATCHER = "watcher"
 do("abandon")
 time.sleep(8)

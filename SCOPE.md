@@ -208,7 +208,7 @@ guard; the caps path shown separately at full cooling; `fan off`. `session-r11/l
 
 ## Stock-power session (`session-r14/`; written and tested offline; needs its review and the operator's own yes)
 
-One supervised session that runs the revision 14 curve at 65/175 W, after the requirements of review 36 and the findings of review 37. Nothing
+One supervised session that runs the revision 14 curve at 65/175 W, after the requirements of review 36 and the findings of reviews 37 and 38. Nothing
 continues by itself: every step is one command of the operator, run on the host as the unit `s14-step`.
 
 **The protection does not depend on the product.** `protect.py` has its own readings, judgement and 30 W caps; it uses `bin/prox-fan` only for paths,
@@ -222,33 +222,44 @@ record formats, killing test loads, the inhibit and as the command `prox-fan abo
 
 - **What is owed is kept in each process's own memory**, and shared as `duty/*.json` so that the others take it over. It is due 30 s after the first
   evidence. Neither the disk nor another process can discharge it: each process needs its own three full-speed readings (at least 4,500 RPM, each followed by
-  Enabled), complete in time; heat may also be answered by 5 s below 85 C. A missed deadline means the caps.
+  Enabled), complete in time; heat may also be answered by 5 s below 85 C. A missed deadline means the caps. The disk is read in a thread of its own: one that
+  hangs holds up no deadline that is known. What the guard waits for is taken over by kind (`owes` in its record): cooler readings answer heat, nothing else.
+- **Without a curve there is always either established full speed or a duty to establish it.** A controller that has turned the override off must report a valid
+  cycle within 5 s, whatever the override does meanwhile.
 - **The caps read nothing first.** Every limit is lowered by its own thread, every 3 s again until sysfs and the MSR verify them; the verification runs
-  beside it. A register, a zone or a disk that hangs stops neither the other limits nor the next attempt. Twelve threads are started beforehand, for when no
-  new one can be had. A late recovery is met only with the caps verified too.
+  beside it. A register, a zone or a disk that hangs stops neither the other limits nor the next attempt. Every limit and every other kind of work has its own
+  thread, started beforehand; what has none, and can get none, is done by the caller. A late recovery is met only with the caps verified too.
 - **Heat never lowers power.** 30 W comes only when the cooling is not verified in time or the power state itself is wrong or unreadable.
 - **A loss is a trip each time it begins**, however soon after the last one, and every minute while it stays. A loss during an abort is followed by another abort.
 - **Stops without a trip** (curve and load end normally, full speed): attendance silent for 15 s, VM 100's guest agent silent for 25 s, the host's memory and
-  pressure unreadable for 10 s, under the memory limit, or the VM's CPU pressure too high in three samples. Not obeyed within 15 s: a trip.
-- **Stock power comes back only by the operator's `restore`**: before each write and before it is accepted, both protecting processes are fresh, nothing is owed, no
-  cap or abort can still write, the operator is there and full speed is measured. PL2 first, then PL1. Any failure, up to 4 s after, puts both caps back; so do watcher and
-  keeper after 20 s.
+  pressure unreadable for 10 s, under the memory limit, or the VM's CPU pressure too high in three samples. Not obeyed within 15 s: a trip; that time runs on over a new
+  controller, a queued load and workers that nobody can see, until readings after the request show that all is gone.
+- **Stock power comes back only by the operator's `restore`**: no process of prox-fan may be left (a guard after an emergency included), and
+  both protecting processes must have taken note of this restoration. Before each write and before it is accepted come the checks that take time (units, registers, fan), then,
+  immediately before the write, those that do not: heartbeats, guest, host, attendance, duties, trips, inhibit and 20 s in all, by the clock of that moment. PL2
+  first, then PL1. Any failure, up to 4 s after, puts both caps back and verifies them; a restoration that is killed is undone by its stop hook before anything else; watcher and
+  keeper cap after 20 s. After an emergency (not after `capdemo`) it needs 180 s of settling and 300 s within 2.0 C at 30 W first.
 
 **Steps, in this order and once each**: `enter <manifest sha256>`, `baseline`, `prove watch|keeper|retire|link`, `capdemo`, `restore`, `on`, `t6`, `listen steady`, `load 4`,
 `load 16`, `fault guard|stall|kill|stop`, `close`. After a FAIL or a STOP only `abandon` (and `restore`) is left. `review` archives and clears exactly the inhibit
-reasons a step expects; a reason that arrives meanwhile stays in force. `t6` runs again only when the operator could not listen; a load stage at most twice.
+reasons a step expects; a reason that arrives meanwhile stays in force. `t6` runs again only when the operator could not listen,
+on a new start of the curve; a load stage is repeated once, only after a stop by the protection and its `review`. What passed is never repeated. A command that is refused is no attempt.
+An interrupted `review` may go on; `abandon` puts the reasons of an unfinished one back.
 
+- `on` starts the guard alone (`fan on guard`), and the curve only once the guard, the watcher and the keeper have each verified full speed and wait for nothing.
 - `enter` takes only the files of the approved manifest, the end of revision 13 by the hashes of its records, and the calibration and settings in `everyday.json`. Until its last
-  check it changes nothing, and an unresolved earlier session is refused.
-- A load stage passes by completing at stock power, or by a yield whose recorded reason the measurements up to the deciding observation confirm.
+  check it changes nothing, an unresolved earlier session is refused, and no failure before it has become the session ends anything.
+- A load stage passes by completing at stock power, or by a yield whose recorded reason the measurements up to the deciding observation confirm: consecutive
+  valid cycles, for the whole of the controller's own time. A yield counts as one under load only if it was decided between the start and the end of the workers, by the load's own journal.
 - Every attempt has its own evidence folder and its verdict is written last. Evidence with a gap in any channel is INCOMPLETE. A step that is killed or takes too long is a STOP, and its stop
   hook ends control.
-- `close` and `abandon` put the original settings back and observe 300 s; the watcher retires first, the keeper last, and the step then verifies full speed itself. If that fails the keeper is
-  started again. The session is PASS only with every step passed, a yield seen under load and every yield's manual return.
+- `close` and `abandon` put the original settings back and observe 300 s; the watcher retires first, the keeper last. The keeper goes only by its own
+  readings after it was asked (full speed, stock power, VM, host, the inhibit unchanged, nothing owed) and otherwise watches on, so no check is left for a time when nobody watches.
+  `session.json` is written last, over the hashes of everything else; the stop hook adds the hash of the last log. The session is PASS only with every step passed, a yield seen under load and every yield's manual return.
 
-**Offline tests.** `test_protect.py` and `test_steps.py` (84, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
+**Offline tests.** `test_protect.py` and `test_steps.py` (107, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
 watchdogs and stop hooks under systemd on a throwaway CI machine with fake hardware files and `/run` as another filesystem; `.github/breakages.py` puts in deliberate faults one at a time, and each
-must fail an assertion with every test run. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first,
+must fail an assertion of the test that is there for it (`breakages.json`), with every test run, none skipped and no error. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first,
 in that order, before the curve is started.
 
 ## 1. Research findings (unchanged)

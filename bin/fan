@@ -197,7 +197,8 @@ def curve_on(cfg, units):
     return s is not None and s.get("mode") == "curve" and s.get("valid") is True and s.get("policy") == pf.policy(cfg)
 
 
-def turn_on(hw):
+def turn_on(hw, curve=True):
+    """`curve` False (`fan on guard`): everything but the curve itself, for a supervisor that wants to see the guard at rest first."""
     if os.path.exists(pf.INHIBIT):
         raise ValueError("blocked until reviewed; `fan` shows the reason")
     units = running()
@@ -234,6 +235,9 @@ def turn_on(hw):
         if pf.clock() >= end:
             raise ValueError("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
+    if not curve:
+        print("The guard is on; the curve is still off.")
+        return 0
     rc = pf._resume(hw)
     if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
         raise ValueError(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
@@ -284,9 +288,9 @@ def main(argv):
     try:
         if cmd == "status" and not args:
             return status()
-        if cmd in ("on", "off") and not args:
+        if cmd in ("on", "off") and not args or [cmd, *args] == ["on", "guard"]:
             with pf.admission():  # the whole command: no other start or stop in between
-                return turn_on(pf.Hw()) if cmd == "on" else turn_off(pf.Hw())
+                return turn_on(pf.Hw(), not args) if cmd == "on" else turn_off(pf.Hw())
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:

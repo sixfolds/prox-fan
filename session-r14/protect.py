@@ -401,17 +401,28 @@ def caps_bad():
         return [repr(e)]
 
 
+OTHER = ("verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended")
+
+
 class Crew:
-    """Threads for what must happen whatever else blocks. Some are started beforehand, for when no new one can be. `busy` counts by key."""
+    """Every kind of work that must happen whatever else blocks has its own thread, started beforehand: one that blocks holds up only its own kind.
+    What comes while it is busy gets a new thread; without any to be had it waits for its own, and the caller does it itself where even that one
+    is missing. `busy` counts by key."""
 
-    def __init__(self, reserve=12):
-        self.lock, self.busy, self.jobs = threading.Lock(), collections.Counter(), queue.SimpleQueue()
-        for _ in range(reserve):
-            spawn(self._wait)
+    def __init__(self, zones_=()):
+        self.lock, self.busy, self.lanes = threading.Lock(), collections.Counter(), {}
+        for key in [("cap", z, i) for z in zones_ for i in range(3)] + [("cap", "mode")] + [(k,) for k in OTHER]:
+            jobs = queue.SimpleQueue()
+            try:
+                spawn(self._lane, jobs)
+            except RuntimeError as e:
+                log(f"{key}: {e!r}")
+                continue
+            self.lanes[key] = jobs
 
-    def _wait(self):
+    def _lane(self, jobs):
         while True:
-            self._do(*self.jobs.get())
+            self._do(*jobs.get())
 
     def _do(self, key, fn, args):
         try:
@@ -422,15 +433,28 @@ class Crew:
             with self.lock:
                 self.busy[key] -= 1
 
-    def send(self, key, fn, *args, most=20):
+    def send(self, key, fn, *args, most=20, here=True):
+        """`here`: may the caller do it itself if there is no thread at all? False: nobody took it."""
         with self.lock:
             if self.busy[key] >= most:
                 return False
             self.busy[key] += 1
+            first = self.busy[key] == 1
+        lane, job = self.lanes.get(key), (key, fn, args)
+        if first and lane is not None:
+            lane.put(job)
+            return True
         try:
-            spawn(self._do, key, fn, args)
+            spawn(self._do, *job)
         except RuntimeError:  # no new thread
-            self.jobs.put((key, fn, args))
+            if lane is not None:
+                lane.put(job)
+            elif here:
+                self._do(*job)
+            else:
+                with self.lock:
+                    self.busy[key] -= 1
+                return False
         return True
 
 
@@ -476,20 +500,36 @@ class Capper:
         return sum(n for k, n in list(self.crew.busy.items()) if k[0] == "cap" and n > 0)
 
 
+def rollback(capper, why, within=20):
+    """Both limits down again at once by `capper`, and owed by the watcher and the keeper as well. True once that is verified."""
+    end = clock() + within
+    capper.step(why)
+    capper.crew.send(("record",), owe, "power", "restore", clock(), 0, why)
+    while capper.ok_at is None and clock() < end:
+        sleep(0.5)
+        capper.step(why)
+    return capper.ok_at is not None
+
+
 # ---- who answers for it
 
 class Enforcer:
     """What this process owes, in its own memory: a duty of another process is taken over from the disk, but neither the disk nor another
-    process can discharge one. It is met only by this process's own readings; missed, it means the caps."""
+    process can discharge one, and a disk that hangs holds up nothing that is known already. It is met only by this process's own readings; missed,
+    it means the caps."""
 
     def __init__(self, me, fan_q, temp_q, capper):
         self.me, self.fan_q, self.temp_q, self.capper = me, fan_q, temp_q, capper
         self.proof, self.cooler, self.beat, self.lock = Proof(), Cooler(), clock(), threading.Lock()
         self.owed, self.seen = {}, set()
+        self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
 
     @property
     def left(self):
         return list(self.owed.values())
+
+    def owing(self, kind):
+        return any(d["kind"] == kind for d in self.left)
 
     def owe(self, kind, name, since, within, why):
         """First here, then on disk for the others. An unanswered duty of the same kind and name keeps its earlier deadline."""
@@ -502,23 +542,27 @@ class Enforcer:
         log(f"OWED {kind} by {d['by']:.1f}: {why}")
         self.capper.crew.send(("record",), owe, kind, name, since, within, why)
 
-    def _take(self):
+    def _look(self):
+        """The disk, in its own thread. What cannot be read changes nothing."""
+        self.found = duties()
         try:
-            found = duties()
-        except ERR as e:
-            log(f"duties: {e!r}")
-            return
+            m = pf.read_json(f"{RUN}/power.json")
+        except FileNotFoundError:
+            m = {}
+        self.moving = (m["since"], m["token"]) if m.get("mode") == "moving" else None
+
+    def _take(self):
+        self.capper.crew.send(("store",), self._look, most=1, here=False)
+        found, moving = self.found, self.moving
+        if moving is not None and clock() - moving[0] > MOVING_S:
+            found = found + [{"kind": "power", "name": "moving", "since": moving[0], "by": moving[0] + MOVING_S, "why": f"restoration not finished in {MOVING_S} s",
+                              "file": duty_file("power", "moving", moving[0])}]
         with self.lock:
             for d in found:
                 if d["file"] not in self.seen:
                     self.seen.add(d["file"])
                     self.owed[d["file"]] = d
                     log(f"OWED {d['kind']} by {d['by']:.1f} (taken over): {d['why']}")
-            mode, since, token = power_mode()
-            f = duty_file("power", "moving", since)
-            if mode == "moving" and clock() - since > MOVING_S and f not in self.seen:
-                self.seen.add(f)
-                self.owed[f] = {"kind": "power", "name": "moving", "since": since, "by": since + MOVING_S, "why": f"restoration not finished in {MOVING_S} s", "file": f}
 
     def _met(self, d, how, late):
         with self.lock:
@@ -565,12 +609,13 @@ class Judge:
 
     def __init__(self, act, now):
         self.act, self.began = act, now
-        self.at = dict.fromkeys(("temp", "rpm", "ovr", "power", "crit", "mgr", "vm", "host"), now)  # the last good reading of each
+        self.at = dict.fromkeys(("temp", "rpm", "ovr", "power", "energy", "crit", "mgr", "vm", "host"), now)  # the last good reading of each
         self.guard_at = now
         self.temp = self.rpm = self.ovr = self.units = self.watts = self.window = self.state = self.vm = None
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.est_at = None        # full speed established since control ended, and not lost again
+        self.took = None          # when this controller was first seen with the override off
         self.dis_at = self.low = self.under = self.short = self.hot = self.valid_at = self.exp = None
         self.zeros = self.pbad = 0
         self.ginv, self.gstate, self.loads, self.stop_since, self.inhibit_since = None, None, [], None, None
@@ -580,12 +625,13 @@ class Judge:
 
     def _started(self, inv, at):
         self.on, self.inv, self.est_at, self.under = True, inv, None, None
-        self.valid_at = self.exp = self.short = self.stop_since = None
+        self.valid_at = self.exp = self.short = None
+        self.took = self.dis_at
         self.guard_at = max(self.guard_at, at)
 
     def _ended(self, inv, at, why):
         self.on, self.inv, self.ended_inv, self.off_since, self.est_at = False, inv, inv, at, None
-        self.valid_at = self.exp = self.short = self.stop_since = self.under = None
+        self.valid_at = self.exp = self.short = self.took = self.under = None
         self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})")
 
     def _once(self, key, what, reason, now):
@@ -629,6 +675,8 @@ class Judge:
 
     def _fan(self, r, ra, o, oa):
         self.proof.add(r, ra, o, oa)
+        if self.on is False and self.est_at is None:  # with every reading: the next one may be a loss already
+            self.est_at = self.proof.at(self.off_since)
         if r is not None:
             self.at["rpm"], self.rpm = ra, r
             self.zeros = self.zeros + 1 if r == 0 else 0
@@ -639,6 +687,8 @@ class Judge:
         if o is not None:
             self.at["ovr"], self.ovr = oa, o
             self.dis_at = (self.dis_at or oa) if o is False else None  # the first one, until systemd's answer explains it
+            if self.on and self.took is None:
+                self.took = self.dis_at
 
     def _temp(self, t, at):
         self.at["temp"], self.temp = at, t
@@ -653,6 +703,8 @@ class Judge:
     def _power(self, v, mode, now):
         state, self.watts, self.window = v
         self.at["power"], self.state = now, state
+        if self.watts is not None:
+            self.at["energy"] = now
         good = mode == "moving" or state == mode or (mode, state) == ("capped", "low")
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
@@ -683,8 +735,6 @@ class Judge:
         for _, _, v in o["fan"]:
             if v is not None:
                 self._fan(*v)
-        if self.on is False and self.est_at is None:
-            self.est_at = self.proof.at(self.off_since)
         for _, at, v in o["temp"]:
             if v is not None:
                 self._temp(v, at)
@@ -702,7 +752,7 @@ class Judge:
             if v is not None:
                 self.at["host"], (self.mem, self.pressure, self.workers) = at, v
                 self.squeezed = self.squeezed + 1 if self.mem < MIN_FREE_KB or self.pressure > MAX_PRESSURE else 0
-        units = [u for u in LOADS if self.units and self.units[u]["ActiveState"] not in ("inactive", "failed")]
+        units = [u for u in LOADS if self.units and (self.units[u]["ActiveState"] not in ("inactive", "failed") or self.units[u]["Job"] not in ("", "0"))]
         self.loads = sorted({*units, *(["unreadable"] if self.workers is None else self.workers)})  # a unit can be inactive with workers left
         self._ages(o, g)
 
@@ -724,12 +774,16 @@ class Judge:
             self.guard_at = max(self.guard_at, g["mono"])
             if g.get("emergency") is not None:
                 self._once("guard-emergency", self.ginv, f"guard emergency: {g['emergency']}", now)
-            if pf.is_num(g.get("caps_due")) and now - g["mono"] < BEAT_S:  # what the guard waits for is owed here as well, by its deadline
-                A.owe("heat" if on else "full", "guard", g["caps_due"] - ANSWER_S, ANSWER_S, "the guard waits for an answer")
+            for kind, by in (g.get("owes") or {}).items():  # what the guard waits for is owed here as well, by its deadline
+                if pf.is_num(by) and now - g["mono"] < BEAT_S:
+                    A.owe("heat" if kind == "heat" else "full", f"guard-{kind}", by - ANSWER_S, ANSWER_S, "the guard waits for an answer")
+        if on is False and self.est_at is None and not A.owing("full"):  # never without full speed, or the wait for it
+            A.owe("full", "again", now, ANSWER_S, "full speed is not established")
+        self._while("capped-on", bool(on) and o["mode"][0] == "capped", "the curve goes on at capped power", now)
         if (on and now - self.guard_at >= 5) or (self.gstate in ON and now - self.guard_at >= 15):
             self._once("guard", (self.ginv, self.inv), "no record of the guard", now)
         # a complete valid cycle within 5 s of the last one; of the first Disabled reading for the first one
-        quiet = None if not on else self.valid_at if self.valid_at is not None else self.dis_at
+        quiet = None if not on else self.valid_at if self.valid_at is not None else self.took
         stuck = quiet is not None and now - quiet >= 5
         if stuck:
             A.owe("full", "lost", quiet + 5, ANSWER_S, "no valid controller cycle for 5 s")
@@ -742,7 +796,7 @@ class Judge:
         if age is not None and age >= BEAT_S:
             self._once(f"keeper-{peer[:8]}", peer, "the keeper is silent", now)
         why = self.unwell(o["attend_age"], now)
-        if not on and not self.loads:
+        if not on and not self.loads and (self.stop_since is None or min(since["mgr"], since["host"]) > self.stop_since):  # as read after the request
             self.stop_since = None
         elif self.stop_since is not None:  # asked for: whatever became of the reason, it must have stopped
             self._while("stop", now - self.stop_since >= 15, "curve or load not stopped after it was asked for", now)
@@ -784,6 +838,10 @@ def retired(name, inv):
     return (rj(f"{RUN}/{name}.retired") or {}).get("invocation") == inv
 
 
+def inhibited():
+    return rd(pf.INHIBIT) if os.path.exists(pf.INHIBIT) else None
+
+
 def note(name, text):
     """Append to RUN/<name>: what the steps look for."""
     with open(f"{RUN}/{name}", "a") as f:
@@ -795,8 +853,8 @@ class Act:
     another from its turn."""
     ABORT_S = 180
 
-    def __init__(self, me, crew, owe):
-        self.me, self.crew, self.owe = me, crew, owe
+    def __init__(self, me, crew, owe, owing=None):
+        self.me, self.crew, self.owe, self.owing = me, crew, owe, owing
         self.want, self.aborting, self.aborted, self.lock = None, False, None, threading.Lock()
 
     def trip(self, key, reason, since):
@@ -808,10 +866,18 @@ class Act:
     def protect(self, reason):
         with self.lock:  # one abort at a time; a loss during one is followed by another
             self.want, start, self.aborting = reason, not self.aborting, True
-        if start:
-            self.crew.send(("abort",), self._aborts)
+        if start and not self.crew.send(("abort",), self._aborts, here=False):  # no thread to wait for it: then nobody waits
+            with self.lock:
+                self.want, self.aborting = None, False
+            try:
+                self._abort(reason)
+            except OSError as e:
+                log(f"abort: {e!r}")
         self.crew.send(("kill",), pf.kill_units, list(LOADS))
         self.crew.send(("inhibit",), pf.set_inhibit, f"s14 {self.me}: {reason}")
+
+    def _abort(self, reason):
+        return subprocess.Popen([PROX_FAN, "abort", f"s14 {self.me}: {reason}"], stdin=subprocess.DEVNULL, start_new_session=True)
 
     def _aborts(self):
         while True:
@@ -821,7 +887,7 @@ class Act:
                     self.aborting = False
                     return
             try:
-                self.aborted = subprocess.Popen([PROX_FAN, "abort", f"s14 {self.me}: {reason}"], stdin=subprocess.DEVNULL, start_new_session=True).wait(self.ABORT_S)
+                self.aborted = self._abort(reason).wait(self.ABORT_S)
             except (OSError, subprocess.SubprocessError) as e:  # one that hangs is left alone; the deadlines do not wait for it
                 self.aborted = repr(e)
                 log(f"abort: {e!r}")
@@ -836,6 +902,7 @@ class Act:
 
     def _stop(self):
         pf.kill_units(list(LOADS))
+        pf.systemctl("stop", "--no-block", *LOADS)  # and a start that is still queued
         pf.systemctl("stop", CTL, timeout=100)
 
 
@@ -845,7 +912,7 @@ class Monitor:
 
     def __init__(self, me, active):
         self.me, self.active, self.judge = me, active, None
-        self.crew = Crew()
+        self.crew = Crew(zones())
         owed = lambda: self.active or bool(self.enf.owed)
         meter, ref, on = Meter(), reference(), lambda: self.active
         self.src = {"fan": Sampler(fan_reading, 1, owed), "temp": Sampler(temp, 1, owed),
@@ -853,7 +920,7 @@ class Monitor:
                     "crit": Sampler(critical, 2, on), "vm": Sampler(guest, 5, on), "host": Sampler(host, 2, on)}
         self.qs = {k: s.subscribe() for k, s in self.src.items()}
         self.enf = Enforcer(me, self.src["fan"].subscribe(), self.src["temp"].subscribe(), Capper(self.crew))
-        self.act = Act(me, self.crew, self.enf.owe)
+        self.act = Act(me, self.crew, self.enf.owe, self.enf.owing)
         self.crit, self.ask_at = None, None
 
     def start(self):
@@ -889,9 +956,10 @@ class Monitor:
         return state
 
     def may_go(self, asked):
-        """At rest, by readings that all began after `asked`: full speed, the power as it should be, no control, load, duty or trip."""
+        """At rest, by readings that all began after `asked`: full speed, the power as it should be, no control, load, duty or trip, VM and host well."""
         j = self.judge
-        return (j is not None and j.on is False and j.est_at is not None and j.proof.at(asked) is not None and j.at["power"] > asked and j.pbad == 0 and power_mode()[0] != "moving"
+        return (j is not None and j.on is False and j.est_at is not None and j.proof.at(asked) is not None and j.pbad == 0 and min(j.at[k] for k in ("temp", "power", "vm", "host")) > asked
+                and j.unwell(attend_age(), clock()) is None and power_mode()[0] != "moving"
                 and not self.enf.owed and not duties() and not j.loads and not self.enf.capper.writers() and not self.act.aborting and not os.path.exists(f"{RUN}/tripped"))
 
     def leave(self, name):
@@ -902,7 +970,7 @@ class Monitor:
             self.ask_at = None
             return False
         self.ask_at = self.ask_at or clock()
-        if self.may_go(self.ask_at):
+        if self.may_go(self.ask_at) and inhibited() == r.get("inhibit"):
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")
             return True
@@ -910,6 +978,9 @@ class Monitor:
             log("retirement refused")
             pf.remove(ask)
         return False
+
+    def beat(self, name):
+        beat(name, owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -929,7 +1000,7 @@ class Monitor:
                 failed = e
             if clock() - self.enf.beat < BEAT_S:  # without its enforcer this process is not alive
                 try:
-                    beat(name, owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active)
+                    self.beat(name)
                 except OSError as e:
                     failed = failed or e
                 pf.notify("WATCHDOG=1")
@@ -974,23 +1045,39 @@ def keeper():
     return m.go("keeper", one)
 
 
+def soon(crew, fn, within=2):
+    """What fn() returned, or None if it did not in time."""
+    got = queue.SimpleQueue()
+    crew.send(("ended",), lambda: got.put(fn()), here=False)
+    try:
+        return got.get(timeout=within)
+    except queue.Empty:
+        return None
+
+
 def post(name, limit=150):
     """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified."""
     env = os.environ.get
     how = f"{env('SERVICE_RESULT')} {env('EXIT_CODE')} {env('EXIT_STATUS')}"
-    if how == "success exited 0" and retired(name, env("INVOCATION_ID")):
+    crew = Crew(zones())
+    if how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
         log(f"{name}: retired")
         return 0
-    me, now, crew = f"{name} stop hook", clock(), Crew()
+    me, now = f"{name} stop hook", clock()
     fan_s, temp_s = Sampler(fan_reading), Sampler(temp)
     enf = Enforcer(me, fan_s.subscribe(), temp_s.subscribe(), Capper(crew))
     act = Act(me, crew, enf.owe)
-    h = rj(f"{RUN}/{name}.hb") or {}
-    enf.owe("full", f"{name}-ended", now if not pf.is_num(h.get("mono")) else min(now, h["mono"] + BEAT_S), ANSWER_S, f"{name} ended: {how}")
+    enf.owe("full", f"{name}-ended", now, ANSWER_S, f"{name} ended: {how}")
     act.protect(f"{name} ended ({how})")
+
+    def earlier():  # its last sign of life is where the time began; only now, for this read may hang
+        h = rj(f"{RUN}/{name}.hb") or {}
+        if pf.is_num(h.get("mono")) and h["mono"] + BEAT_S < now:
+            enf.owe("full", f"{name}-ended", h["mono"] + BEAT_S, ANSWER_S, f"{name} ended: {how}")
+    crew.send(("ended",), earlier, here=False)
     crew.send(("record",), pf.write_json_atomic, f"{RUN}/{name}.ended", {"invocation": env("INVOCATION_ID"), "how": how, "mono": now})
-    for s in (fan_s, temp_s):
-        crew.send(("sample",), s._run)
+    for key, s in (("fan", fan_s), ("temp", temp_s)):
+        crew.send((key,), s._run, here=False)  # without a thread: no reading, so the caps at the deadline
     while clock() < now + limit:
         try:
             enf.step()
