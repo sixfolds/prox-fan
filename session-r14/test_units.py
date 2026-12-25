@@ -73,6 +73,7 @@ def attended():
 def fresh(name):
     """A new pair of units after a loss that was the point of the test."""
     steps.aborts_done()
+    fan(5600, True)  # so that the stop hooks need not wait out their whole time
     for f in ("tripped", "expected.json"):
         pr.pf.remove(f"{pr.RUN}/{f}")
     pr.pf.remove(pr.pf.INHIBIT)
@@ -83,12 +84,11 @@ def fresh(name):
     steps.aborts_done()
     shutil.rmtree(pr.RUN + "/duty")
     os.mkdir(pr.RUN + "/duty")
-    for f in ("tripped", "power.json"):
+    for f in ("tripped", "power.json", "watch.hb"):  # a dead watcher's last beat would rightly trip a new keeper
         pr.pf.remove(f"{pr.RUN}/{f}")
     pr.pf.remove(pr.pf.INHIBIT)
     for i, w in ((0, 65), (1, 175)):
         fixture.put(ROOT, os.path.relpath(fixture.limit_file(ROOT, i), ROOT), w * fixture.W)
-    fan(5600, True)
     time.sleep(0.2)
     steps.start_unit("keeper")
     steps.start_unit("watch")
