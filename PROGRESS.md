@@ -81,7 +81,7 @@ is a real qualification attempt that may fail.
 ## Fan-model simulation (revision 13, session settings)
 
 Fifteen fans (the response fitted to the records and a plain ramp, each with variations) at ten plateaus from 44 to 69 C,
-a 62-68 C wave, a replay of the temperatures recorded in the revision 12 T6 and two assumed heat loops: 210 of 210 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
+a 62-68 C wave, a replay of the temperatures recorded in the revision 12 T6 and two assumed heat loops: 210 of 210 within the T6 limits; worst 5-min tracking 9.9 % (limit 15), 30 s swing median
 at most 170 RPM (limit 300), p95 at most 524 (limit 600). The heat loops are illustrations, not predictions. An
 exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: thermal priority must surge the fan. `session-r11/rampsim.py`.
 
