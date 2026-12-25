@@ -1,11 +1,11 @@
-b7dd4f8ff49efd4621e8e757255a2753b20c4b429cb1912af57beb105cddf2d3  /root/prox-fan/bin/prox-fan
-0ec05ea6f8f993160b5629c9d4382c69256eb6d251db6232cc0f3aedec673b34  /root/prox-fan/bin/fan
-df2f9b864a50621c93ddbd194f4b4248423adb17fd7e82cf286019b2d08a3963  /root/prox-fan/tests/test_prox_fan.py
-8f81386bdc970a05c8004b86343c1b49ede1def2bcd114c37b605d57f390ea7e  /root/prox-fan/tests/test_fan.py
+4d4eb32a1032e40430a369406da96acf8197fd7119151779f827583a9e49e11a  /root/prox-fan/bin/prox-fan
+9e91ae5708b74e858a4cdbe852a15bae44467dc532800eecf2d407fbb7273f54  /root/prox-fan/bin/fan
+561f318e6f4690028859089ee78800ac19c6d26cdccc8a6cb04d61a1ec965bd1  /root/prox-fan/tests/test_prox_fan.py
+29b38e24993c8c77a7528dcbad67dd92e59e4819a8cd70f1ba206b1deac4c0f1  /root/prox-fan/tests/test_fan.py
 12ba156919146d9b1fc8a8a9a41d84ba5c6d18824bd3a0f0c5f0c6bc8af233ba  /root/prox-fan/install.sh
 d31374bdfc1ba8617bd4b1c84b885af79c02892e0349efc3fa79e885fb64e5bf  /root/prox-fan/SHA256SUMS
 afefb3078079a62c559ef3efdfffcfbeaff328a35fbe7134d0fae33328638b47  /root/prox-fan/systemd/prox-fan.service
-a57cc9ad96198fe8f36dc4e174604d4524858e6714ae417489f79a9c4651f040  /root/prox-fan/systemd/prox-fan-guard.service
+b83a7ff995ef9e98da5b1d2c2df68387e15801af3e448d6eda0ab08f473e6f39  /root/prox-fan/systemd/prox-fan-guard.service
 99648ac139b5931b798ff93c9dec8c1ed342bf3bfd01469f88822ab99c8816da  /root/prox-fan/systemd/prox-fan-load@.service
 7911462a66df312276cb993b79a2280f2d886a128a102eed9cbd4a2457f4d366  /root/prox-fan/systemd/prox-fan-probe.service
 478bdeaa89eeb15440a9c7d5480a234141e519ce579c82b8a711808f17f0f363  /root/prox-fan/systemd/prox-fan-calibrate.service
@@ -15,7 +15,7 @@ a19abea1ab329b9335e1bab71500fc8813ba3f382bf702418efe5f1136777dc4  /root/r11/lib.
 2d87dad4868830eb3d3f1214bd23820e9a52984b35a550e01ad7076242e9d88f  /root/r11/r11.py
 c824e28e36103607651ef10a73669a6bb76646adc3134114ad1890aea9326d7c  /root/r11/test_r11.py
 880d55171a2cab03b018334445332cba3535a791034763155fcb605f3aa814cb  /root/r11/test_lib.sh
-691c2c8612cc80b03e01ad1776ff5b136e34b84baaa024fb8b73674c8edc983d  /root/r11/start-r11.sh
+2f8dbe04113d9b3637eca2903489c786bd8664e7c0516f66c7c48498f32fc00d  /root/r11/start-r11.sh
 2ba11af537fd73fc04f6fdf5c0a9ab02e502c17109d627c081935d04ad7d29ff  /root/r11/watch-r11.sh
 285e6b1896f7b78a49ecb4c10c7a264a958fc3da83ee100a55a1e7f6d3db68f0  /root/r11/t6r11.sh
 860023b9309f7eef4415cf526e597ca35957ff7e15c953f1715eb100a1b54e30  /root/r11/t8.sh

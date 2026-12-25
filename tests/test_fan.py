@@ -49,7 +49,7 @@ class FanTest(unittest.TestCase):
             pf.CONF, pf.systemctl, pf.pid_alive = saved[:3]
             pf.set_paths(*saved[3:])
         self.addCleanup(restore)
-        self.dir, self.units, self.jobs, self.answers = tmp.name, [], [], True
+        self.dir, self.units, self.jobs, self.answers, self.state = tmp.name, [], [], True, "active"
         pf.CONF = os.path.join(self.dir, "prox-fan.json")
         pf.set_paths(self.dir + "/state", self.dir + "/run")
         os.mkdir(self.dir + "/state")
@@ -64,6 +64,8 @@ class FanTest(unittest.TestCase):
             return None
         if args[0] == "show":
             out = "INV\n"
+        elif args[0] == "is-active":
+            out = self.state + "\n"
         elif args[0] == "list-jobs":
             out = "".join(f"7 {u} start waiting\n" for u in self.jobs)
         else:
@@ -341,12 +343,30 @@ class FanTest(unittest.TestCase):
         self.refused("not as the verified everyday curve", "on")  # the test configuration runs
         everyday = pf.everyday(pf.load_config(pf.CONF))
         pf.write_json_atomic(pf.CONF, everyday)
-        pf.write_json_atomic(pf.STATUS, {"policy": "other"})
-        self.assertEqual(self.run_fan("on")[0], 1)
-        pf.write_json_atomic(pf.STATUS, {"policy": pf.policy(pf.load_config(pf.CONF))})
+        policy = pf.policy(pf.load_config(pf.CONF))
+
+        def put(path=pf.STATUS, **kw):
+            rec = {"mode": "curve", "valid": True, "policy": policy, "everyday": True, "invocation": "INV", "pid": 1, "mono": time.monotonic()}
+            pf.write_json_atomic(path, dict(rec, **kw))
+        put(pf.GUARD_STATUS)
+        put()
         rc, out = self.run_fan("on")
         self.assertEqual((rc, calls), (0, []), out)
         self.assertIn("already on", out)
+        for bad in ({"policy": "other"}, {"mode": "ending"}, {"mode": "verifying"}, {"valid": False}, {"mono": time.monotonic() - 9}):
+            with self.subTest(bad):
+                put(**bad)
+                self.assertEqual(self.run_fan("on")[0], 1)
+        put()
+        self.jobs = ["prox-fan.service"]  # a stop is queued
+        self.assertEqual(self.run_fan("on")[0], 1)
+        self.jobs, self.state = [], "deactivating"
+        self.assertEqual(self.run_fan("on")[0], 1)
+        self.state = "active"
+        put(pf.GUARD_STATUS, policy="other")
+        self.assertEqual(self.run_fan("on")[0], 1)
+        put(pf.GUARD_STATUS)
+        self.assertEqual(self.run_fan("on")[0], 0)
         self.switch(load_ok=1)  # starting, ending, not valid or without a healthy guard
         self.assertEqual(self.run_fan("on")[0], 1)
         self.units, self.jobs = [], ["prox-fan.service"]
@@ -374,8 +394,25 @@ class FanTest(unittest.TestCase):
 
     def test_status_while_it_ends(self):
         self.units = ["prox-fan.service"]
-        pf.write_json_atomic(pf.STATUS, {"mode": "ending", "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic()})
+        rec = {"mode": "ending", "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic() - 20}
+        pf.write_json_atomic(pf.STATUS, rec)  # written once, 20 s ago
         self.assertIn("ending, going to full speed (critical 96C)", self.status())
+        pf.pid_alive = lambda pid: False
+        self.assertIn("STALE", self.status())
+
+    def test_a_guard_that_declines_leaves_the_curve_off(self):
+        self.units = ["prox-fan-guard.service"]
+        self.switch(disarm=pf.Refuse("the guard goes on"))
+        rc, out = self.run_fan("off")
+        self.assertEqual(rc, 1)
+        self.assertIn("the curve is off, but the guard stays on", out)
+
+    def test_a_start_that_yields_at_once_says_why(self):
+        self.switch(resume=pf.EXIT_YIELD)
+        pf.write_json_atomic(pf.EVERYDAY_RUN, {"reason": "critical 96C"})
+        rc, out = self.run_fan("on")
+        self.assertEqual(rc, 1)
+        self.assertIn("off again, the fan at full speed: critical 96C", out)
 
     def test_off_stops_the_curve_then_the_guard(self):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]

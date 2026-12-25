@@ -4,6 +4,7 @@ Run: python3 -m unittest tests/test_prox_fan.py -v
 Most tests drive a FakeHw whose fan follows what the firmware was told, records every hardware write (and,
 where patched in, every systemctl call) in order, and can be told to fail or ignore any operation. A fake clock
 replaces time. A few tests use the real Hw class against a fake sysfs tree."""
+import contextlib
 import errno
 import importlib.machinery
 import importlib.util
@@ -159,6 +160,7 @@ class Base(unittest.TestCase):
         pf.on_signals = lambda handler: None
         pf.unit_invocation = lambda unit, timeout=None: "GUARDINV" if "guard" in unit else "CTLINV"
         pf._BLIND[0] = -1e9
+        pf.CapFallback.threaded = False
         # The passing probe and the calibration made from it (no probe time: calibrate itself needs a real probe)
         pf.write_json_atomic(pf.PROBE, dict(IDENT, ok=True, handback_ok=True, run="PROBERUN", ec_auto_rpm=1800))
         pf.write_json_atomic(pf.CALIB, dict(IDENT, ok=True, handback_ok=True, levels=LEVELS, ec_auto_rpm=1800,
@@ -1182,7 +1184,7 @@ class TestRevision11(Base):
 
             def step(ctl):
                 if len(starts) == len(took):
-                    raise SystemExit
+                    return pf._stop(None, None)
                 starts.append(round(self.clock() - t0, 3))
                 self.clock.t += took[len(starts) - 1]
 
@@ -1205,8 +1207,8 @@ class TestRevision11(Base):
 
             def step(self):
                 steps["n"] += 1
-                if steps["n"] > 3:
-                    raise SystemExit
+                if steps["n"] == 3:
+                    pf._stop(None, None)
 
             def status(self):
                 return {"mode": "curve", "valid": True}
@@ -1215,7 +1217,7 @@ class TestRevision11(Base):
             def __init__(self, *a, **kw):
                 raise RuntimeError("can't start new thread")
         self.run_loop(Ctl, statuses, load_config=lambda: cfg(cycle_log=True), CycleLog=NoLog, sleep=lambda s: None)
-        self.assertEqual(steps["n"], 4)
+        self.assertEqual(steps["n"], 3)
         self.assertEqual(len(statuses), 3)
         self.assertTrue(all(s.get("cycle_log_unavailable") is True for s in statuses))
 
@@ -1520,6 +1522,33 @@ class TestEveryday(FakeTime):
         self.clock.t += 0.5
         self.ends(pf.Fault, "the guard was silent", c)
 
+    def test_the_acquisition_does_not_renew_the_guard_record(self):
+        """Review 33, 266: published at 0, accepted 2.5 s later, next at 6 s."""
+        self.hw.temp_c, self.hw.fan = 50, RampFan(self.hw, self.clock)
+        c = pf.Controller(self.hw, dict(self.c0), IDENT)
+        self.authorise()
+        t0 = self.clock.t
+        self.clock.t += 2.5
+        c.start()
+        self.assertEqual(c.guard_mono, t0)
+        self.clock.t = t0 + 4
+        c.step()
+        self.clock.t = t0 + 6
+        self.guard()
+        with self.assertRaisesRegex(pf.Fault, "the guard was silent"):
+            c.step()
+
+    def test_a_write_that_makes_the_cycle_invalid_restarts_the_30_s(self):
+        """Review 33, 267: the override cannot be read under the lock, at the manual reassertion."""
+        c = self.begun()
+        self.hw.temp_c = 72
+        self.sec(c, 10)
+        self.assertIsNotNone(c.th_run_since)
+        c.manual_at = -1e9
+        with mock.patch.object(pf, "guarded_write", lambda *a, **k: False):
+            self.sec(c)
+        self.assertEqual((c.valid, c.th_run_since), (False, None))
+
     def test_critical_heat_does_not_hide_a_lost_guard(self):
         for how in ({"silent": True}, {"emergency": "guard: x"}):
             with self.subTest(how):
@@ -1559,7 +1588,7 @@ class TestEveryday(FakeTime):
 
     def test_start_needs_a_guard_with_the_same_policy(self):
         self.guard(policy="other")
-        with self.assertRaisesRegex(pf.Refuse, "not healthy"):
+        with self.assertRaisesRegex(pf.Refuse, "another configuration"):
             c = pf.Controller(self.hw, dict(self.c0), IDENT)
             self.authorise()
             c.start()
@@ -1593,7 +1622,16 @@ class TestEveryday(FakeTime):
         self.guard()
         c = pf.Controller(self.hw, cfg(require_guard=True), IDENT)
         self.authorise()
-        with self.assertRaisesRegex(pf.Refuse, "not healthy"):
+        with self.assertRaisesRegex(pf.Refuse, "another configuration"):
+            c.start()
+        c = pf.Controller(self.hw, cfg(require_guard=False), IDENT)
+        self.authorise()
+        with self.assertRaisesRegex(pf.Refuse, "another configuration"):  # guardless, and that guard is there
+            c.start()
+        with self.assertRaisesRegex(pf.Refuse, "another configuration"):
+            pf._experiment_pre(self.hw, cfg(require_guard=False), IDENT)
+        with mock.patch.object(pf, "other_guard", lambda c: False), self.assertRaisesRegex(pf.Refuse, "not healthy"):
+            c = pf.Controller(self.hw, cfg(require_guard=True), IDENT)  # and again under the lock
             c.start()
         self.guard(everyday=False, policy="any other test configuration")
         c = pf.Controller(self.hw, cfg(require_guard=True), IDENT)
@@ -1611,7 +1649,7 @@ class TestEveryday(FakeTime):
             self.assertEqual(pf.read(out), before)
         self.assertEqual(self.hw.writes(), [])
 
-    def run_to_the_end(self, temp, spun=True):
+    def run_to_the_end(self, temp, spun=True, stop_at=None):
         """pf.run() with the real loop, starting verified; returns the exit code."""
         with open(self.dir + "/conf", "w") as f:
             json.dump(self.c0, f)
@@ -1626,8 +1664,8 @@ class TestEveryday(FakeTime):
             n[0] += 1
             if n[0] == 30:
                 self.hw.temp_c = temp
-            if n[0] > 300:
-                raise SystemExit(0)
+            if n[0] > 300 or n[0] == stop_at:
+                pf._stop(None, None)
         with mock.patch.multiple(pf, CONF=self.dir + "/conf", Hw=lambda: self.hw, in_unit=lambda u: True, acquire_lock=lambda: None,
                                  identity=lambda hw: IDENT, sleep=nap, kill_units=lambda *a, **k: True, busy_cgroups=lambda **k: [],
                                  load_config=lambda: dict(self.c0)), mock.patch.dict(os.environ, INVOCATION_ID="CTLINV"):
@@ -1638,6 +1676,70 @@ class TestEveryday(FakeTime):
         env = dict(INVOCATION_ID="CTLINV", SERVICE_RESULT=result, EXIT_CODE=code, EXIT_STATUS=str(status))
         with mock.patch.dict(os.environ, env):
             return pf.run_ended(self.hw)
+
+    def test_a_stop_ends_the_run_between_two_cycles(self):
+        self.assertEqual(self.run_to_the_end(50, stop_at=20), pf.EXIT_STOPPED)
+        self.assertEqual((pf.read_json(pf.EVERYDAY_RUN)["end"], self.hw.ovr, os.path.exists(pf.INHIBIT)), (0, True, False))
+
+    def test_a_stop_does_not_replace_a_fault(self):
+        """Review 33, 263: the stop signal arrives while the hardware lock lets a fault out."""
+        real, armed = pf.hw_lock, []
+
+        @contextlib.contextmanager
+        def lock(*a, **kw):
+            try:
+                with real(*a, **kw) as held:
+                    yield held
+            except pf.Fault:
+                armed.append(True)
+                pf._stop(None, None)
+                raise
+
+        def turned_on():  # the override goes on just before an operating write
+            self.hw.ovr = True
+            raise pf.Fault("FanCtrlOvrd turned on outside prox-fan")
+        with mock.patch.object(pf, "hw_lock", lock), mock.patch.object(pf.Controller, "_reassert", lambda ctl, st: turned_on()):
+            self.assertEqual(self.run_to_the_end(50), pf.EXIT_FAULT)
+        self.assertEqual(armed, [True])
+        self.assertIn("turned on outside", pf.read(pf.INHIBIT))
+
+    def test_a_refused_start_is_recorded_with_its_nonce(self):
+        self.hw.temp_c = 66
+        with mock.patch.multiple(pf, Hw=lambda: self.hw, in_unit=lambda u: True, acquire_lock=lambda: None, identity=lambda hw: IDENT,
+                                 load_config=lambda: dict(self.c0)), mock.patch.dict(os.environ, INVOCATION_ID="CTLINV"):
+            self.authorise()
+            self.hw.ovr = True
+            self.assertEqual(pf.run(), pf.EXIT_REFUSED)
+        rec = pf.read_json(pf.EVERYDAY_RUN)
+        self.assertEqual((rec["nonce"], rec["end"], self.hw.writes()), ("n", pf.EXIT_REFUSED, []))
+        self.assertEqual(self.hook("exit-code", "exited", pf.EXIT_REFUSED), 0)
+        self.assertEqual((pf.read_json(pf.EVERYDAY_RUN)["confirmed"], os.path.exists(pf.INHIBIT)), (True, False))
+
+    def test_an_inhibit_from_elsewhere_keeps_a_yield_unconfirmed(self):
+        pf.write_json_atomic(pf.EVERYDAY_RUN, {"invocation": "CTLINV", "end": 8})
+        pf.set_inhibit("another")
+        self.assertEqual(self.hook("success", "exited", 8), 0)
+        self.assertNotIn("confirmed", pf.read_json(pf.EVERYDAY_RUN))
+
+    def test_ended_well_only_for_a_confirmed_own_refusal_or_yield(self):
+        good = {"nonce": "N", "end": 8, "ending": 8, "confirmed": True, "reason": "r"}
+        self.hw.ovr = True
+        with mock.patch.object(pf, "writers_quiet", lambda: True):
+            for rec, ok in ((good, True), (dict(good, end=5, ending=5), True), (dict(good, nonce="M"), False), (dict(good, end=3, ending=3), False),
+                            (dict(good, end=0, ending=0), False), (dict(good, end=4), False), (dict(good, confirmed=None), False),
+                            ({"nonce": "N", "end": None}, False), (dict(good, end=None, confirmed=None), False)):
+                with self.subTest(rec):
+                    pf.write_json_atomic(pf.EVERYDAY_RUN, rec)
+                    self.assertEqual(pf.ended_well(self.hw, "N") is not None, ok)
+            pf.write_json_atomic(pf.EVERYDAY_RUN, good)
+            self.hw.fan = 1900
+            self.assertIsNone(pf.ended_well(self.hw, "N"))
+            self.hw.fan = None
+            pf.set_inhibit("x")
+            self.assertIsNone(pf.ended_well(self.hw, "N"))
+            pf.remove(pf.INHIBIT)
+        with mock.patch.object(pf, "writers_quiet", lambda: False):
+            self.assertIsNone(pf.ended_well(self.hw, "N"))
 
     def test_the_hook_confirms_a_yield_and_only_then_is_it_shown(self):
         self.assertEqual(self.run_to_the_end(96), pf.EXIT_YIELD)
@@ -1652,7 +1754,8 @@ class TestEveryday(FakeTime):
                  (run, ("success", "exited", 0), True),  # a stop signal that overtook a fault
                  (dict(run, end=8), ("signal", "killed", "KILL"), True), (dict(run, end=8), ("success", "exited", 0), True),
                  (dict(run, end=0), ("timeout", "exited", 0), True), (dict(run, end=0), ("success", "exited", 0), False),
-                 (dict(run, end=8), ("success", "exited", 8), False), (run, ("exit-code", "exited", pf.EXIT_REFUSED), False),
+                 (dict(run, end=8), ("success", "exited", 8), False),
+                 (run, ("exit-code", "exited", pf.EXIT_REFUSED), True), (dict(run, end=pf.EXIT_REFUSED), ("exit-code", "exited", pf.EXIT_REFUSED), False),
                  (dict(run, invocation="OTHER"), ("signal", "killed", "KILL"), False),  # a test run: as in revision 13
                  (None, ("signal", "killed", "KILL"), False), ("broken", ("success", "exited", 0), True)]
         for rec, how, inhibited in cases:
@@ -1676,6 +1779,8 @@ class TestEveryday(FakeTime):
 
         def end(*a):
             seen.append(pf.read_json(pf.STATUS))
+            rec = pf.read_json(pf.EVERYDAY_RUN)  # `resume` waits for this end instead of aborting it
+            self.assertEqual((rec["end"], rec["ending"], rec["nonce"]), (None, pf.EXIT_YIELD, "n"))
             self.clock.t += 20  # the recovery takes longer than a record stays fresh
             with mock.patch("builtins.print") as p:
                 pf.show_status()
@@ -1708,8 +1813,7 @@ class TestEverydayGuard(FakeTime):
         self.aborts = []
 
         def fake_abort(reason):
-            due = pf.read_json(pf.COOL_DUE)["by"] if os.path.exists(pf.COOL_DUE) else None
-            self.aborts.append((self.clock.t, reason, due))
+            self.aborts.append((self.clock.t, reason, self.g.due()))
             return 4
         self.c0 = everyday_cfg()
         self.g = pf.Guard(self.c0, self.hw, fake_abort)
@@ -1869,16 +1973,63 @@ class TestEverydayGuard(FakeTime):
                 rec = pf.guard_record(self.g, "ME", 50, 1900)
                 self.assertEqual((self.g.emergency, rec["healthy"], rec["full_speed"], self.disarm()), (None, False, False, False))
 
-    def disarm(self, **kw):
-        return pf.may_disarm(self.g, dict({"invocation": "ME", "wall": time.time(), "pid": os.getpid()}, **kw), "ME")
+    def disarm(self, held=True, **kw):
+        pf.write_json_atomic(pf.DISARM, dict({"invocation": "ME", "nonce": "N"}, **kw))
+        with mock.patch.object(pf, "lock_held", lambda path: held and path == pf.ADMISSION):
+            taken = pf.take_disarm(self.g, "ME")
+        self.assertEqual((os.path.exists(pf.DISARM), os.path.exists(pf.DISARM_USED)), (not taken, taken))
+        pf.remove(pf.DISARM_USED)
+        return taken
 
     def test_disarm_needs_a_live_request_and_no_control(self):
         self.assertTrue(self.disarm())
-        for bad in ({"invocation": "OTHER"}, {"wall": time.time() - 200}, {"pid": 0}):
-            self.assertFalse(self.disarm(**bad))
+        self.assertFalse(self.disarm(invocation="OTHER"))
+        self.assertFalse(self.disarm(held=False))  # its writer died
         self.curve()
         self.assertTrue(self.g.healthy)
         self.assertFalse(self.disarm())
+
+    def test_a_hot_guard_at_full_speed_declines_and_goes_on(self):
+        """Review 33, 264."""
+        self.hw.temp_c = 86
+        self.run_g()
+        self.assertFalse(self.disarm())
+        self.hw.temp_c = 60
+        self.run_g(3)
+        self.assertEqual((self.g.emergency, self.disarm()), (None, True))
+
+    def test_the_guard_watches_itself(self):
+        """Review 33, 258: when its own caps are due, whatever tick() is doing."""
+        t = self.clock.t
+        self.assertEqual((self.g.due(), self.g.self_due()), (None, t + 15))  # a hung observation
+        self.run_g()
+        self.assertEqual(self.g.self_due(), t + 16)
+        self.hw.fan = 1900
+        self.run_g()
+        lost = self.clock.t
+        self.assertEqual((self.g.due(), pf.guard_record(self.g, "ME", 50, 1900)["caps_due"]), (lost + 30, lost + 30))
+        self.run_g(4)
+        self.assertEqual(self.g.self_due(), self.clock.t + 15)
+        self.g.heat_since = self.clock.t - 20
+        self.assertEqual(self.g.self_due(), self.clock.t + 12)  # not acted on 2 s after it was due
+        self.g.acting = True
+        self.assertEqual(self.g.self_due(), float("inf"))  # the abort has its own
+
+    def test_the_stop_hook_of_a_dead_guard_keeps_its_time(self):
+        self.hw.fan = 1900
+        self.run_g(2)
+        pf.write_json_atomic(pf.GUARD_STATUS, pf.guard_record(self.g, "ME", 50, 1900))
+        for inv, by in (("ME", self.clock.t + 29), ("OTHER", None)):
+            with mock.patch.dict(os.environ, INVOCATION_ID=inv):
+                self.assertEqual(pf.guard_left_due(), by)
+
+    def test_an_abort_that_only_failed_on_the_units_does_not_leave_caps_due(self):
+        self.curve()
+        self.hw.temp_c = 90
+        self.run_g(31)
+        self.assertIsNotNone(self.g.emergency)
+        self.assertFalse(self.g.resolved)
+        self.assertIsNone(self.g.due())
 
     def test_an_override_unreadable_for_long_is_an_emergency(self):
         self.hw.fail["get_ovr"] = OSError("x")
@@ -2009,38 +2160,71 @@ class TestEverydayTogether(FakeTime):
 
 
 class TestCapFallback(Base):
+    def real(self):
+        pf.clock, pf.sleep = time.monotonic, lambda s: time.sleep(0.01)
+        pf.CapFallback.threaded = True
+
     def test_a_blocked_fan_driver_does_not_hold_up_the_caps(self):
         """Review 32, 243: real time and threads; the fan-speed read returns only once the caps were written."""
-        done = threading.Event()
-        pf.clock, pf.sleep = time.monotonic, lambda s: time.sleep(0.01)
-        pf.write_json_atomic(pf.COOL_DUE, {"by": time.monotonic() + 0.3})
+        self.real()
+        done, during = threading.Event(), []
         self.hw.ovr, self.hw.cap_power = True, lambda: done.set() or True
-        during = []
 
         def blocked():
             during.append(done.wait(5))
             return 5600
         self.hw.fan = blocked
-        self.assertTrue(pf.recover(self.hw))
+        with mock.patch.multiple(pf, FULL_VERIFY_S=0.3, kill_units=lambda *a, **k: True, writers_active=lambda **k: [],
+                                 writer_jobs=lambda **k: [], busy_cgroups=lambda **k: []):
+            self.assertEqual(pf.abort("x", hw=self.hw), pf.EXIT_UNVERIFIED)
         self.assertTrue(during[0])
         self.assertIn("30 W power limits applied", pf.read(pf.INHIBIT))
 
-    def test_the_time_limit_outlives_the_process_and_ends_with_verified_cooling(self):
+    def test_blocked_caps_do_not_hold_up_the_recovery(self):
+        """Review 33, 261: due at once, and the power limit write never returns."""
+        self.real()
+        never = threading.Event()
+        self.addCleanup(never.set)
+        self.hw.cap_power = lambda: never.wait(20)
+        with mock.patch.multiple(pf, kill_units=lambda *a, **k: True, writers_active=lambda **k: [], writer_jobs=lambda **k: [],
+                                 busy_cgroups=lambda **k: []):
+            t0 = time.monotonic()
+            self.assertEqual(pf.abort("x", hw=self.hw, by=t0), pf.EXIT_UNVERIFIED)
+        self.assertTrue(self.hw.ovr)
+        self.assertLess(time.monotonic() - t0, 5)
+
+    def test_without_a_thread_protection_and_caps_still_happen(self):
+        pf.CapFallback.threaded = True
+        self.hw.fan = 1900
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertFalse(pf.recover(self.hw))
+        self.assertTrue(self.hw.ovr)
+        self.assertEqual(self.hw.events.count(("cap_power",)), 1)
+
+    def test_a_guard_that_sees_full_speed_holds_the_caps_off(self):
+        """Review 33, 260: the guard has three readings, the recovery is one short at its 30 s."""
         t0 = self.clock.t
-        self.assertEqual(pf.cooling_due(), t0 + 30)
-        self.clock.t += 20
-        self.assertEqual(pf.cooling_due(), t0 + 30)  # the stop hook of a killed process
-        self.assertEqual(pf.cooling_due(t0 + 5), t0 + 5)
-        self.clock.t += 200
-        self.assertEqual(pf.cooling_due(), self.clock.t + 30)  # an old failure
-        self.hw.ovr = True
-        self.assertTrue(pf.recover(self.hw))
-        self.assertFalse(os.path.exists(pf.COOL_DUE))
+        self.hw.fan = lambda: 5600 if self.clock.t >= t0 + 29 else 1900
+        for full, caps in ((True, 0), (False, 1)):
+            with self.subTest(full):
+                self.clock.t = t0
+                self.hw.events.clear()
+                with mock.patch.object(pf, "guard_sees_full_speed", lambda: full), mock.patch.object(pf, "FULL_VERIFY_S", 30), \
+                        mock.patch.object(pf, "protect", lambda hw: self.clock.sleep(2) or hw.set_ovr(True) or {"release_ok": True}):
+                    self.assertEqual(pf.recover(self.hw), full)
+                self.assertEqual(self.hw.events.count(("cap_power",)), caps)
+
+    def test_only_a_fresh_guard_record_counts(self):
+        with mock.patch.object(pf, "pid_alive", lambda pid: True):
+            for rec, seen in (({"full_speed": True}, True), ({"full_speed": False}, False), ({"full_speed": True, "mono": 1.0}, False)):
+                pf.write_json_atomic(pf.GUARD_STATUS, dict({"pid": 1, "mono": time.monotonic()}, **rec))
+                self.assertEqual(pf.guard_sees_full_speed(), seen)
 
     def test_unverified_caps_are_tried_again(self):
         results = [False, True]
         self.hw.fan, self.hw.cap_power = 1900, lambda: results.pop(0)
-        self.assertFalse(pf.recover(self.hw))
+        with mock.patch.object(pf, "protect", lambda hw: self.clock.sleep(2) or {"release_ok": True}):
+            self.assertFalse(pf.recover(self.hw))
         self.assertEqual(results, [])
         self.assertIn("NOT VERIFIED", pf.read(pf.INHIBIT))
         self.assertIn("limits applied", pf.read(pf.INHIBIT))
@@ -2917,32 +3101,50 @@ class TestResume(Base):
 
     def test_a_guard_of_another_configuration_refuses_before_the_start(self):
         pf.load_config = lambda: cfg(require_guard=True)
-        with mock.patch.object(pf, "guard_healthy", lambda inv=None: True):
-            pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True})
+        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True, pid_alive=lambda pid: True):
+            pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True, "pid": 1, "mono": time.monotonic()})
             with self.assertRaisesRegex(pf.Refuse, "another configuration"):
                 pf.resume(self.hw)
             self.assertEqual((self.calls, self.aborted), ([], []))
             pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": False})
             pf.write_json_atomic(pf.DISARM, {"nonce": "left by a killed guard-disarm"})
+            self.hw.temp_c = 50
             pf.curve_verified = lambda nonce, wait_s=5: not os.path.exists(pf.DISARM)
             self.assertEqual(pf.resume(self.hw), 0)
 
     def test_disarm_checks_full_speed_once_nobody_watches(self):
         self.hw.ovr = True
+        pf.systemctl = lambda *a, **kw: subprocess.CompletedProcess(
+            a, 0, "ActiveState=active\nInvocationID=GUARDINV\n" if a[0] == "show" else "inactive\n", "")
 
-        def fake(*a, **kw):
-            if a[0] == "stop":
-                d = pf.read_json(pf.DISARM)
-                self.assertEqual(d["pid"], os.getpid())
-                pf.write_json_atomic(pf.DISARM_ACK, d)
+        def nap(s):
+            self.clock.t += s
+            if guard == "takes it" and os.path.exists(pf.DISARM):  # and its stop hook runs
+                os.replace(pf.DISARM, pf.DISARM_USED)
                 self.hw.fan = after
-            return subprocess.CompletedProcess(a, 0, "ActiveState=active\nInvocationID=GUARDINV\n" if a[0] == "show" else "inactive\n", "")
-        pf.systemctl = fake
-        with mock.patch.multiple(pf, writers_quiet=lambda **k: True, guard_healthy=lambda inv=None: True):
-            for after, rc, caps in ((5600, 0, 0), (1900, pf.EXIT_UNVERIFIED, 1)):
-                self.hw.fan = None
-                self.assertEqual(pf.guard_disarm(self.hw), rc)
-                self.assertEqual(self.hw.events.count(("cap_power",)), caps)
+                with mock.patch.dict(os.environ, INVOCATION_ID="GUARDINV"), mock.patch.object(pf, "sleep", self.clock.sleep):
+                    acks.append(pf.guard_ack(self.hw))
+        with mock.patch.multiple(pf, writers_quiet=lambda **k: True, guard_healthy=lambda inv=None: True, sleep=nap):
+            for guard, after, ack, rc in (("takes it", 5600, [0], 0), ("takes it", 1900, [1], pf.EXIT_ERROR), ("declines", None, [], None)):
+                with self.subTest(guard=guard, after=after):
+                    self.hw.fan, acks = None, []
+                    if rc is None:
+                        with self.assertRaisesRegex(pf.Refuse, "the guard goes on"):
+                            pf.guard_disarm(self.hw)
+                    else:
+                        self.assertEqual(pf.guard_disarm(self.hw), rc)
+                    self.assertEqual((acks, os.path.exists(pf.DISARM)), (ack, False))
+
+    def test_a_start_that_ended_well_by_itself_is_not_aborted(self):
+        """Review 33, 265."""
+        self.start = lambda: subprocess.CompletedProcess([], 1, "", "")
+        pf.curve_verified = lambda nonce, wait_s=5: False
+        pf.load_config = lambda: everyday_cfg()
+        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True):
+            for rec, rc, aborts in (({"end": 5, "reason": "CPU at 68C"}, 5, 0), (None, pf.EXIT_ERROR, 1)):
+                self.aborted.clear()
+                with mock.patch.object(pf, "ended_well", lambda hw, nonce: rec):
+                    self.assertEqual((pf.resume(self.hw), len(self.aborted)), (rc, aborts))
 
     def test_unverified_start_aborts_and_verified_does_not(self):
         pf.curve_verified = lambda nonce, wait_s=5: False
@@ -3025,6 +3227,17 @@ class TestAbortCaps(Base):
             self.assertEqual(pf.abort("x", hw=self.hw), pf.EXIT_UNVERIFIED)
         self.assertEqual(len(at), 1)
         self.assertLessEqual(at[0] - t0, 31)
+
+    def test_cooling_lost_again_during_an_abort(self):
+        """Review 33, 257: full speed at first, 1,900 RPM from 4 s on, the units hang all the 60 s."""
+        t0, at = self.clock.t, []
+        self.hw.ovr, self.hw.fan = True, lambda: 5600 if self.clock.t < t0 + 4 else 1900
+        self.hw.cap_power = lambda: at.append(self.clock.t) or True
+        with mock.patch.multiple(pf, kill_units=lambda *a, **k: True, writer_jobs=lambda **k: [], busy_cgroups=lambda **k: [],
+                                 writers_active=lambda **k: ["prox-fan.service"]):
+            self.assertEqual(pf.abort("x", hw=self.hw), pf.EXIT_UNVERIFIED)
+        self.assertEqual(len(at), 1)
+        self.assertLessEqual(at[0] - t0, 35)
 
     def test_no_caps_when_the_fan_is_fast_and_only_the_units_hang(self):
         self.hw.ovr = True

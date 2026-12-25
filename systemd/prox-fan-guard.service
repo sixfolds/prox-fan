@@ -13,8 +13,8 @@ WatchdogSec=20
 # Longer than the 30 s an everyday guard gives full speed to appear.
 TimeoutStartSec=45
 TimeoutAbortSec=10
-# A clean exit 0 only follows `prox-fan guard-disarm` for this invocation; only then is the disarm
-# acknowledged. Any other end (or a failed acknowledgement) aborts the test.
+# A clean exit 0 only follows `prox-fan guard-disarm` for this invocation; only then, and with full speed verified once
+# more, is the disarm acknowledged. Any other end, `systemctl stop` included, or a failed acknowledgement aborts.
 ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && /usr/local/sbin/prox-fan guard-ack || /usr/local/sbin/prox-fan abort "guard ended: $$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS"'
 TimeoutStopSec=150
 Restart=no

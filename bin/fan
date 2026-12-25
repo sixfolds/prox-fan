@@ -86,9 +86,9 @@ def watts(hw):
 
 
 def live(path, inv):
-    """The status record, only if the unit's current invocation wrote it within the last seconds."""
+    """The status record, only if the unit's current invocation wrote it within the last seconds (or is ending)."""
     rec = pf.read_json(path)
-    return rec if inv is not None and rec["invocation"] == inv and pf.fresh(rec) else None
+    return rec if pf.current(rec, inv) else None
 
 
 def status(hw=None):
@@ -110,7 +110,7 @@ def status(hw=None):
             control = "off; " + {True: "the BIOS override holds the fan at full speed",
                                  False: "the BIOS runs the fan", None: "BIOS override unreadable"}[ovr]
             y = attempt(lambda: pf.read_json(pf.EVERYDAY_RUN))
-            if y and y.get("confirmed") is True:  # never a reason whose recovery was not verified
+            if y and y.get("confirmed") is True and y.get("end") == pf.EXIT_YIELD:  # never a reason whose recovery was not verified
                 control += f"\n             since heat at {y.get('time')} UTC ({y.get('reason')}); `fan on` turns it on again"
         elif ctl is None:
             control = "STALE: running, but not reporting"
@@ -185,6 +185,16 @@ def save(raw):
         pf.remove(new)
 
 
+def curve_on(cfg, units):
+    """The everyday curve runs verified, with its own guard, and nothing is queued to change that; judged from one record."""
+    a = pf.systemctl("is-active", "prox-fan.service")
+    if (a is None or a.stdout.strip() != "active" or any(u.startswith("prox-fan") and u.endswith("(queued)") for u in units)
+            or not cfg["heat_yields"] or pf.load_ok() != 0 or pf.other_guard(cfg)):
+        return False
+    s = attempt(lambda: live(pf.STATUS, pf.unit_invocation("prox-fan.service")))
+    return s is not None and s.get("mode") == "curve" and s.get("valid") is True and s.get("policy") == pf.policy(cfg)
+
+
 def turn_on(hw):
     if os.path.exists(pf.INHIBIT):
         raise ValueError("blocked until reviewed; `fan` shows the reason")
@@ -194,8 +204,7 @@ def turn_on(hw):
     with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
         cfg = pf.load_config(pf.CONF)
         if any(u.startswith("prox-fan.service") for u in units):
-            if (cfg["heat_yields"] and pf.load_ok() == 0
-                    and attempt(lambda: pf.read_json(pf.STATUS)["policy"]) == pf.policy(cfg)):
+            if curve_on(cfg, units):
                 print("The fan curve is already on.")
                 return 0
             raise ValueError("prox-fan is running, but not as the verified everyday curve; `fan` shows the state")
@@ -223,7 +232,10 @@ def turn_on(hw):
         if pf.clock() >= end:
             raise ValueError("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
-    if pf._resume(hw) != 0:
+    rc = pf._resume(hw)
+    if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
+        raise ValueError(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
+    if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
     print("The fan curve is on.")
     return 0
@@ -238,7 +250,11 @@ def turn_off(hw):
         if r is None or r.returncode != 0:
             raise ValueError("the curve did not stop cleanly; the guard stays on")
     if any(u.startswith("prox-fan-guard.service") for u in units):
-        if pf._guard_disarm(hw) != 0:  # verifies full speed itself
+        try:
+            rc = pf._guard_disarm(hw)  # verifies full speed itself
+        except pf.Refuse as e:
+            raise ValueError(f"the curve is off, but the guard stays on ({e}); `fan off` again later")
+        if rc != 0:
             raise ValueError("the guard did not end cleanly; `fan` shows the state")
     elif not pf.writers_quiet() or not pf.recover(hw):
         raise ValueError("full speed is NOT verified; `fan` shows the state")
