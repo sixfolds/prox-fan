@@ -2,15 +2,15 @@
 
 Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test runs until a review approves.
 
-## Where it stands (2026-12-24)
+## Where it stands (2026-12-25)
 
-- **Installed on the host:** revision 11, stopped and blocked. The BIOS override holds the fan at full speed (about
+- **Installed on the host:** revision 12, stopped and blocked. The BIOS override holds the fan at full speed (about
   5,600 RPM); nothing of this project is running.
-- **Revision 12** (control rebuilt on the fan's real behaviour: a state is a direction, not a speed) is approved for one
-  supervised session: review 28, APPROVE WITH CONDITIONS, commit b76cdcf18c05c6b6a9eb827ac93776f7b87a7af6, session manifest sha256
-  d762ca62c01248e94a5ced2decb18265bea67d98aaf4bcc50e06b95b5db9c5d7. It has not run on the hardware and waits for the operator's yes.
-- **After the session, before unattended use** (review 28): the deadline check at the end of every cycle, startup included
-  (219); the wave and exact-orbit cases in the simulation (217, 218); a stricter check of the exploratory cases (220).
+- **Revision 12** (control rebuilt on the fan's real behaviour: a state is a direction, not a speed) ran its supervised session:
+  30 min of curve control without a fault, but T6 failed one of its limits (below).
+- **Revision 13** (one-second temperature blips no longer surge the fan; review 28's 219 and 220) is written and tested offline.
+  It has not run on the hardware: it needs a review, then the operator's separate yes.
+- **Still open from review 28, before unattended use:** the wave and exact-orbit cases in the simulation (217, 218).
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.
@@ -18,13 +18,27 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   separate from the reviewed files: the 24-file session manifest and the preflight hash are unchanged. 18 tests,
   passing with revisions 10 and 11. Installed on the host 2026-12-24 with the
   operator's yes; `fan` and `fan settings` read the real hardware correctly with revision 10 (reviews 22-24). No `fan set` until the supervised session is complete.
-- **Offline results (review 27 fixes):** 176 controller tests, 21 session helper tests, 141 script fixture
+- **Offline results (revision 13):** 182 controller tests, 21 session helper tests, 141 script fixture
   checks, all passing on the workstation (19 POSIX-only controller tests skipped there) and in CI on Linux with
   no test skipped. T0 on the host requires exactly these
   totals. The earlier intermittent workstation failures were the fake guard record ageing in real time; fixed in
   the fixture.
 
 ## Hardware test history
+
+Revision 12, supervised session 2026-12-25 00:56-01:50 UTC (30 W caps, the workstation VM busy):
+
+| Step | Result |
+|---|---|
+| T0 on the host, session start | PASS: 24 hashes, 176/21/141 tests, no skips; caps, guard and watcher verified |
+| T6 curve, 30 min | FAIL on one limit: 30 s swing p95 1,045 RPM (limit 600). Within limits: median swing 88.5 RPM (300), worst 5-min tracking 5.9 % (15 %). No fault; recovery verified |
+| T7, T8 | not run (a T6 FAIL skips them) |
+| T9 close, first run | STOP before any power change: the package cooled 3.1 C in the stability window (limit 2.0 C either way) |
+| T9 close, second run (review 29, operator's yes) | PASS: drift 1.0 C; stock power 41-88 C over 5 min, full fan; limits and configuration restored; curve control inhibited |
+
+Finding: eight single one-second readings of 70-74 C, with 50-56 C before and after, each triggered thermal priority and surged the
+fan by about 1,000 RPM. Every window over 600 RPM contains or follows one; all others are at most 431. Revision 13 asks for two in a row.
+No attended listening was recorded.
 
 Revision 11, supervised session 2026-12-24 12:49-13:07 UTC (30 W caps, the workstation VM running):
 
@@ -64,10 +78,10 @@ Worst rolling 5-min tracking error, feedback P + I 30 s vs none: 52 C 11.5 % vs 
 70 C hot limit in every variant. Review 15: the 30 s swing median may still exceed 300 RPM at 60-63 C, so T6
 is a real qualification attempt that may fail.
 
-## Fan-model simulation (revision 12, session settings)
+## Fan-model simulation (revision 13, session settings)
 
 Fifteen fans (the response fitted to the records and a plain ramp, each with variations) at ten plateaus from 44 to 69 C,
-a 62-68 C wave and two assumed heat loops: 195 of 195 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
+a 62-68 C wave, a replay of the temperatures recorded in the revision 12 T6 and two assumed heat loops: 210 of 210 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
 at most 170 RPM (limit 300), p95 at most 524 (limit 600). The heat loops are illustrations, not predictions. An
 exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: thermal priority must surge the fan. `session-r11/rampsim.py`.
 
@@ -95,6 +109,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 26 | CHANGES REQUIRED | revision 12's first draft: its speed estimate mistimed the fan and could swing for ever; shortfall ratio, combined reading deadline, tests, session records |
 | 27 | CHANGES REQUIRED | estimate confirmed; the fan sinks near the top and would be stepped up for ever; deadline, late writes, T8d record, slow-SMM check |
 | 28 | APPROVE WITH CONDITIONS | supervised revision 12 session may be put to the operator; three P2 and two P3, none blocking |
+| 29 | APPROVE WITH CONDITIONS | close script after the T9 stop; hashes checked before anything is sourced; needed the operator's yes |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions
@@ -105,5 +120,5 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 
 ## Next
 
-1. The supervised session (needs the operator's separate yes and the review 21 entry conditions): start, T6 (30 min, attended listening), T8a-d, T7, T9.
+1. The supervised session (revision 13; needs a review and the operator's separate yes): start, T6 (30 min, attended listening), T8a-d, T7, T9.
 2. Results recorded here.

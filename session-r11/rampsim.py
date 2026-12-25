@@ -3,7 +3,7 @@ fitted to T6's records ("recorded", valid at 1,950-3,530 RPM) and a plain ramp w
 Fixed targets come from fixed temperatures; "loop" closes an assumed heat loop at 30 W (T6: 2,577 RPM held 66.9 C; full
 speed about 47 C; "cool loop": 5 C less, as at the close of T6r11; assumed 60 s time constant) with 1.7 C of reading noise, as measured around T6's trend.
 Run from the prox-fan folder: py -3 session-r11/rampsim.py"""
-import math, random, statistics as st, sys
+import json, math, os, random, statistics as st, sys
 sys.path.insert(0, "tests")
 import test_prox_fan as T
 
@@ -14,7 +14,8 @@ SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 2200], [70, 4017]], 
 FANS = {"identified": {}, "25 % slower": {"up": 250, "down": 250}, "25 % faster": {"up": 420, "down": 420},
         "up 23 % over down": {"up": 370, "down": 300}, "down 23 % over up": {"up": 300, "down": 370},
         "lag 2 s": {"lag": 2}, "lag 5 s": {"lag": 5}, "rate jitter 15 % per tick": {"jit": 0.15}, "drifts up 40 RPM/s under 2,000": {"low": 40}}
-TEMPS = (44, 48, 52, 58, 64, 65, 66, 67, 68, 69, "62-68 wave", "60, 70 for 5 s (exploratory)", "loop", "cool loop")
+TEMPS = (44, 48, 52, 58, 64, 65, 66, 67, 68, 69, "62-68 wave", "T6 r12 replay", "60, 70 for 5 s (exploratory)", "loop", "cool loop")
+REPLAY = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures/t6r12-temps.json")))  # every reading of T6, 2026-12-25: eight 1 s blips to 70-74 C
 RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, end drift 20": {"drift": 20}, "recorded, 10 % slower": {"scale": 0.9},
             "recorded, 10 % faster": {"scale": 1.1}, "recorded, 20 % faster": {"scale": 1.2}}
 
@@ -54,6 +55,8 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
                 s.hw.temp_c = min(temp, 55 + n // 5)  # from the 55 C gate up to a plateau, 1 C every 5 s
             elif temp == "62-68 wave":  # across the start and end of the high band, 5 min period
                 s.hw.temp_c = float(round(65 + 3 * math.sin(n * math.tau / 300)))
+            elif temp == "T6 r12 replay":  # as recorded, whatever the fan does
+                s.hw.temp_c = float(REPLAY[min(n, len(REPLAY) - 1)])
             elif temp == "60, 70 for 5 s (exploratory)":  # thermal priority every 2 min: it must surge, so no T6 pass is expected
                 s.hw.temp_c = 70.0 if n % 120 >= 115 else 60.0
             try:
@@ -63,6 +66,7 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
             eq = (42 if temp == "cool loop" else 47) + 20 * ((1 / max(1000, f.r) - 1 / 5600) / (1 / 2577 - 1 / 5600)) ** 0.8
             heat[0] += (eq - heat[0]) / 60
             if c.verified:
+                assert not c.th_high or (c.cur_state, c.demand) == (2, 4017), "thermal priority without the top state"
                 rec.append((s.hw.firmware_rpm(), c.target, c.th_high, c.temp))
         y, g = [r[0] for r in rec], [r[1] for r in rec]
         worst = max(abs(sum(y[i - 300:i]) - sum(g[i - 300:i])) / sum(g[i - 300:i]) for i in range(300, len(rec) + 1))

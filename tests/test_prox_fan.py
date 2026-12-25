@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _loader = importlib.machinery.SourceFileLoader("prox_fan", os.path.join(HERE, "..", "bin", "prox-fan"))
@@ -811,7 +812,7 @@ class TestRevision12(Base):
 
 class TestRevision11(Base):
     def test_thermal_entry_during_reassertion_writes_the_top_state_directly(self):
-        c, _ = TestCurve.run_steady(self, 40, 100)  # target at the low level: state 1
+        c, _ = TestCurve.run_steady(self, 40, 100, thermal_enter_n=1)  # target at the low level: state 1
         self.assertEqual(c.cur_state, 1)
         self.hw.temp_c = 71
         c.manual_at = -1e9  # reassertion due this cycle
@@ -822,8 +823,8 @@ class TestRevision11(Base):
 
     def test_thermal_state_is_kept_on_invalid_cycles(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
-        self.hw.temp_c, self.hw.fail["rpm"] = 71, OSError("blip")  # a hot reading in an invalid cycle
-        self.tick(c)
+        self.hw.temp_c, self.hw.fail["rpm"] = 71, OSError("blip")  # hot readings in invalid cycles
+        self.tick(c, 2)
         self.assertFalse(c.valid)
         self.assertTrue(c.th_high)
         del self.hw.fail["rpm"]
@@ -1006,7 +1007,7 @@ class TestRevision11(Base):
     def test_thermal_release_is_timed_on_the_temperature_reading(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c = 71
-        self.tick(c)
+        self.tick(c, 2)
         self.hw.temp_c = 66
         self.tick(c, 4)  # low readings at 0..3 s
         real = self.hw.rpm
@@ -1024,7 +1025,7 @@ class TestRevision11(Base):
     def test_thermal_release_restarts_after_a_missed_cycle(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c = 71
-        self.tick(c)
+        self.tick(c, 2)
         self.hw.temp_c = 66
         self.tick(c, 2)
         self.clock.t += 3  # a stalled loop: no observation for 4 s
@@ -1038,7 +1039,7 @@ class TestRevision11(Base):
     def test_thermal_entry_on_an_invalid_cycle(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c, self.hw.fail["rpm"] = 71, OSError("blip")
-        self.tick(c)
+        self.tick(c, 2)
         self.assertEqual((c.th_high, c.valid), (True, False))
 
     def test_start_rechecks_readings_under_the_lock(self):
@@ -1055,7 +1056,7 @@ class TestRevision11(Base):
     def test_thermal_priority_holds_top_then_releases(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c = 71
-        self.tick(c)
+        self.tick(c, 2)
         self.assertTrue(c.th_high)
         self.assertEqual(c.cur_state, 2)
         self.hw.temp_c = 68  # under high, above release: stays high
@@ -1076,7 +1077,7 @@ class TestRevision11(Base):
     def test_thermal_priority_restarts_its_release_timer(self):
         c, _ = TestCurve.run_steady(self, 60, 100)
         self.hw.temp_c = 70
-        self.tick(c)
+        self.tick(c, 2)
         self.hw.temp_c = 66
         self.tick(c, 4)
         self.hw.temp_c = 69
@@ -1214,10 +1215,78 @@ class TestRevision11(Base):
 
     def test_config_checks(self):
         for kw in ({"thermal_release_c": 70, "thermal_high_c": 70}, {"cycle_log": 1}, {"ramp_rpm_s": 100},
-                   {"modulation": "sigma_delta"}, {"tick_s": 0.5}):
+                   {"modulation": "sigma_delta"}, {"tick_s": 0.5}, {"thermal_enter_n": 0}, {"thermal_enter_n": 1.5}):
             with self.subTest(kw=kw):
                 with self.assertRaises(ValueError):
                     cfg(**kw)
+
+
+class TestRevision13(Base):
+    """T6 of revision 12: eight single 1 s readings of 70-74 C each surged the fan by about 1,000 RPM."""
+
+    def test_one_hot_reading_is_not_thermal_priority(self):
+        c, _ = TestCurve.run_steady(self, 55, 100)
+        for _ in range(10):  # alternating: never two in a row
+            for t in (74, 55):
+                self.hw.temp_c = t
+                self.tick(c)
+                self.assertFalse(c.th_high)
+
+    def test_two_in_a_row_are(self):
+        c, _ = TestCurve.run_steady(self, 55, 100)
+        self.hw.temp_c = 70
+        self.tick(c)
+        self.assertFalse(c.th_high)
+        self.tick(c)
+        self.assertEqual((c.th_high, c.cur_state), (True, 2))
+
+    def test_a_gap_or_an_unreadable_temperature_restarts_the_count(self):
+        for how in ("gap", "unreadable"):
+            with self.subTest(how=how):
+                self.tearDown()
+                self.setUp()
+                c, _ = TestCurve.run_steady(self, 55, 100)
+                self.hw.temp_c = 71
+                self.tick(c)
+                if how == "gap":
+                    self.clock.t += 2
+                else:
+                    self.hw.fail["temp"] = OSError("blip")
+                    self.tick(c)
+                    self.hw.fail.clear()
+                self.tick(c)
+                self.assertFalse(c.th_high)
+                self.tick(c)
+                self.assertTrue(c.th_high)
+
+    def test_one_critical_reading_still_faults_at_once(self):
+        c, _ = TestCurve.run_steady(self, 55, 100)
+        self.hw.temp_c = c.cfg["crit_c"]
+        with self.assertRaises(pf.Fault):
+            self.tick(c)
+
+    def test_a_stall_after_verification_publishes_no_valid_record(self):
+        """Review 28, 219: the log written on success blocks past the observation deadlines."""
+        c, real = self.started(), pf.log
+
+        def slow_log(msg):
+            real(msg)
+            if "verified" in msg:
+                self.clock.t += 6
+        with mock.patch.object(pf, "log", slow_log), self.assertRaises(pf.Fault):
+            self.tick(c, 60)
+        self.assertTrue(c.verified)
+
+    def test_a_stall_in_a_failed_reassertion_recheck_is_a_fault(self):
+        c, _ = TestCurve.run_steady(self, 60, 100)
+        c.manual_at = -1e9  # reassertion due
+
+        def write(fn):
+            self.clock.t += 6
+            c.valid = False
+            return False
+        with mock.patch.object(c, "_write", write), self.assertRaises(pf.Fault):
+            self.tick(c)
 
 
 class TestFaults(Base):

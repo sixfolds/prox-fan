@@ -61,7 +61,8 @@ supervised() {  # the watcher fresh and no inhibit (operator or watcher abort)
   [ ! -e $I ] || die "inhibit present (kept in $I)"  # read only after the protective writes: review_inhibit
 }
 
-capped_stability() {  # 300 s by the monotonic clock, a sample every 10 s; first and last minute means within 2.0 C
+capped_stability() {  # 180 s to settle (r12 session: residual test heat cooled 3.1 C), then 300 s by the monotonic
+  # clock; a sample with every check each 10 s throughout; first and last minute means of the 300 s within 2.0 C
   local t f now t0 el fs=0 fn=0 ls=0 ln=0
   t0=$(uptime_cs) || die "clock unreadable"
   while :; do
@@ -69,8 +70,8 @@ capped_stability() {  # 300 s by the monotonic clock, a sample every 10 s; first
     t=$(pkg) || die "temperature unreadable"; f=$(fan) || die "fan unreadable"; now=$(uptime_cs) || die "clock unreadable"
     [ "$(cat $O)" = Enabled ] && [ $f -ge $FULL_RPM ] || die "full speed lost (${f} RPM)"
     [ $t -lt 80 ] || die "package ${t}C at the test caps"
-    el=$((now - t0))
-    [ $el -lt 6000 ] && { fs=$((fs + t)); fn=$((fn + 1)); }
+    el=$((now - t0 - 18000))
+    [ $el -ge 0 ] && [ $el -lt 6000 ] && { fs=$((fs + t)); fn=$((fn + 1)); }
     [ $el -ge 24000 ] && { ls=$((ls + t)); ln=$((ln + 1)); }
     [ $el -ge 30000 ] && break
     nap 10
@@ -138,7 +139,7 @@ main() {
   num "$STOCK_STOP_C" && [ $STOCK_STOP_C -ge 80 ] && [ $STOCK_STOP_C -le 99 ] || die "STOCK_STOP_C '$STOCK_STOP_C' not 80-99"
   close_control
   review_inhibit || die "inhibit present at close"
-  echo "5 min at the test caps and full speed"; capped_stability
+  echo "3 min to settle, then 5 min at the test caps and full speed"; capped_stability
   prox-fan guard-disarm; local rc=$?; echo "guard-disarm exit $rc"; [ $rc = 0 ] || die "guard-disarm exit $rc"
   systemctl show prox-fan-guard -p ActiveState -p Result --no-pager
   cp -p $E/r11-pre-config.json $CFG && cmp -s $E/r11-pre-config.json $CFG || die "pre-session config not restored"

@@ -50,7 +50,14 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   `shortfall_ratio` of it, is not a fault: at the session's 0.75 up to 25 % fewer RPM than asked (0.6 by default: 40 %)
   is left to the temperature limits, which do not depend on it. Stuck at the firmware's 1,910 RPM it is found only while
   more than about 2,550 RPM is asked (about 50 C on the session curve).
-- **Unchanged:** thermal priority, hot, critical, floor, reading timeouts, write-safety, recovery, guard, probe and
+- **Revision 13** (after the revision 12 session; the only controller changes):
+  - **Thermal priority needs `thermal_enter_n` 2 consecutive readings** at or above `thermal_high_c` (an unreadable temperature, a
+    lower reading or a gap over 2.5 ticks restarts the count). In T6 eight single 1 s readings of 70-74 C, each with 50-56 C on both
+    sides, surged the fan by about 1,000 RPM and alone caused the p95 failure (1,045 RPM; without the windows they touch, 431 at
+    most). Real heat takes priority one second later; the curve, `hot_c`, `crit_c` (one reading), the guard and recovery are unchanged.
+  - The final deadline check runs after every normal return of a cycle, startup verification included (review 28, 219).
+  - T9 settles for 3 min, with every check running, before its unchanged 5 min stability window (limit 2.0 C).
+- **Unchanged since revision 11:** hot, critical, floor, reading timeouts, write-safety, recovery, guard, probe and
   calibration code; the driver; the units. T6 criteria unchanged.
 - **Session curve:** a straight line 45 C 2,200 RPM to 70 C 4,017 RPM with `ema_tau_s` 30, in place of the steep
   65-70 C segment, which turned 1.7 C of reading noise into large target movement. The low end is 2,200 because the fan
@@ -58,7 +65,9 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   1,910 at idle. A quieter low end would need its own qualification.
 - **Simulation** (`session-r11/rampsim.py`, the real controller class, results in `rampsim-results.txt`): fifteen fans
   (the fitted response with +/-10 %, +20 % rate and end drift of 20 and 30 RPM/s; a plain ramp with rate, skew, lag, jitter and
-  drift variations) at ten plateaus from 44 to 69 C, a 62-68 C wave and two heat loops: all 195 within the T6 limits. One
+  drift variations) at ten plateaus from 44 to 69 C, a 62-68 C wave, the temperatures recorded in the revision 12 T6 and two heat
+  loops: all 210 within the T6 limits. The replay with the old single-reading rule gives p95 1,072 RPM (measured: 1,045), with the
+  new rule 55; it takes the temperatures as recorded, whatever the simulated fan does. One
   exploratory case, 60 C with 5 s at 70 C every 2 min, mostly exceeds them (medians up to 470 RPM): thermal priority must surge
   the fan each time. If the host does that at 30 W, T6 fails. The heat loops are
   illustrations only: assumed time constant, no power input, one noise seed; they do not predict the host's temperature.
@@ -83,7 +92,7 @@ to log `workers started <n>` once every worker exists):
   superseded by the session simulation below) (`fb_int_s` 0 restores proportional only). The modulator integrates the
   previous demand against the commanded level and uses the current demand for both candidates; the published
   `target_rpm` stays the original curve target.
-- **Thermal priority** (spec 4): at raw temperature >= `thermal_high_c` 70 the top state at once, modulation
+- **Thermal priority** (spec 4; two readings since revision 13): at raw temperature >= `thermal_high_c` 70 the top state at once, modulation
   error and integral cleared, held until <= `thermal_release_c` 67 for `thermal_release_s` 5 s. hot_c, crit_c,
   the guard and recovery are unchanged and independent of it.
 - **Write safety** (spec 5, r10 finding 130): observation ages are checked again inside the hardware lock
@@ -446,7 +455,7 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   45 -> 2,200, 70 -> 4,017, `ema_tau_s` 30; `require_guard`, `start_max_c` 65, `hot_c` 70 for 10 s,
   `crit_c` 80, guard abort 85 C and rise rule from 75 C, `guard_max_w` 35, ramp 345 RPM/s with a 220 hold band and
   3,650 high band, `tick_s` 1, shortfall 0.75 for 20 s, combined validity 5 s,
-  thermal 70/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
+  thermal 70 (2 readings)/67/5 s, cycle log on); fresh guard: recorded invocation, live MainPID, record under 3 s old, 35 W
   policy, current energy; the watcher started and its invocation recorded. The 24 files (controller, tests,
   install.sh and its DKMS input manifest, the five units, the session scripts and fixtures) are checked against the manifest exactly (no
   extra, no missing, `--strict`); the three test sets run with no skip (the helper tests from their own folder,

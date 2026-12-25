@@ -22,7 +22,7 @@ tail -1 $E/T0r11-unittest.txt; tail -1 $E/T0r11-r11py.txt; tail -1 $E/T0r11-scri
 grep -q skipped $E/T0r11-unittest.txt $E/T0r11-r11py.txt; rc=$?; [ $rc = 1 ] || die "tests skipped on prox (or the check failed: $rc)"
 grep -Eqx '([0-9]+) of \1 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixture summary"
 # the exact totals of the reviewed revision (CI and the workstation ran the same files)
-grep -Eq '^Ran 176 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 176 run, all OK"
+grep -Eq '^Ran 182 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 182 run, all OK"
 grep -Eq '^Ran 21 tests in ' $E/T0r11-r11py.txt && grep -qx OK $E/T0r11-r11py.txt || die "helper tests: not 21 run, all OK"
 grep -qx '141 of 141 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixtures: not 141 of 141"
 cmp -s $E/T2b-rapl-pre-write.json $R/fixtures/T2b-rapl-pre-write.json || die "T2b record differs from the reviewed copy"
@@ -43,7 +43,7 @@ prox-fan validate || die "validate (qualify) before the session"
 # the configuration before this session, kept once, restored exactly by T9r11
 if [ -e $E/r11-pre-config.json ]; then cmp -s $E/r11-pre-config.json /etc/prox-fan.json || die "config differs from the kept pre-session copy"
 else cp -p /etc/prox-fan.json $E/r11-pre-config.json && cmp -s $E/r11-pre-config.json /etc/prox-fan.json || die "keep pre-session config"; fi
-review_inhibit 'revision 11 T6 fault - curve control blocked pending review' || die "inhibit review"
+review_inhibit 'revision 12 T6 smoothness fail - curve control blocked pending review' || die "inhibit review"
 bash $R/caps.sh $CAP_W > $E/caps-30-r11.log 2>&1 || { tail -3 $E/caps-30-r11.log; die "caps"; }
 caps_ok || die "caps not 30/30 W as recorded after caps.sh"
 python3 - <<'PY' || die "session configuration"
@@ -51,7 +51,7 @@ import json
 c = json.load(open("/etc/prox-fan.json"))
 c.update(curve=[[45, 2200], [70, 4017]], ema_tau_s=30, require_guard=True, start_max_c=65, hot_c=70,
          hot_hold_s=10, crit_c=80, guard_abort_c=85, guard_rise_min_c=75, guard_max_w=35, modulation="ramp",
-         ramp_rpm_s=345, ramp_hold_rpm=220, ramp_high_rpm=3650, shortfall_ratio=0.75, shortfall_s=20, valid_timeout_s=5, thermal_high_c=70, thermal_release_c=67,
+         ramp_rpm_s=345, ramp_hold_rpm=220, ramp_high_rpm=3650, shortfall_ratio=0.75, shortfall_s=20, valid_timeout_s=5, thermal_high_c=70, thermal_enter_n=2, thermal_release_c=67,
          thermal_release_s=5, cycle_log=True)
 open("/etc/prox-fan.json", "w").write(json.dumps(c) + "\n")
 print(json.dumps(c))

@@ -583,7 +583,7 @@ check "capped period passes (exit 0)" [ $cr = 0 ]
 check "capped period ran 300 s" grep -q "last-minute mean 500 dC, 30[0-9] s" $FX/out
 teardown
 setup; touch $FX/fake/hb.live $FX/fake/guard.live
-printf '#!/bin/bash\n[ $1 -ge 524000 ] && echo 53000 > %s/sys/class/hwmon/hwmon0/temp1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
+printf '#!/bin/bash\n[ $1 -ge 542000 ] && echo 53000 > %s/sys/class/hwmon/hwmon0/temp1_input; exit 0\n' $FX > $FX/fake/on_sleep; chmod +x $FX/fake/on_sleep
 T9 capped_stability; cr=$?
 check "capped period drifting 3 C fails" [ $cr = 1 ]
 check "drift reported" grep -q "not stable at the test caps" $FX/out

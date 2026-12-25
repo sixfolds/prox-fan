@@ -6,8 +6,8 @@ target RPM from a curve. Revision 12: on this machine a state is not a speed but
 state 2 is commanded and down while state 1 is, about 345 RPM each second, and alternating the two holds any speed
 between the calibrated ends. So each tick takes the speed the fan is heading for (the measured speed plus what the
 last commands have still to do) and commands the state that brings it nearest the target (or, in step mode, holds one
-end, with hysteresis). At or above thermal_high_c
-the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
+end, with hysteresis). After thermal_enter_n consecutive
+readings at or above thermal_high_c the top state is held at once. It has one operating state. Every end of it, a stop, heat at or above hot_c, FanCtrlOvrd turned
 on by anyone, or any fault, goes to the one safe state: highest state and EC automatic control (only if prox-fan
 may hold manual control), then FanCtrlOvrd Enabled, verified. Faults also write the inhibit file. Only
 `prox-fan resume` (an operator) starts curve control again, through the service.
@@ -129,7 +129,8 @@ DEFAULTS = {
     "guard_min_rpm": 700,
     "guard_min_rpm_s": 5,
     "guard_max_w": None,            # package power limit for the guard (test T7), null = off
-    "thermal_high_c": 70,           # thermal priority (revision 11): at or above, state 2 at once
+    "thermal_high_c": 70,           # thermal priority (revision 11): state 2 at once after
+    "thermal_enter_n": 2,           # this many consecutive readings at or above it (one 1 s turbo blip is not heat: T6 r12)
     "thermal_release_c": 67,        # high is held until at or under this for thermal_release_s
     "thermal_release_s": 5,
     "cycle_log": True,              # append every controller record to CYCLES
@@ -150,6 +151,7 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "valid_timeout_s": (3, 30, False), "ramp_rpm_s": (200, 600, False), "ramp_hold_rpm": (0, 1000, False),
     "ramp_high_rpm": (1000, 10000, False),
     "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
+    "thermal_enter_n": (1, 5, True),
 }
 RAMP_PENDING = (0.736, 0.183, 0.026)  # share of ramp_rpm_s still to come from the state held 0-1, 1-2, 2-3 s ago (T6 fit)
 CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
@@ -888,6 +890,7 @@ class Controller:
         self.target = self.demand = None  # RPM: the curve target, and what the fan is asked for now
         self.idx, self.transitions = 1, 0
         self.th_high, self.th_low_since, self.th_low_last = False, None, None
+        self.th_hot_n, self.th_hot_at = 0, None
         self.cur_state = self.pos = self.exp_ramp = self.exp_ema = None
         self.writes = [(-math.inf, 1)]  # successful state changes: (time, +1 state 2 / -1 state 1), newest last
         self.high_band = False
@@ -977,8 +980,10 @@ class Controller:
 
     def step(self):
         self._cycle()
+        done = clock()
+        self._check_ages(done)  # every normal return: a blocking write or log must not leave stale observations behind a valid record
         if self.valid:
-            self.valid_at = clock()  # only here, after every deadline check of the cycle
+            self.valid_at = done  # only here, after every deadline check of the cycle
 
     def _cycle(self):
         now = clock()
@@ -1006,7 +1011,6 @@ class Controller:
             if st != self.cur_state:
                 self._changed(st)
         self._modulate(dt)
-        self._check_ages(clock())  # a blocking write must not leave stale observations behind a valid record
 
     def _write(self, fn):
         """An operating write after the locked re-check. If FanCtrlOvrd cannot be read at that moment the cycle
@@ -1161,16 +1165,22 @@ class Controller:
             self._changed(state)
 
     def _thermal(self, now=None):
-        """Raw temperature at or above thermal_high_c sets high; it clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
+        """thermal_enter_n consecutive raw readings at or above thermal_high_c set high (an unreadable temperature, a lower
+        reading or a gap over 2.5 ticks restarts the count); it clears only after thermal_release_s at or under thermal_release_c, timed on the readings themselves
         (temp_ok_at): an unreadable temperature, a higher reading or a gap over 2.5 ticks restarts it.
         Independent of hot_c, crit_c and the guard, which all still apply."""
         c, t, at = self.cfg, self.temp, self.temp_ok_at
+        if t is None or t < c["thermal_high_c"]:
+            self.th_hot_n = 0
         if t is None:
             self.th_low_since = None
         elif t >= c["thermal_high_c"]:
-            if not self.th_high:
+            self.th_low_since = None
+            follows = self.th_hot_n and at - self.th_hot_at <= 2.5 * c["tick_s"]
+            self.th_hot_n, self.th_hot_at = self.th_hot_n + 1 if follows else 1, at
+            if not self.th_high and self.th_hot_n >= c["thermal_enter_n"]:
                 log(f"thermal priority: {t:.0f}C, top state")
-            self.th_high, self.th_low_since = True, None
+                self.th_high = True
         elif self.th_high:
             if t <= c["thermal_release_c"]:
                 if self.th_low_since is None or at - self.th_low_last > 2.5 * c["tick_s"]:
