@@ -4,14 +4,15 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 
 ## Where it stands (2026-12-25)
 
-- **Installed on the host:** revision 12, stopped and blocked. The BIOS override holds the fan at full speed (about
+- **Installed on the host:** revision 13, stopped and disabled at boot. The BIOS override holds the fan at full speed (about
   5,600 RPM); nothing of this project is running.
 - **Revision 12** (control rebuilt on the fan's real behaviour: a state is a direction, not a speed) ran its supervised session:
   30 min of curve control without a fault, but T6 failed one of its limits (below).
-- **Revision 13** (one-second temperature blips no longer surge the fan; review 28's 219 and 220) is written and tested offline.
-  Review 30: APPROVE WITH CONDITIONS for one supervised session, commit 3667511c5fba9f14b45d498dce1c497edd584000, session manifest
-  sha256 965992474849fe01258c62001ee81e97d96f150d75009022ff484ac582e954a8. It has not run on the hardware and waits for the operator's
-  separate yes. T6 can still fail: about three real two-second heat spikes in 30 min are enough.
+- **Revision 13** (one-second temperature blips no longer surge the fan) passed every numerical and functional check of its supervised
+  session at 30 W (below). **T6 stays provisional until the operator's attended listening is recorded.**
+  Review 30 approved it for that one session: commit 3667511c5fba9f14b45d498dce1c497edd584000, session manifest
+  sha256 965992474849fe01258c62001ee81e97d96f150d75009022ff484ac582e954a8. That approval is used up.
+- **Not qualified:** curve control at stock power (65/175 W), and unattended use. The session ran the curve only under the 30 W caps.
 - **Still open, before unattended use:** the wave and exact-orbit cases in the simulation (217, 218), a test of heat alternating
   around 70 C (222), T9's last-minute window bound (223).
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
@@ -28,6 +29,19 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   the fixture.
 
 ## Hardware test history
+
+Revision 13, supervised session 2026-12-25 03:25-04:31 UTC (30 W caps, the workstation VM running, light load):
+
+| Step | Result |
+|---|---|
+| T0 on the host, session start | PASS: 24 hashes, 182/21/141 tests, no skips; caps, guard and watcher verified |
+| T6 curve, 30 min | PASS, provisional (listening not yet recorded): 30 s swing median 59 RPM (limit 300), p95 246 (600), worst 5-min tracking 3.5 % (15 %); 40-74 C, mean fan 2,809 RPM; no fault, no slow SMM call |
+| T8a-d failure tests | PASS: SIGKILL, SIGSTOP (watchdog), clean stop, broken config; full speed and recovery verified every time |
+| T7 load 4/8/16 threads | PASS: peak 57/58/57 C at 30.5 W or less; curve control verified throughout |
+| T9 close, first run | PASS: drift 0.4 C; stock power 37-62 C over 5 min (light load), full fan; limits and configuration restored |
+
+Finding: T6 saw six single one-second readings of 70-74 C, none consecutive. None triggered thermal priority; revision 12 would have
+surged the fan on each. No two-second heat spike occurred, so thermal priority itself was not exercised on the hardware in this session.
 
 Revision 12, supervised session 2026-12-25 00:56-01:50 UTC (30 W caps, the workstation VM busy):
 
@@ -124,5 +138,6 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 
 ## Next
 
-1. The supervised session (revision 13; needs the operator's separate yes): start, T6 (30 min, attended listening), T8a-d, T7, T9.
-2. Results recorded here.
+1. Record the operator's attended listening for the revision 13 T6.
+2. Fix 217, 218, 222 and 223.
+3. Design curve control for stock power and unattended use, then a review, then a supervised session with the operator's own yes.
