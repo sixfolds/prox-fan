@@ -132,6 +132,8 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 29 | APPROVE WITH CONDITIONS | close script after the T9 stop; hashes checked before anything is sourced; needed the operator's yes |
 | 30 | APPROVE WITH CONDITIONS | supervised revision 13 session may be put to the operator; two P2 and three P3, none blocking |
 | 31 | DESIGN AGREED WITH CHANGES | stock-power design: seven P1, all as changes to make; 217, 218, 223 closed, 222 needed a stricter test |
+| 32-35 | CHANGES REQUIRED | revision 14's everyday code: guard deadlines, proof of a yield, late readings; 288-295 left open for unattended use |
+| 36 | APPROVED WITH CHANGES | revision 14's code for planning a session; wrote the requirements of the stock-power session |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions
@@ -143,5 +145,5 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Review of the everyday code, then its session scripts, then a supervised session at stock power with the operator's own yes.
+2. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
 3. The operator's choice whether the curve should also return by itself after heat. Unattended use comes after that.

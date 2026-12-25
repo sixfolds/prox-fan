@@ -206,6 +206,41 @@ that knows stock power, stays to the end and has its own caps; `fan on`; idle on
 ended by the load protection, or fault; for a yield: status 8 confirmed, full speed within 30 s, no inhibit, stock power unchanged, no return by itself, then `fan on` after cooling; SIGKILL (now leaves an inhibit), watchdog, clean stop, loss of the
 guard; the caps path shown separately at full cooling; `fan off`. `session-r11/lib.sh` has a shell function named `fan`: new scripts must call the command by its path.
 
+## Stock-power session (`session-r14/`; written and tested offline; needs its review and the operator's own yes)
+
+One supervised session that runs the revision 14 curve at 65/175 W, after the requirements of review 36. Nothing continues by itself: every
+step is one command of the operator, run on the host as the unit `s14-step`.
+
+**The protection does not depend on the product.** `protect.py` has its own readings, judgement and 30 W caps; it uses `bin/prox-fan` only for paths,
+record formats, killing test loads, the inhibit and as the command `prox-fan abort`.
+
+| Process | What it does | When it dies or hangs |
+|---|---|---|
+| `s14-watch` (`Type=notify`, watchdog 10 s) | reads temperature, fan, override, power limits, critical status, systemd, VM 100 and the host about once a second, each in its own thread; judges; trips; caps | its stop hook and the keeper both abort and cap |
+| `s14-keeper` (the same) | watches the watcher; reads the fan and the temperature only while something is owed; caps | its stop hook and the watcher both abort and cap |
+| stop hooks | any end but an acknowledged retirement: kill loads, inhibit, abort, stay up to 150 s until the cooling or the caps are verified | the other process |
+
+- **What is owed is a file.** Every end or loss of control writes `duty/*.json` with a deadline of 30 s from the first evidence. Only three
+  full-speed readings (at least 4,500 RPM, each followed by Enabled) complete by then meet it; heat may also be answered by 5 s below 85 C. A missed deadline
+  means 30 W caps, retried every 3 s in new threads until verified in sysfs and the MSR. A late recovery is met only with the caps verified too.
+- **Heat never lowers power.** At established full speed the temperature is only recorded. Caps follow an unverified fan or power state, never a temperature.
+- **Trip limits.** Temperature unreadable 3 s; fan speed 5 s; override 3 s under the curve, 10 s otherwise; power state or systemd 6 s; fan stopped (two
+  readings), under 800 RPM for 3 s, under 75 % of the expected speed for 20 s; full speed lost for 5 s or the override Disabled; no valid cycle for 5 s; no guard record for
+  5 s (15 s without the curve); 85 C for 15 s under the curve; critical status; an inhibit ignored for 5 s; watcher or keeper silent for 6 s.
+- **Stops without a trip** (curve and load end normally, full speed): attendance silent for 15 s, VM 100's guest agent silent for 25 s, under 2 GiB free, or
+  the VM's CPU pressure above 20 % in three samples. Not obeyed within 15 s: a trip. `review` clears it when the cause is gone.
+- **Stock power comes back only by the operator's `restore`**: PL2 first, then PL1, everything compared with the record; any failure puts both caps back.
+
+**Steps**: `enter`, `baseline`, `prove watch|keeper|retire|link`, `capdemo`, `restore`, `on`, `t6`, `listen`, `load 4`, `load 16`, `fault kill|stall|stop|guard`, `review`,
+`close` or `abandon`. Each refuses until the ones before it have passed; a failed T6 is not undone by a repeat. A load stage passes by completing at stock power
+or by a yield whose recorded reason is confirmed by measurements. The session is PASS only with every step passed, a yield seen under load and the manual
+return after it; otherwise it closes as INCOMPLETE.
+
+**Offline tests.** `test_protect.py` and `test_steps.py` (56, no skips on Linux, also as root); `test_units.py` runs the real units with their
+watchdogs and stop hooks under systemd on a throwaway CI machine with fake hardware files (20 checks); `.github/breakages.py` puts in 68 deliberate faults one at a time and each must
+be caught. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first, in that
+order, before the curve is started.
+
 ## 1. Research findings (unchanged)
 
 | Path | Finding | Usable? |
