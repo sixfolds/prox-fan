@@ -2990,7 +2990,7 @@ class TestAdmission(Base):
     def test_resume_and_disarm_exclude_each_other(self):
         with pf.admission():
             for fn in (pf.resume, pf.guard_disarm):
-                with self.assertRaisesRegex(pf.Refuse, "another resume"):
+                with self.assertRaisesRegex(pf.Refuse, "another start or stop"):
                     fn(self.hw)
         self.assertEqual(self.hw.writes(), [])
 
