@@ -1,5 +1,6 @@
 """A fake prox for the offline tests: sysfs, records and a package limit register that follows the limit files. Never used on prox."""
 import os
+import time
 
 W = 1_000_000
 PRE = {"sys/class/hwmon/hwmon0/name": "coretemp", "sys/class/hwmon/hwmon0/temp1_input": "50000", "sys/class/hwmon/hwmon1/name": "dell_smm",
@@ -42,7 +43,11 @@ def limit_file(root, i, zone=0):
 
 
 def limits(root):
-    return [int(open(limit_file(root, i)).read()) // W for i in (0, 1)]
+    while True:
+        try:
+            return [int(open(limit_file(root, i)).read()) // W for i in (0, 1)]
+        except ValueError:  # between truncation and write, which sysfs does not have
+            time.sleep(0.01)
 
 
 def register(root):

@@ -496,6 +496,12 @@ class CapperTest(Base):
         self.assertIn("260000000", open(fixture.limit_file(self.root, 2)).read())  # nor PL4
         self.assertEqual(open(fixture.limit_file(self.root, 0, 1)).read().strip(), "0")  # nor a zone that is off
 
+    def test_a_zone_that_is_off_is_left_alone(self):
+        f = fixture.limit_file(self.root, 0, 1)
+        fixture.put(self.root, os.path.relpath(f, self.root), 90000000)
+        self.c.attempt("why")
+        self.assertEqual((fixture.limits(self.root), open(f).read().strip()), ([30, 30], "90000000"))
+
     def test_never_raises_a_limit(self):
         fixture.put(self.root, os.path.relpath(fixture.limit_file(self.root, 0), self.root), 15000000)
         self.c.attempt("why")

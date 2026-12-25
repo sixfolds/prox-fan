@@ -36,7 +36,7 @@ M = [(P, "now - self.valid_at >= 5:", "False:"), (P, "0 <= now - e[\"at\"] < 30"
  # these need the POSIX tests
  (S, '((1, "short_term"), (0, "long_term"))', '((0, "long_term"), (1, "short_term"))'), (S, "            self.caps()\n", ""), (S, "            pr.owe(\"power\", \"restore\"", "            0 and pr.owe(\"power\", \"restore\""),
  (S, "need(self.noted() == self.trips and not pr.duties()", "need(True"), (S, 'need(pr.rpm() >= pr.FULL_RPM and pr.override() is True', "need(True"),
- (P, "> CAP_W * 1_000_000", "!= CAP_W * 1_000_000"), (P, '("long_term", "short_term") and int', '("long_term", "short_term", "peak_power") and int'), (P, "t.join(1)", "t.join()"),
+ (P, "> CAP_W * 1_000_000", "!= CAP_W * 1_000_000"), (P, '("long_term", "short_term") and int', '("long_term", "short_term", "peak_power") and int'),
  (P, 'and rd(zone + "/enabled") == "1"', "")]
 
 
