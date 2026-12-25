@@ -1,4 +1,4 @@
-# prox-fan: scope of work (revision 12)
+# prox-fan: scope of work (revision 13)
 
 Host: prox, Dell OptiPlex Micro Plus 7010, i9-13900, BIOS 1.37.0, PVE 9.3, kernel 7.0.14-33-pve,
 systemd 257.13, python3 3.13, Secure Boot disabled, stock `dell_smm_hwmon` srcversion 8458A40D2AFB98EBD7A8045.
@@ -54,7 +54,8 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   - **Thermal priority needs `thermal_enter_n` 2 consecutive readings** at or above `thermal_high_c` (an unreadable temperature, a
     lower reading or a gap over 2.5 ticks restarts the count). In T6 eight single 1 s readings of 70-74 C, each with 50-56 C on both
     sides, surged the fan by about 1,000 RPM and alone caused the p95 failure (1,045 RPM; without the windows they touch, 431 at
-    most). Real heat takes priority one second later; the curve, `hot_c`, `crit_c` (one reading), the guard and recovery are unchanged.
+    most). Heat over consecutive readings takes priority one second later; heat alternating just over and
+    under 70 C does not take it, and only the curve speeds the fan up (from 55 C the top state after about 35 s; review 30, 222). The curve, `hot_c`, `crit_c` (one reading), the guard and recovery are unchanged.
   - The final deadline check runs after every normal return of a cycle, startup verification included (review 28, 219).
   - T9 settles for 3 min, with every check running, before its unchanged 5 min stability window (limit 2.0 C).
 - **Unchanged since revision 11:** hot, critical, floor, reading timeouts, write-safety, recovery, guard, probe and
@@ -68,7 +69,7 @@ verified, then a reviewed close (review 25): T9 PASS, stock power restored, curv
   drift variations) at ten plateaus from 44 to 69 C, a 62-68 C wave, the temperatures recorded in the revision 12 T6 and two heat
   loops: all 210 within the T6 limits. The replay with the old single-reading rule gives p95 1,072 RPM (measured: 1,045), with the
   new rule 55; it takes the temperatures as recorded, whatever the simulated fan does. One
-  exploratory case, 60 C with 5 s at 70 C every 2 min, mostly exceeds them (medians up to 470 RPM): thermal priority must surge
+  exploratory case, 60 C with 5 s at 70 C every 2 min, mostly exceeds them (medians up to 372 RPM): thermal priority must surge
   the fan each time. If the host does that at 30 W, T6 fails. The heat loops are
   illustrations only: assumed time constant, no power input, one noise seed; they do not predict the host's temperature.
   One extra step is 345-415 RPM peak to peak, so 30 s windows with a step exceed 300; T6 fails if 26 of the 50 have one (at 25 the two middle values decide).
@@ -433,7 +434,7 @@ the recorded power limits; keep the temporary limits if cooling is not verified.
 The run ends at full speed with curve control stopped and not enabled at boot. Unattended curve control, at full
 power and at boot, is a separate decision for the operator after these results.
 
-### 3a. Revision 12 session (scripts of revision 11; supervised, 30 W envelope; r12, r13, r14)
+### 3a. Revision 13 session (scripts of revision 11; supervised, 30 W envelope; r12, r13, r14)
 Same boot, kernel, driver and calibration as 2026-12-24 (T2d, T4a, T4b, T5 stand; `qualify()` must pass; no old
 experiment script is used). Scripts in `session-r11/` (copied to `/root/r11`, hashes in `SHA256SUMS.session`),
 sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan abort`; every stop aborts first.
@@ -477,7 +478,7 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   control and verified every recovery; the guard and the watcher are not disarmed or retired by it (a failed
   final `running_ok` can itself be the FAIL), so T9 must establish their continued health. The supervised close is then
   `t9r11.sh` alone: it takes the last controller invocation as recorded, requires it settled and no inhibit, holds
-  5 min at the 30/30 W caps and full speed, disarms the guard (its acknowledged retirement), restores the
+  3 min to settle and 5 min at the 30/30 W caps and full speed, disarms the guard (its acknowledged retirement), restores the
   pre-session configuration and the recorded power limits as verified above, observes stock power and retires the
   watcher through the acknowledged close. Any stop on that path (an unexpected inhibit, a recovery not verified, a
   guard emergency) is the abnormal stop: T9 runs `prox-fan abort`, the caps rule above applies, and the handback
@@ -498,7 +499,7 @@ sharing `lib.sh`: any exit that is not a pass or a reported stop runs `prox-fan 
   control verified is INCOMPLETE (exit 3, one retry); anything else stops. Peak package, peak power with its
   actual interval, and guard reading recorded.
 - **T9r11** (`t9r11.sh`): `STOCK_STOP_C` validated (80-99) first; stop (or take the last recorded invocation)
-  with recovery verified; ownership released, writers quiet, no inhibit; 300 s by the monotonic clock at 30 W and
+  with recovery verified; ownership released, writers quiet, no inhibit; 180 s to settle, then 300 s, by the monotonic clock at 30 W and
   full speed with caps, guard, watcher and no inhibit every sample (readable, under 80 C, last-minute mean within
   2.0 C of the first, in tenths); `guard-disarm` exit 0; pre-session config restored byte for byte, validate; the
   T2b and 0x1B2 records equal their reviewed copies; recorded limits checked (30-253 W, PL2 >= PL1, no_turbo as

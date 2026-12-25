@@ -9,13 +9,14 @@ import test_prox_fan as T
 
 pf = T.pf
 LEVELS = [[1, 1188], [2, 4017]]
-SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 2200], [70, 4017]], ema_tau_s=30, shortfall_ratio=0.75, thermal_high_c=70,
+SESSION = dict(levels=LEVELS, ec_auto_rpm=1910, curve=[[45, 2200], [70, 4017]], ema_tau_s=30, shortfall_ratio=0.75, thermal_high_c=70, thermal_enter_n=2,
                thermal_release_c=67, thermal_release_s=5, hot_c=70, hot_hold_s=10, crit_c=80, start_max_c=65)
 FANS = {"identified": {}, "25 % slower": {"up": 250, "down": 250}, "25 % faster": {"up": 420, "down": 420},
         "up 23 % over down": {"up": 370, "down": 300}, "down 23 % over up": {"up": 300, "down": 370},
         "lag 2 s": {"lag": 2}, "lag 5 s": {"lag": 5}, "rate jitter 15 % per tick": {"jit": 0.15}, "drifts up 40 RPM/s under 2,000": {"low": 40}}
 TEMPS = (44, 48, 52, 58, 64, 65, 66, 67, 68, 69, "62-68 wave", "T6 r12 replay", "60, 70 for 5 s (exploratory)", "loop", "cool loop")
 REPLAY = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures/t6r12-temps.json")))  # every reading of T6, 2026-12-25: eight 1 s blips to 70-74 C
+assert len(REPLAY) == 1806 and sum(t >= 70 for t in REPLAY) == 8 and not any(min(p) >= 70 for p in zip(REPLAY, REPLAY[1:])), "replay fixture"
 RECORDED = {"recorded": {}, "recorded, end drift 30": {"drift": 30}, "recorded, end drift 20": {"drift": 20}, "recorded, 10 % slower": {"scale": 0.9},
             "recorded, 10 % faster": {"scale": 1.1}, "recorded, 20 % faster": {"scale": 1.2}}
 
@@ -56,7 +57,7 @@ def run(temp, fan, secs=1800, cls=JitterFan, **over):
             elif temp == "62-68 wave":  # across the start and end of the high band, 5 min period
                 s.hw.temp_c = float(round(65 + 3 * math.sin(n * math.tau / 300)))
             elif temp == "T6 r12 replay":  # as recorded, whatever the fan does
-                s.hw.temp_c = float(REPLAY[min(n, len(REPLAY) - 1)])
+                s.hw.temp_c = float(REPLAY[n])
             elif temp == "60, 70 for 5 s (exploratory)":  # thermal priority every 2 min: it must surge, so no T6 pass is expected
                 s.hw.temp_c = 70.0 if n % 120 >= 115 else 60.0
             try:

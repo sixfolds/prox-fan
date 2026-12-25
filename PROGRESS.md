@@ -9,8 +9,11 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 - **Revision 12** (control rebuilt on the fan's real behaviour: a state is a direction, not a speed) ran its supervised session:
   30 min of curve control without a fault, but T6 failed one of its limits (below).
 - **Revision 13** (one-second temperature blips no longer surge the fan; review 28's 219 and 220) is written and tested offline.
-  It has not run on the hardware: it needs a review, then the operator's separate yes.
-- **Still open from review 28, before unattended use:** the wave and exact-orbit cases in the simulation (217, 218).
+  Review 30: APPROVE WITH CONDITIONS for one supervised session, commit 3667511c5fba9f14b45d498dce1c497edd584000, session manifest
+  sha256 965992474849fe01258c62001ee81e97d96f150d75009022ff484ac582e954a8. It has not run on the hardware and waits for the operator's
+  separate yes. T6 can still fail: about three real two-second heat spikes in 30 min are enough.
+- **Still open, before unattended use:** the wave and exact-orbit cases in the simulation (217, 218), a test of heat alternating
+  around 70 C (222), T9's last-minute window bound (223).
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.
@@ -34,7 +37,7 @@ Revision 12, supervised session 2026-12-25 00:56-01:50 UTC (30 W caps, the works
 | T6 curve, 30 min | FAIL on one limit: 30 s swing p95 1,045 RPM (limit 600). Within limits: median swing 88.5 RPM (300), worst 5-min tracking 5.9 % (15 %). No fault; recovery verified |
 | T7, T8 | not run (a T6 FAIL skips them) |
 | T9 close, first run | STOP before any power change: the package cooled 3.1 C in the stability window (limit 2.0 C either way) |
-| T9 close, second run (review 29, operator's yes) | PASS: drift 1.0 C; stock power 41-88 C over 5 min, full fan; limits and configuration restored; curve control inhibited |
+| T9 close, second run (review 29, operator's yes) | PASS: drift 1.0 C; stock power 41-88 C in T9's samples over 5 min (independent peak 90 C), full fan; limits and configuration restored; curve control inhibited |
 
 Finding: eight single one-second readings of 70-74 C, with 50-56 C before and after, each triggered thermal priority and surged the
 fan by about 1,000 RPM. Every window over 600 RPM contains or follows one; all others are at most 431. Revision 13 asks for two in a row.
@@ -81,7 +84,7 @@ is a real qualification attempt that may fail.
 ## Fan-model simulation (revision 13, session settings)
 
 Fifteen fans (the response fitted to the records and a plain ramp, each with variations) at ten plateaus from 44 to 69 C,
-a 62-68 C wave, a replay of the temperatures recorded in the revision 12 T6 and two assumed heat loops: 210 of 210 within the T6 limits; worst 5-min tracking 9.9 % (limit 15), 30 s swing median
+a 62-68 C wave, a replay of the temperatures recorded in the revision 12 T6 and two assumed heat loops: 210 of 210 within the T6 limits; worst 5-min tracking 10.1 % (limit 15), 30 s swing median
 at most 170 RPM (limit 300), p95 at most 524 (limit 600). The heat loops are illustrations, not predictions. An
 exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: thermal priority must surge the fan. `session-r11/rampsim.py`.
 
@@ -110,6 +113,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 27 | CHANGES REQUIRED | estimate confirmed; the fan sinks near the top and would be stepped up for ever; deadline, late writes, T8d record, slow-SMM check |
 | 28 | APPROVE WITH CONDITIONS | supervised revision 12 session may be put to the operator; three P2 and two P3, none blocking |
 | 29 | APPROVE WITH CONDITIONS | close script after the T9 stop; hashes checked before anything is sourced; needed the operator's yes |
+| 30 | APPROVE WITH CONDITIONS | supervised revision 13 session may be put to the operator; two P2 and three P3, none blocking |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions
@@ -120,5 +124,5 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 
 ## Next
 
-1. The supervised session (revision 13; needs a review and the operator's separate yes): start, T6 (30 min, attended listening), T8a-d, T7, T9.
+1. The supervised session (revision 13; needs the operator's separate yes): start, T6 (30 min, attended listening), T8a-d, T7, T9.
 2. Results recorded here.
