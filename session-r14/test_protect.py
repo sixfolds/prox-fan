@@ -1159,10 +1159,11 @@ class MonitorTest(Base):
         self.run_all(3, watch)
         s = pr.rj(pr.RUN + "/watcher.json")
         self.assertEqual(([k for k, t in s["at"].items() if t is None], s["energy_from"], s["energy_to"]), (["energy"], None, None))
-        w, watch = self.process(pr.watch, INV)
+        with mock.patch.object(pr, "Meter", lambda: lambda: (20.0, self.clock() - 1, self.clock() - 0.25, self.clock())):
+            w, watch = self.process(pr.watch, INV)
         self.run_all(3, watch)
         s = pr.rj(pr.RUN + "/watcher.json")
-        self.assertEqual((s["energy_to"] - s["energy_from"], s["at"]["energy"]), (1, s["energy_to"]))
+        self.assertEqual((s["energy_to"] - s["energy_from"], s["energy_to"] - s["at"]["energy"]), (1, 0.25))
 
     def test_both_take_note_of_a_restoration(self):
         w, watch = self.process(pr.watch, INV)

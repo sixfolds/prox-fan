@@ -247,9 +247,9 @@ with mock.patch.object(steps.os, "rename", and_another):
         steps.review([])
         ok("the later reason stopped the review", False)
     except steps.Stop:
-        ok("a reason that comes during a review stays in force", steps.reasons() == ["late"])
+        ok("a reason that comes during a review stays in force, and those it had taken are back", steps.reasons() == ["late", "a"] and os.path.exists(pr.pf.INHIBIT) and not pr.pf.late_inhibits())
 steps.reinstate(steps.D)
-ok("and the one that was taken is back", steps.reasons() == ["late", "a"] and not os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) and os.path.exists(steps.D + "/inhibit"))
+ok("putting them back twice changes nothing", steps.reasons() == ["late", "a"] and not os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) and os.path.exists(steps.D + "/inhibit"))
 for f in (pr.pf.INHIBIT, pr.RUN + "/expected.json", steps.D + "/inhibit"):
     os.remove(f)
 

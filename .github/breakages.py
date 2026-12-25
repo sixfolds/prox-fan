@@ -237,7 +237,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "if got != found or late:", "if got != found:"),
  (S, "(pf.INHIBIT, *pf.late_inhibits(), *files)", "(pf.INHIBIT, *files)"),
  (S, "    for f in late:\n        os.remove(f)", "    for f in pf.late_inhibits():\n        os.remove(f)"),
- (S, "        pf.write_sync(pf.INHIBIT, \"\\n\".join(lines) + \"\\n\")\n        need(", "        [pf.set_inhibit(x.split(\" \", 1)[1]) for x in reversed(lines)]\n        need(")]
+ (S, "gather(pf.INHIBIT + CLAIMED, f\"{of}/inhibit\")", "gather()")]
 
 RUNNER = """
 import io, json, sys, unittest
