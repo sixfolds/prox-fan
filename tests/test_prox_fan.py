@@ -1889,8 +1889,22 @@ class TestEveryday(FakeTime):
         self.assertFalse(os.path.exists(pf.INHIBIT))
         self.assertTrue(self.hw.ovr)
         self.assertEqual(pf.owner_state(), "released")
-        self.assertIn("critical 96C", pf.read_json(pf.EVERYDAY_RUN)["reason"])
+        rec = pf.read_json(pf.EVERYDAY_RUN)
+        self.assertIn("critical 96C", rec["reason"])
+        self.assertEqual({k: rec["last"][k] for k in ("temp_c", "valid", "mode", "nonce", "invocation")},
+                         {"temp_c": 96, "valid": True, "mode": "curve", "nonce": "n", "invocation": "CTLINV"})  # the reading that decided
         self.assertNotIn(("cap_power",), self.hw.events)  # heat alone never lowers power
+
+    def test_the_recovery_does_not_depend_on_the_last_observation(self):
+        real = pf.Controller.status
+
+        def status(ctl):
+            if os.path.exists(pf.STATUS) and pf.read_json(pf.STATUS)["mode"] == "ending":
+                raise RuntimeError
+            return real(ctl)
+        with mock.patch.object(pf.Controller, "status", status):
+            self.assertEqual(self.run_to_the_end(96), pf.EXIT_YIELD)
+        self.assertEqual((self.hw.ovr, pf.owner_state(), pf.read_json(pf.EVERYDAY_RUN)["last"]), (True, "released", None))
 
     def test_a_yield_without_full_speed_inhibits_and_caps(self):
         self.assertEqual(self.run_to_the_end(96, spun=False), pf.EXIT_UNVERIFIED)
@@ -3335,6 +3349,16 @@ class TestGuard(Base):
             with self.subTest(kw=kw):
                 put(**kw)
                 self.assertEqual(pf.load_ok(), 1)
+
+        def guard(**kw):
+            pf.write_json_atomic(pf.GUARD_STATUS, dict({"pid": os.getpid(), "mono": time.monotonic(), "healthy": False, "pending": True, "everyday": True,
+                                                        "emergency": None, "invocation": "GUARDINV"}, **kw))
+            put()
+            return pf.load_ok()
+        self.assertEqual(guard(), 0)  # everyday use: a reading of 86 C that is being answered ends no load
+        for kw in ({"everyday": False}, {"pending": False}, {"emergency": "x"}, {"invocation": "OLD"}, {"mono": time.monotonic() - 10}):
+            with self.subTest(guard=kw):
+                self.assertEqual(guard(**kw), 1)
 
 
 class TestResume(Base):

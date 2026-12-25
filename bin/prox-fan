@@ -1130,7 +1130,7 @@ class Controller:
         self.last_t = now
         self.temp = self.ema = self.rpm = self.meas_ema = None
         self.temp_ok_at = self.rpm_ok_at = self.ovr_ok_at = now
-        self.hot_since = self.floor_since = self.short_since = self.v_since = self.obs_mono = None
+        self.hot_since = self.floor_since = self.short_since = self.v_since = self.obs_mono = self.guard_asked = None
         self.zero_reads = 0
         self.verified = False
         self.target = self.demand = None  # RPM: the curve target, and what the fan is asked for now
@@ -1380,6 +1380,7 @@ class Controller:
                         raise Fault("the guard was silent")
                     self.guard_mono = max(self.guard_mono, g["mono"])
                     ask = "the guard saw heat without an answer" if g.get("yield_request") is True else None
+                    self.guard_asked = {k: g.get(k) for k in ("invocation", "mono", "temp_c", "yield_request", "policy")} if ask else None
         except (OSError, ValueError, KeyError, TypeError):
             pass
         if time.monotonic() - self.guard_mono >= GUARD_LOST_S:
@@ -1673,15 +1674,20 @@ def run():
     if cfg["heat_yields"]:  # the guard's 30 s start here
         write_status({"mode": "ending", "invocation": os.environ.get("INVOCATION_ID"), "pid": os.getpid(), "mono": time.monotonic(), "time": now_utc(),
                       "policy": policy(cfg), "nonce": nonce, "reason": reason})
+        last = None
+        try:  # the observation that ended it, which no cycle record has; the recovery must not depend on it
+            last = dict(ctl.status(), hot_since=ctl.hot_since, th_run_since=ctl.th_run_since, guard_asked=ctl.guard_asked)
+        except Exception as e:
+            log(f"no last observation: {e!r}")
         try:
-            record_run(nonce=nonce, end=None, ending=code, reason=reason)
+            record_run(nonce=nonce, end=None, ending=code, reason=reason, last=last)
         except OSError as e:
             log(f"cannot record this end: {e}")
     if not end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD)):
         code = EXIT_UNVERIFIED
     if cfg["heat_yields"]:
         try:
-            record_run(nonce=nonce, end=code, ending=code, reason=reason)
+            record_run(nonce=nonce, end=code, ending=code, reason=reason, last=last)
         except OSError as e:
             log(f"cannot record this end: {e}")
     return code
@@ -2528,10 +2534,13 @@ def load_ok():
         ginv, cinv = unit_invocation("prox-fan-guard.service"), unit_invocation("prox-fan.service")
         if ginv is None or cinv is None:
             return 1
-        s = read_json(STATUS)  # every record judged after the blocking manager calls
+        s, g = read_json(STATUS), read_json(GUARD_STATUS)  # every record judged after the blocking manager calls
+        # everyday use: heat being answered is no lost protection; the controller yields, or the guard acts, by its deadline
+        guarded = guard_healthy(ginv) or (g.get("everyday") is True and g.get("pending") is True and g.get("invocation") == ginv
+                                          and g.get("emergency") is None and fresh(g))
         ok = (cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"
               and s.get("valid") is True and s.get("ovr") is False and fresh(s)
-              and guard_healthy(ginv) and not os.path.exists(INHIBIT))
+              and guarded and not os.path.exists(INHIBIT))
         return 0 if ok else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1

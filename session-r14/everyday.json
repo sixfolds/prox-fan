@@ -1,0 +1,75 @@
+{
+ "config": {
+  "calib_abort_c": 85,
+  "calib_high_match": 0.15,
+  "calib_max_start_c": 60,
+  "calib_min_separation_rpm": 300,
+  "calib_settle_s": 20,
+  "crit_c": 95,
+  "curve": [
+   [
+    45,
+    2200
+   ],
+   [
+    70,
+    4017
+   ]
+  ],
+  "cycle_log": true,
+  "ec_auto_rpm": 1910,
+  "ema_tau_s": 30,
+  "floor_s": 3,
+  "guard_abort_c": 85,
+  "guard_max_w": null,
+  "guard_min_rpm": 700,
+  "guard_min_rpm_s": 5,
+  "guard_rise_c_s": 3.0,
+  "guard_rise_min_c": 75,
+  "handback_s": 60,
+  "handback_tolerance": 0.3,
+  "heat_yields": true,
+  "high_confirm_s": 20,
+  "hot_c": 80,
+  "hot_hold_s": 10,
+  "levels": [
+   [
+    1,
+    1188
+   ],
+   [
+    2,
+    4017
+   ]
+  ],
+  "manual_verify_s": 15,
+  "min_safe_rpm": 800,
+  "modulation": "ramp",
+  "ovr_timeout_s": 3,
+  "probe_hold_s": 20,
+  "qualified_fan_control": 2,
+  "qualified_kernel": "7.0.14-33-pve",
+  "qualified_srcversion": "75382D657E888C1546A3278",
+  "ramp_high_rpm": 3650,
+  "ramp_hold_rpm": 220,
+  "ramp_rpm_s": 345,
+  "reassert_manual_s": 30,
+  "require_guard": true,
+  "rpm_timeout_s": 5,
+  "shortfall_ratio": 0.75,
+  "shortfall_s": 20,
+  "slew_down_rpm_s": 50,
+  "slew_up_rpm_s": 500,
+  "start_max_c": 65,
+  "step_hyst_rpm": 100,
+  "temp_timeout_s": 3,
+  "thermal_enter_n": 2,
+  "thermal_high_c": 70,
+  "thermal_release_c": 67,
+  "thermal_release_s": 5,
+  "tick_s": 1.0,
+  "valid_timeout_s": 5,
+  "zero_rpm_reads": 2
+ },
+ "policy": "da6aa502d16d3bc7"
+}

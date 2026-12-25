@@ -11,11 +11,14 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 if os.environ.get("CI") != "true" or os.geteuid() != 0 or os.path.exists("/etc/pve") or os.path.exists("/usr/local/sbin/prox-fan"):
     sys.exit("only in CI, as root")
 ROOT = tempfile.mkdtemp(prefix="s14-")
 open(ROOT + "/.s14-fixture", "w").close()
+os.mkdir(ROOT + "/run")
+subprocess.run(["mount", "-t", "tmpfs", "none", ROOT + "/run"], check=True)  # another filesystem than the evidence, as on the machine
 os.environ["S14_ROOT"] = ROOT
 import fixture
 import protect as pr
@@ -70,6 +73,18 @@ def attended():
     return subprocess.Popen(["bash", "-c", f"while sleep 2; do echo; done | /usr/bin/python3 {pr.HERE}/protect.py attend"], start_new_session=True)
 
 
+def do(*a, code=0):
+    """A step as the operator runs it, with its order and its verdict."""
+    ok(f"step {' '.join(a)}", steps.step(list(a)) == code)
+
+
+def passed(name):
+    d = f"{steps.E}/{len([x for x in os.listdir(steps.E) if x[:3].isdigit()]) + 1:03d}-{name}"
+    os.mkdir(d)
+    pr.pf.write_json_atomic(d + "/verdict.json", {"verdict": "PASS"})
+    return d
+
+
 def fresh(name):
     """A new pair of units after a loss that was the point of the test."""
     steps.aborts_done()
@@ -80,7 +95,7 @@ def fresh(name):
     for u in ("keeper", "watch"):
         if steps.show(f"s14-{u}.service", "ActiveState")["ActiveState"] == "active":
             os.kill(int(steps.show(f"s14-{u}.service", "MainPID")["MainPID"]), signal.SIGKILL)
-    steps.wait(lambda: all(steps.show(f"s14-{u}.service", "ActiveState")["ActiveState"] == "failed" for u in ("keeper", "watch")), 200)
+    steps.wait(lambda: all(steps.show(f"s14-{u}.service", "ActiveState")["ActiveState"] in ("failed", "inactive") for u in ("keeper", "watch")), 200)
     steps.aborts_done()
     shutil.rmtree(pr.RUN + "/duty")
     os.mkdir(pr.RUN + "/duty")
@@ -123,7 +138,20 @@ with open(pr.FIXTURES + "/T2b-rapl-pre-write.json", "w") as f:
     json.dump(pr.rapl(), f)
 shutil.copy(os.path.join(pr.HERE, "..", "session-r11", "fixtures", "T9-1b2.txt"), pr.FIXTURES)
 steps.E = ROOT + "/evidence"
-os.mkdir(steps.E)
+steps.D = steps.E + "/tests"
+os.makedirs(steps.D)
+os.mkdir(steps.E + "/state")
+pr.pf.write_sync(pr.RUN + "/evidence", steps.E)
+pr.pf.write_json_atomic(pr.pf.OWNER, {"state": "released"})
+with open("/etc/systemd/system/prox-fan.service", "w") as f:  # a curve that only exists
+    f.write("[Service]\nExecStart=/bin/sleep 1000\n[Install]\nWantedBy=multi-user.target\n")
+with open("/etc/systemd/system/prox-fan-load@.service", "w") as f:
+    f.write("[Service]\nExecStart=/bin/sleep 1000\n")
+subprocess.run(["systemctl", "daemon-reload"], check=True)
+for f in ("qm", "pct"):
+    with open(f"/usr/local/bin/{f}", "w") as out:
+        out.write("#!/bin/sh\necho none\n")
+    os.chmod(f"/usr/local/bin/{f}", 0o755)
 link = attended()
 
 
@@ -144,13 +172,14 @@ steps.start_unit("watch")
 steps.established()
 steps.sound(False)
 ok("both units run, fed watchdogs, full speed established", True)
+passed("enter")
+rest = passed("baseline")
 for what in ("watch", "keeper"):
-    print(steps.prove([what]))
-    ok(f"prove {what}, stock power kept", fixture.limits(ROOT) == [65, 175])
-    print(steps.review([]))
-    ok(f"review and a new {what}", not os.path.exists(pr.pf.INHIBIT))
-print(steps.prove(["retire"]))
-ok("prove retire", True)
+    do("prove", what)
+    ok("stock power kept", fixture.limits(ROOT) == [65, 175])
+    do("review")
+    ok(f"a new {what}, nothing inhibited", not os.path.exists(pr.pf.INHIBIT))
+do("prove", "retire")
 
 
 def cut():
@@ -161,14 +190,48 @@ def cut():
 
 
 threading.Thread(target=cut, daemon=True).start()
-print(steps.prove(["link"]))
-ok("prove link", True)
-print(steps.capdemo([]))
-ok("capdemo by the units themselves", fixture.limits(ROOT) == [30, 30])
-print(steps.restore([]))
-ok("restore", fixture.limits(ROOT) == [65, 175])
+do("prove", "link")
+do("capdemo")
+ok("30 W by the units themselves", fixture.limits(ROOT) == [30, 30])
+do("restore")
+ok("stock power back", fixture.limits(ROOT) == [65, 175])
+steps.D = steps.E + "/tests"
 time.sleep(5)
 steps.sound(False)
+
+os.killpg(link.pid, signal.SIGKILL)
+steps.wait(lambda: steps.state()["unwell"] == "attendance lost", 40)
+subprocess.run(["systemctl", "start", "prox-fan-load@4", "prox-fan"], check=True)
+t0 = time.monotonic()
+steps.wait(lambda: all(steps.show(u, "ActiveState")["ActiveState"] in ("failed", "inactive") for u in ("prox-fan.service", "prox-fan-load@4.service")), 30, 0.2)
+ok(f"no attendance: curve and load stopped after {time.monotonic() - t0:.1f} s", time.monotonic() - t0 < 8)
+steps.wait(lambda: not pr.duties(), 20)
+ok("a stop is no trip", os.path.exists(pr.RUN + "/stopped") and not os.path.exists(pr.RUN + "/tripped") and not os.path.exists(pr.pf.INHIBIT))
+subprocess.run(["systemctl", "reset-failed", "prox-fan-load@4"])
+link = attended()
+steps.wait(lambda: steps.state()["unwell"] is None, 30)
+do("review")
+steps.D = steps.E + "/tests"
+
+pr.pf.set_inhibit("a")
+steps.expect("x", ["a"])
+rename = os.rename
+
+
+def and_another(a, b):
+    rename(a, b)
+    subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {pr.HERE!r}); import protect; protect.pf.set_inhibit('late')"], check=True)
+
+
+with mock.patch.object(steps.os, "rename", and_another):
+    try:
+        steps.review([])
+        ok("the later reason stopped the review", False)
+    except steps.Stop:
+        ok("a reason that comes during a review stays in force", steps.reasons() == ["late"])
+pr.pf.remove(pr.pf.INHIBIT)
+steps.review([])
+ok("that review goes on where it was", not os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) and os.path.exists(steps.D + "/inhibit"))
 
 fixture.put(ROOT, "sys/class/hwmon/hwmon0/temp1_input", 97000)
 time.sleep(40)
@@ -208,9 +271,34 @@ ok("both hung: both watchdogs and stop hooks", len([r for r in steps.reasons() i
 fresh("after both hung")
 
 steps.retire("watch")
-steps.retire("keeper")
+steps.WATCHER = "keeper"
+ok("the keeper alone does the watching", steps.wait(lambda: (pr.rj(pr.RUN + "/keeper.json") or {}).get("full_since"), 30))
+for n in (1, 2):  # a second loss after a recovery is answered again
+    fan(on=False)
+    steps.wait(lambda: open(steps.E + "/keeper.log").read().count("TRIP full-lost") == n and pr.override() is True, 30, 0.2)
+    ok(f"loss {n} seen and answered by the keeper alone", open(steps.E + "/keeper.log").read().count("TRIP full-lost") == n and pr.override() is True)
+    steps.aborts_done()
+    steps.wait(lambda: steps.state()["full_since"] and not pr.duties(), 30)
+steps.WATCHER = "watcher"
+fresh("after the keeper's own watch")
+
+shutil.rmtree(rest)  # so that a long step is due
+side = subprocess.Popen([sys.executable, pr.HERE + "/steps.py", "run", "baseline"])
+time.sleep(15)
+subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-step"], check=True)
+ok("a killed step is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("baseline", "STOP"))
+ok("after which only the way out is left", steps.missing(["baseline"]) and steps.missing(["on"]) and not steps.missing(["abandon"]))
+steps.D = steps.E + "/tests"
+with mock.patch.object(steps, "observe", lambda: ""), mock.patch.object(steps, "rest", mock.Mock(side_effect=steps.Stop("lost"))):
+    try:
+        steps.finish("abandon")
+    except steps.Stop:
+        pass
+ok("full speed not verified at the very end: the keeper watches again", steps.beating("keeper") and steps.wait(lambda: steps.state()["full_since"], 30))
+steps.WATCHER = "watcher"
+do("abandon")
 time.sleep(8)
-ok("retired at the end without a trace", not os.path.exists(pr.pf.INHIBIT) and not os.path.exists(pr.RUN + "/tripped"))
+ok("retired at the end without a trace", not os.path.exists(pr.pf.INHIBIT) and not os.path.exists(pr.RUN + "/tripped") and pr.rj(steps.E + "/session.json")["overall"] == "ABANDONED")
 os.killpg(link.pid, signal.SIGKILL)
 print(f"{N} of {N} unit checks passed", flush=True)
 os._exit(0)
