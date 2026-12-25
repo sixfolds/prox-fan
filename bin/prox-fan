@@ -202,6 +202,10 @@ class Yield(Exception):
     """Everyday use: heat ends curve control at full speed, without the inhibit."""
 
 
+class Stopped(Exception):
+    """A stop was asked for while curve control was being taken, after the override went off."""
+
+
 class Refuse(Exception):
     """Refused before any hardware write."""
 
@@ -605,8 +609,8 @@ def guarded_write(hw, fn, skip_unreadable=False, pre=None):
         return True
 
 
-def lock_held(path):
-    """True while a live process holds the lock (a killed one no longer does, reaped or not)."""
+def lock_held(path, unknown=True):
+    """True while a live process holds the lock (a killed one no longer does, reaped or not); `unknown` if that cannot be read."""
     try:
         import fcntl
     except ImportError:
@@ -616,12 +620,14 @@ def lock_held(path):
     except FileNotFoundError:
         return False
     except OSError:
-        return True
+        return unknown
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
+    except OSError:
+        return unknown
     finally:
         os.close(fd)
 
@@ -808,27 +814,29 @@ def recover(hw):
     return ok
 
 
-def guard_sees_full_speed():
-    """The running guard verified full speed in the observation it just published."""
+def guard_full_at():
+    """When the guard last had full speed verified (three readings), on the clock all processes share; None if it never had."""
     try:
-        g = read_json(GUARD_STATUS)
-        return g.get("full_speed") is True and fresh(g)
+        at = read_json(GUARD_STATUS)["full_at"]
+        return at if at <= clock() else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 class CapFallback:
     """Caps the package power once full speed has been unverified for too long: at `by`, 30 s from now or earlier if so given, which
-    verified cooling moves on (cooled()). One attempt, from a thread of its own that touches only files, powercap and the MSR: a call blocked in the
-    fan driver or the firmware cannot hold it up, and a blocked cap cannot hold up the caller. If no thread can be had, poll() from the
-    caller's loop does it. `due` replaces `by` (the guard's own watch over itself)."""
+    verified cooling moves on: cooled(), or what the guard saw meanwhile. One attempt, from a thread of its own that touches only files,
+    powercap and the MSR: a call blocked in the fan driver or the firmware cannot hold it up, and a blocked cap cannot hold up the caller.
+    If no thread can be had, poll() from the caller's loop does it. `due` replaces `by` (the guard's own watch over itself).
+    The lock covers only this state, never the hardware or the disk: an attempt is claimed under it, against the deadline and the
+    end of the recovery as they are at that moment."""
     threaded = True  # tests: False, deterministic with a simulated clock
 
     def __init__(self, hw, by=None, due=None):
         limit = clock() + FULL_VERIFY_S
-        self.hw, self.by = hw, limit if by is None else min(by, limit)
-        self.due = due or (lambda: self.by)
-        self.off, self.lock, self.busy, self.tried, self.ok = threading.Event(), threading.Lock(), False, False, False
+        self.hw, self.by, self.own = hw, limit if by is None else min(by, limit), due
+        self.off, self.lock = threading.Event(), threading.Lock()
+        self.busy = self.tried = self.ok = self.again = False
         self.thread = self._spawn(self._run) if self.threaded else None
 
     def _spawn(self, fn):
@@ -840,48 +848,71 @@ class CapFallback:
             log(f"power caps: no thread ({e}); checked from the main loop")
             return None
 
-    def _over(self):
-        return clock() >= self.due() and not guard_sees_full_speed()
+    def _left(self):
+        """Seconds until the caps are due."""
+        if self.own is not None:
+            return self.own() - clock()
+        if clock() >= self.by:
+            at = guard_full_at()
+            if at is not None:
+                self.cooled(at)
+        return self.by - clock()
 
     def _run(self):
         while not self.off.is_set():
-            if self._over():
-                return self._cap()
-            self.off.wait(max(0.05, min(1.0, self.due() - clock())))
+            if self._left() <= 0:
+                self._attempt()
+            if self.tried:
+                return
+            self.off.wait(max(0.05, min(1.0, self._left())))
 
     def poll(self):
-        if self.thread is None and not self.tried and self._over():
-            self._cap()
+        if self.thread is None and not self.tried and self._left() <= 0:
+            self._attempt()
 
-    def cooled(self):
-        self.by = clock() + FULL_VERIFY_S
-
-    def _cap(self):
+    def cooled(self, at=None):
+        """Full speed was verified at `at` (now)."""
         with self.lock:
-            if self.busy or self.ok:
-                return
-            self.busy = self.tried = True
-        try:
-            self.ok = self.hw.cap_power()
-        except Exception as e:
-            log(f"power caps: {e!r}")
-        self.busy = False
-        set_inhibit(f"full speed not verified: {EMERGENCY_W} W power limits {'applied' if self.ok else 'NOT VERIFIED'}; restore them by hand")
+            self.by = max(self.by, (clock() if at is None else at) + FULL_VERIFY_S)
 
-    def settle(self, cool):
-        """The end of a recovery. Without verified full speed the caps are tried now, or again if they were not verified; bounded, whatever
-        blocks. True only if cooling was verified and no cap was tried on the way."""
-        self.off.set()
-        if cool:
-            return not self.tried
+    def _attempt(self, forced=False):
+        with self.lock:
+            due = self.by if self.own is None else self.own()
+            if self.busy or self.ok or (not forced and (self.off.is_set() or clock() < due)):
+                return
+            self.busy = self.tried = again = True
+        while again:
+            ok = False
+            try:
+                ok = self.hw.cap_power()
+            except Exception as e:
+                log(f"power caps: {e!r}")
+            with self.lock:
+                self.ok = ok
+                again, self.again = self.again and not ok, False
+                self.busy = again
+        set_inhibit(f"full speed not verified: {EMERGENCY_W} W power limits {'applied' if ok else 'NOT VERIFIED'}; restore them by hand")
+
+    def settle(self, cool, tick=lambda: None):
+        """The end of a recovery. Without verified full speed the caps are tried now, or again if they were not verified (after an attempt that
+        still hangs: by that one's thread); bounded, whatever blocks. True only if cooling was verified and no cap was tried on the way:
+        none can begin after that."""
+        with self.lock:
+            self.off.set()
+            if cool:
+                return not self.tried
         if self.thread is not None:
             self.thread.join(5)  # an attempt may be under way
-        if not self.ok:
-            t = self._spawn(self._cap) if self.threaded else None
+            tick()
+        with self.lock:
+            busy = self.again = self.busy
+        if busy or not self.ok:
+            t = self.thread if busy else self._spawn(lambda: self._attempt(True)) if self.threaded else None
             if t is not None:
                 t.join(5)
+                tick()
             else:
-                self._cap()
+                self._attempt(True)
         if not self.ok:
             log("power caps: not verified at the end of this recovery")
         return False
@@ -1000,7 +1031,9 @@ def fresh(rec):
 
 def current(rec, inv):
     """A controller record of the running invocation `inv`: fresh, or the ending record of a live process (written once, for a recovery that
-    may take 40 s)."""
+    may take 40 s), or that recovery's result while the stop hook still runs."""
+    if inv is not None and rec.get("mode") == "stopped":
+        return rec.get("by") == inv
     return (inv is not None and rec.get("invocation") == inv
             and (fresh(rec) or (rec.get("mode") == "ending" and pid_alive(rec.get("pid")))))
 
@@ -1023,13 +1056,22 @@ def guard_matches(g, cfg):
     return g.get("everyday", False) is cfg["heat_yields"] and (not cfg["heat_yields"] or g.get("policy") == policy(cfg))
 
 
+def guard_down():
+    """systemd says that no guard runs, starts or stops."""
+    a = systemctl("is-active", "prox-fan-guard.service")
+    return a is not None and a.stdout.strip() in ("inactive", "failed")
+
+
 def other_guard(cfg):
-    """A running guard of another mode or everyday configuration: it would not know this control, whether or not `cfg` requires a guard."""
-    try:
-        g = read_json(GUARD_STATUS)
-        return fresh(g) and not guard_matches(g, cfg)
-    except (OSError, ValueError, KeyError, TypeError):
+    """A guard that may be of another mode or everyday configuration: it would not know this control, whether or not `cfg` requires a
+    guard. One that runs, or may run, must show by a fresh record of its own that it is not."""
+    if guard_down():
         return False
+    try:
+        inv, g = unit_invocation("prox-fan-guard.service"), read_json(GUARD_STATUS)
+        return not (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg))
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def qualify(hw, cfg, ident):
@@ -1104,13 +1146,13 @@ class Controller:
         c = self.cfg
         if os.path.exists(INHIBIT):
             raise Refuse(f"inhibited: {read(INHIBIT)}")
+        if other_guard(c):
+            raise Refuse("a prox-fan-guard of another configuration may be running")
         checked_at, ginv = clock(), None
         if c["require_guard"]:
             ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
             if not ginv or not guard_healthy(ginv):
                 raise Refuse("prox-fan-guard is not running healthy")
-        if other_guard(c):
-            raise Refuse("a prox-fan-guard of another configuration is running")
         self.ginv = ginv
         self._start_readings()
         top_state, top_rpm = self.levels[1]
@@ -1144,6 +1186,8 @@ class Controller:
             self._acquire_check(read_at, ginv, Fault)  # immediately before manual acquisition
             self.hw.set_manual()
             self.hw.set_state(top_state)  # hold the top state until verified, then slew down
+            if c["heat_yields"]:
+                self._acquire_check(clock(), ginv, Fault)
         self.cur_state = top_state
         self.pos = self.exp_ramp = self.exp_ema = top_rpm
         self.target = self.demand = top_rpm
@@ -1154,7 +1198,9 @@ class Controller:
     def _acquire_check(self, since, ginv, exc):
         """Under the lock, with no manager call: no inhibit, the readings taken at `since` still within FRESH_S,
         and (with require_guard) the guard record of invocation `ginv` healthy and fresh. The guard record is read
-        first, so the inhibit and age checks also cover a stalled read of it."""
+        first, so the inhibit and age checks also cover a stalled read of it. A stop asked for meanwhile goes no further either."""
+        if _stop_asked:
+            raise exc("stopped during start") if exc is Refuse else Stopped("stopped during start")
         if self.cfg["require_guard"] and not ginv:
             raise exc("no guard invocation")
         if ginv is not None:
@@ -1166,6 +1212,8 @@ class Controller:
                 ok = False
             if not ok:
                 raise exc("prox-fan-guard record not healthy and fresh during acquisition")
+            if self.cfg["heat_yields"] and self.guard_mono is not None and g["mono"] - self.guard_mono >= GUARD_LOST_S:
+                raise exc("the guard was silent during acquisition")
             self.guard_mono = g["mono"]
         if os.path.exists(INHIBIT):
             raise exc(f"inhibited: {read(INHIBIT)}")
@@ -1572,6 +1620,8 @@ def run():
             except OSError:
                 pass
         return EXIT_REFUSED
+    except Stopped as e:
+        reason, code = str(e), EXIT_STOPPED
     except Exception as e:  # the override may have been turned off or manual control taken
         reason, code = f"start failed: {e!r}", EXIT_FAULT
     else:
@@ -1747,7 +1797,7 @@ def _experiment_pre(hw, cfg, ident):
     if cfg["require_guard"] and not guard_healthy():
         raise Refuse("prox-fan-guard is not running healthy")
     if other_guard(cfg):
-        raise Refuse("a prox-fan-guard of another configuration is running")
+        raise Refuse("a prox-fan-guard of another configuration may be running")
     if hw.capability() != "manual":
         raise Refuse(f"driver capability is {hw.capability()} (load dell_smm_hwmon with fan_control=2)")
     if hw.max_state() != 2:
@@ -1915,20 +1965,34 @@ def result_ok(name):
     return 0 if ok else 1
 
 
-def abort(reason, hw=None, progress=None, by=None):
+def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False: None):
     """Inhibit; stop the load; protect at once; kill every manual owner; wait, against an absolute 60 s
     deadline set before the first kill, until no owner or load unit is active or queued and none of their
     cgroups holds a process; protect again; verify full speed. Owner locks are not taken, so it acts even when
     an owner is hung. `progress` is called around every blocking step (the guard pings its watchdog there). `by`: when the power is
-    capped at the latest, if that is already under 30 s from now.
+    capped at the latest, if that is already under 30 s from now; `note(by, cool)` is told that time whenever it was judged again, and at the
+    end None, if full speed was verified (cool) or the power was capped.
     Returns 0 only when all of that is confirmed."""
     tick = progress or (lambda: None)
     hw = hw or Hw()
     deadline = clock() + 60
-    fb, full_n = CapFallback(hw, by), 0
+    fb, full_n, looked = CapFallback(hw, by), 0, -math.inf
+    note(fb.by)
 
     def budget():  # the true remaining time, at most one manager call's worth
         return max(0.0, min(SYSTEMCTL_TIMEOUT_S, deadline - clock()))
+
+    def look():
+        """Between any two calls of the manager, which may each take seconds: one reading, at most every second."""
+        nonlocal full_n, looked
+        if clock() - looked >= 0.9:
+            looked = clock()
+            full_n = full_n + 1 if full_now(hw) else 0
+            if full_n >= 3:
+                fb.cooled()
+            fb.poll()
+            note(fb.by)
+        tick()
 
     ok = set_inhibit(f"abort: {reason}")
     tick()
@@ -1941,7 +2005,6 @@ def abort(reason, hw=None, progress=None, by=None):
         log(f"abort: protect failed: {e!r}")
     tick()
     kill_units(OWNER_UNITS, timeout=max(1.0, budget()))
-    tick()
     left = jobs = procs = None
     while True:
         if budget() <= 0:
@@ -1949,15 +2012,11 @@ def abort(reason, hw=None, progress=None, by=None):
                 "(None = no answer)")
             ok = False
             break
-        full_n = full_n + 1 if full_now(hw) else 0
-        if full_n >= 3:
-            fb.cooled()
-        fb.poll()
-        tick()
+        look()
         left = writers_active(timeout=budget())
-        tick()
+        look()
         jobs = writer_jobs(timeout=budget()) if budget() > 0 else None
-        tick()
+        look()
         procs = busy_cgroups() if budget() > 0 else None
         if clock() > deadline:  # an answer that arrives after the deadline is not accepted
             continue
@@ -1968,12 +2027,15 @@ def abort(reason, hw=None, progress=None, by=None):
     r = protect(hw)
     tick()
     spun, rpm = wait_rpm(hw, FULL_RPM_MIN, FULL_VERIFY_S, each=fb.poll)
+    tick()
     try:
         final = hw.get_ovr()
     except (OSError, ValueError):
         final = None
-    ok = fb.settle(spun and final is True) and ok and r["release_ok"]
     tick()
+    cool = spun and final is True
+    ok = fb.settle(cool, tick) and ok and r["release_ok"]
+    note(None if cool or fb.ok else fb.by, cool)
     log(f"abort: full speed {'verified' if spun else 'NOT verified'} ({rpm} RPM); release {r['release_ok']}; "
         f"FanCtrlOvrd {final}; {'OK' if ok else 'UNRESOLVED'}")
     return 0 if ok else EXIT_UNVERIFIED
@@ -2024,12 +2086,14 @@ class Guard:
         self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = now
         self.energy, self.watts, self.window = [], None, None
         self.energy_last_at = None  # the last real energy sample (energy_ok_at is also the post-abort grace start)
-        self.emergency, self.resolved, self.aborted_ok, self.next_try, self.ready = None, False, False, 0.0, False
-        self.lost_now = False  # a loss of protection already escalated since the last confirmed abort
+        self.emergency, self.resolved, self.next_try, self.ready = None, False, 0.0, False
+        self.aborted = self.cool = False  # an abort has ended; full speed verified by it or since, and not lost again
+        self.carry = None  # inside an abort: when it caps the power at the latest; after it: that time, if neither cooling nor caps were verified
         self.healthy = False  # this cycle: no emergency and a valid, safe temperature and fan-speed pair
         self.policy = policy(cfg)
         self.heat_since = self.cool_since = self.cool_at = self.absent_since = self.low_full_since = None
         self.heat_n = self.absent_n = self.full_n = 0
+        self.full_at = None  # the last time full_n was 3 or more
         self.answered = False  # full speed was verified since curve control was last seen; full_n is what it is now
         self.controlled, self.ovr_ok_at = False, now
         self.done_at, self.acting = now, False  # the end of the last observation; inside an abort, which has its own caps
@@ -2041,16 +2105,22 @@ class Guard:
 
     def _act(self):
         if self.emergency and not self.resolved and clock() >= self.next_try:
+            self.carry, self.cool, self.healthy = self.due(), False, False
             self.acting = True
             self.resolved = self.abort_fn(self.emergency) == 0
-            self.done_at, self.acting = clock(), False
-            # answered either way: the abort verified full speed or capped the power; a retry has 30 s of its own
-            self.heat_since = self.absent_since = self.low_full_since = None
-            self.next_try = clock() + 30
-            if self.resolved:  # fresh observation: evidence from before the abort is not judged against its length
-                self.aborted_ok, self.lost_now = True, False
-                self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = clock()
-                self.full_low_since = None
+            now = clock()
+            self.done_at, self.next_try, self.acting, self.aborted = now, now + 30, False, True
+            if self.resolved:
+                self.carry, self.cool = None, True
+            self.heat_since = self.absent_since = self.low_full_since = None  # carry holds what is still owed
+            # fresh observation: evidence from before the abort is not judged against its length
+            self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = self.ovr_ok_at = now
+            self.full_low_since, self.full_n = None, 0
+
+    def _count_full(self, on, r):
+        self.full_n = self.full_n + 1 if on is True and r is not None and r >= FULL_RPM_MIN else 0
+        if self.full_n >= 3:
+            self.full_at = self.rpm_ok_at
 
     def _power(self, now):
         c = self.cfg
@@ -2103,7 +2173,7 @@ class Guard:
             self.ovr_ok_at = now
         late_heat = self.heat_since is not None and now - self.heat_since > ANSWER_S  # judged before any answer below
         late_full = self.absent_since is not None and not self.answered and now - self.absent_since > ANSWER_S
-        self.full_n = self.full_n + 1 if on is True and r is not None and r >= FULL_RPM_MIN else 0
+        self._count_full(on, r)
         if t is None:
             self.cool_since = None
         elif t >= self.cfg["guard_abort_c"]:
@@ -2143,17 +2213,32 @@ class Guard:
 
     def due(self):
         """When the caps are due for what is unanswered now, whatever the emergency; None if nothing is."""
-        since = [s for s in (self.heat_since, self.low_full_since, None if self.answered else self.absent_since) if s is not None]
-        return min(since) + ANSWER_S if since else None
+        if self.acting:
+            return self.carry
+        since = (self.heat_since, self.low_full_since, self.full_low_since, None if self.answered else self.absent_since)
+        return min([s + ANSWER_S for s in since if s is not None] + ([] if self.carry is None else [self.carry]), default=None)
 
     def self_due(self):
-        """For a CapFallback beside tick(): this guard hangs in an observation, or did not act on what was due 2 s ago."""
-        due = self.due()
+        """For a CapFallback beside tick(): this guard hangs in an observation, or did not act on what was due 2 s ago (in an emergency its
+        aborts do, every 30 s)."""
+        due = self.due() if self.emergency is None else None
         return math.inf if self.acting else min(self.done_at + GUARD_STUCK_S, math.inf if due is None else due + 2)
 
     def pending(self):
         """Everyday use: heat or the end of control not answered yet."""
         return self.heat_since is not None or (self.absent_since is not None and not self.answered)
+
+    def watched(self, fb):
+        """After an observation: the CapFallback beside it for the next one. If `fb` tried its caps, that is an emergency."""
+        if fb.tried:
+            self._raise("guard: an observation took too long; power caps " + ("applied" if fb.ok else "NOT verified"))
+            self.healthy = False
+            if not fb.busy:
+                fb = CapFallback(self.hw, due=self.self_due)
+        if fb.threaded and fb.thread is None:
+            self._raise("guard: no thread to watch over it")
+            self.healthy = False
+        return fb
 
     def tick(self):
         c, now = self.cfg, clock()
@@ -2178,22 +2263,31 @@ class Guard:
         self._raise(self._power(now))
         if c["heat_yields"] and self.emergency is None:
             self._raise(self._answer(t, r))
-        if self.aborted_ok:
+        if self.aborted:
             try:
                 on = self.hw.get_ovr()
             except (OSError, ValueError):
                 on = None
             now = clock()  # judged when the whole observation, override read included, is complete
-            if r is not None:
+            if on is not None:
+                self.ovr_ok_at = now
+            self._count_full(on, r)
+            if self.full_n >= 3:  # whatever that abort could confirm
+                self.cool = True
+                self.carry = self.heat_since = self.absent_since = self.low_full_since = None
+            if not self.cool:
+                self.full_low_since = None
+            elif r is not None:
                 # from the low reading itself, not the later completion (r10 finding 133)
                 self.full_low_since = (self.full_low_since or self.rpm_ok_at) if r < FULL_RPM_MIN else None
             lost = ("FanCtrlOvrd Disabled" if on is False
                     else "fan under full speed for 5 s"
                     if self.full_low_since is not None and now - self.full_low_since >= 5 else None)
             blind = ("temperature unreadable" if now - self.temp_ok_at >= c["temp_timeout_s"]
-                     else "fan speed unreadable" if now - self.rpm_ok_at >= c["rpm_timeout_s"] else None)
-            if lost and not self.lost_now:  # at once, even while a monitoring-loss retry is pending
-                self.lost_now, self.resolved, self.next_try, self.full_low_since = True, False, 0.0, None
+                     else "fan speed unreadable" if now - self.rpm_ok_at >= c["rpm_timeout_s"]
+                     else "FanCtrlOvrd unreadable" if now - self.ovr_ok_at >= OVR_LOST_S else None)
+            if lost and self.cool:  # at once, even while a retry is pending, and once until full speed is verified again
+                self.resolved, self.next_try = False, 0.0
                 self.emergency += f"; after abort: {lost}"
                 log(f"GUARD EMERGENCY: {self.emergency}")
             elif blind and self.resolved:  # lost monitoring keeps the 30 s spacing
@@ -2220,17 +2314,21 @@ def guard_record(g, me, t, r):
             "watts": g.watts, "power_window_s": None if g.window is None else round(g.window, 1),
             "guard_max_w": g.cfg["guard_max_w"], "everyday": g.cfg["heat_yields"], "policy": g.policy,
             "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(),
-            "full_speed": g.emergency is None and g.full_n >= 3,
+            "full_at": g.full_at,
             "energy_age_s": None if g.energy_last_at is None else round(clock() - g.energy_last_at, 1)}
+
+
+def ticket_lock(nonce):
+    return f"{DISARM}-{nonce}.lock"
 
 
 def take_disarm(g, me):
     """At the end of an observation: may this guard end cleanly? Only for a request to this invocation whose writer still waits (it holds the
-    admission lock), never during an emergency, and in everyday use only from verified full speed under guard_abort_c with no control
+    lock of this one request), never during an emergency, and in everyday use only from verified full speed under guard_abort_c with no control
     running. Otherwise the request stays where it is and the guard goes on. Taking it is one rename, so it cannot be withdrawn as well."""
     try:
         d = read_json(DISARM)
-        if (me is None or d["invocation"] != me or g.emergency is not None or not lock_held(ADMISSION)
+        if (me is None or d["invocation"] != me or g.emergency is not None or not lock_held(ticket_lock(d["nonce"]), unknown=False)
                 or (g.cfg["heat_yields"] and (not g.healthy or g.controlled))):
             return False
         os.replace(DISARM, DISARM_USED)  # for ExecStopPost's `guard-ack`
@@ -2269,19 +2367,27 @@ def guard():
         global sleep
         saved, sleep = sleep, keepalive_sleep
         try:
-            return abort(reason, progress=keepalive, by=g.due())
+            return abort(reason, progress=keepalive, by=g.due(), note=note)
         finally:
             sleep = saved
 
+    def note(by, cool=False):  # published at once: if this process is killed, its stop hook goes on from there
+        g.carry, g.cool = by, cool
+        try:
+            write_json_atomic(GUARD_STATUS, guard_record(g, me, None, g.rpm))
+        except OSError as e:
+            log(f"guard: status: {e}")
+
     g = Guard(cfg, Hw(), do_abort)
-    if cfg["heat_yields"]:
-        CapFallback(g.hw, due=g.self_due)
+    watch = CapFallback(g.hw, due=g.self_due) if cfg["heat_yields"] else None
     last_log, sent_ready, began = 0.0, False, clock()
     while True:
         if not cfg["heat_yields"] and clock() - began >= GUARD_TEST_S:
             log("guard: test time over; ending (the stop hook aborts)")
             return EXIT_ERROR
         t, r = g.tick()
+        if watch is not None:
+            watch = g.watched(watch)
         if g.ready and not sent_ready:
             notify("READY=1")
             sent_ready = True
@@ -2343,16 +2449,20 @@ def _guard_disarm(hw):
         raise Refuse("guard health, identity or writer quiescence changed during recovery")
     nonce = uuid.uuid4().hex
     remove(DISARM_ACK)
-    write_json_atomic(DISARM, {"invocation": inv, "nonce": nonce})
-    end = clock() + 10
-    while os.path.exists(DISARM) and clock() < end:
-        sleep(0.2)
     try:
-        os.remove(DISARM)
-    except FileNotFoundError:
-        pass  # taken
-    else:
-        raise Refuse("the guard goes on: it does not see a cool CPU, full speed and no control right now")
+        with file_lock(ticket_lock(nonce), 0, True, "disarm request lock"):  # only while it is held does the guard take this request
+            write_json_atomic(DISARM, {"invocation": inv, "nonce": nonce})
+            end = clock() + 10
+            while os.path.exists(DISARM) and clock() < end:
+                sleep(0.2)
+            try:
+                os.remove(DISARM)
+            except FileNotFoundError:
+                pass  # taken
+            else:
+                raise Refuse("the guard goes on: it does not see a cool CPU, full speed and no control right now")
+    finally:
+        remove(ticket_lock(nonce))
     end, state = clock() + 170, None  # past its stop hook, an abort included
     while state not in ("inactive", "failed") and clock() < end:
         sleep(0.5)
@@ -2376,19 +2486,23 @@ def owner_ok():
 
 def guard_ack(hw=None):
     """prox-fan-guard ExecStopPost, clean branch only: acknowledge the disarm this invocation took, if the fan is still at full
-    speed: nobody watches from here on. Otherwise the hook goes on to `abort`."""
+    speed: nobody watches from here on. Otherwise the hook goes on to `abort`, with what is left of the 30 s that begin here."""
     hw = hw or Hw()
+    fb = CapFallback(hw)  # before the first hardware access, which may block
     try:
         u = read_json(DISARM_USED)
         remove(DISARM_USED)
         if u["invocation"] != os.environ.get("INVOCATION_ID"):
             return 1
-        if not (wait_rpm(hw, FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True):
+        write_json_atomic(GUARD_STATUS, dict(read_json(GUARD_STATUS), caps_due=fb.by))  # for guard_left_due()
+        if not (wait_rpm(hw, FULL_RPM_MIN, 10, each=fb.poll)[0] and hw.get_ovr() is True and fb.settle(True)):
             return 1
         write_json_atomic(DISARM_ACK, {"invocation": u["invocation"], "nonce": u["nonce"], "wall": time.time()})
         return 0
     except (OSError, ValueError, KeyError, TypeError):
         return 1
+    finally:
+        fb.off.set()
 
 
 def load_ok():
@@ -2427,7 +2541,7 @@ def _resume(hw):
     if cfg["require_guard"] and not guard_healthy():
         raise Refuse("prox-fan-guard is not running healthy")
     if other_guard(cfg):
-        raise Refuse("a prox-fan-guard of another configuration is running")
+        raise Refuse("a prox-fan-guard of another configuration may be running")
     t = hw.temp()
     if t > cfg["start_max_c"] - 10:
         raise Refuse(f"CPU at {t:.0f}C; wait until it is under {cfg['start_max_c'] - 10}C")
@@ -2449,7 +2563,7 @@ def _resume(hw):
         end = None if ok or not cfg["heat_yields"] else ended_well(hw, nonce)
         if end is not None:
             log(f"resume: control ended by itself, at verified full speed: {end['reason']}")
-            return end["end"]
+            return end["end"] or EXIT_REFUSED  # stopped from outside
     except BaseException as e:  # Interrupted, KeyboardInterrupt, anything: abort below
         log(f"resume: {e!r}")
     finally:
@@ -2467,21 +2581,23 @@ def _resume(hw):
 
 
 def ended_well(hw, nonce):
-    """Everyday use: the confirmed record of the start with this nonce if it was refused before it touched anything, or has already yielded, with
-    nothing left running and full speed verified now. None for anything else: then resume aborts."""
-    end = clock() + 60  # its recovery and its stop hook may still run
-    while True:
+    """Everyday use: the record of the start with this nonce, once it is confirmed and its unit is done, if that start was refused before it touched
+    anything, has already yielded or was stopped from outside; full speed must be verified now. None for anything else: then resume aborts."""
+    end, inv = clock() + 60, None  # its recovery and its stop hook may still run
+    while clock() < end:
         try:
             rec = read_json(EVERYDAY_RUN)
-            how = rec.get("ending", rec["end"])
-            if rec.get("nonce") != nonce or how not in (EXIT_REFUSED, EXIT_YIELD) or rec["end"] not in (None, how) or clock() > end:
+            how, inv = rec.get("ending", rec["end"]), inv or rec["invocation"]
+            if (rec["nonce"] != nonce or not inv or rec["invocation"] != inv or how not in (EXIT_STOPPED, EXIT_REFUSED, EXIT_YIELD)
+                    or rec["end"] not in (None, how) or os.path.exists(INHIBIT)):
                 return None
-            if rec.get("confirmed") is True:
-                cool = writers_quiet() and wait_rpm(hw, FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True
+            if rec.get("confirmed") is True and rec["end"] == how and writers_quiet(max(0.1, min(SYSTEMCTL_TIMEOUT_S, end - clock()))):
+                cool = wait_rpm(hw, FULL_RPM_MIN, min(10, end - clock()))[0] and hw.get_ovr() is True
                 return rec if cool and not os.path.exists(INHIBIT) else None
         except (OSError, ValueError, KeyError, TypeError):
             return None
         sleep(0.5)
+    return None
 
 
 def curve_verified(nonce, wait_s=5):

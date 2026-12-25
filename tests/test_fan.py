@@ -399,6 +399,9 @@ class FanTest(unittest.TestCase):
         self.assertIn("ending, going to full speed (critical 96C)", self.status())
         pf.pid_alive = lambda pid: False
         self.assertIn("STALE", self.status())
+        for by, text in (("INV", "its stop hook checks"), ("OLD", "STALE")):  # review 34, 284: the recovery is over, the unit still deactivates
+            pf.write_json_atomic(pf.STATUS, {"mode": "stopped", "by": by, "recovered": True})
+            self.assertIn(text, self.status())
 
     def test_a_guard_that_declines_leaves_the_curve_off(self):
         self.units = ["prox-fan-guard.service"]

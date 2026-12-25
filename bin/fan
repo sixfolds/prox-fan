@@ -116,6 +116,8 @@ def status(hw=None):
             control = "STALE: running, but not reporting"
         elif ctl.get("mode") == "ending":
             control = f"ending, going to full speed ({ctl.get('reason')})"
+        elif ctl.get("mode") == "stopped":
+            control = "ending; its stop hook checks the full speed once more"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
         elif ctl.get("valid") is not True:
