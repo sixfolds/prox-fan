@@ -78,12 +78,12 @@ jobs:
         run: |
           set -o pipefail
           python3 session-r11/rampsim.py | grep '|' | tee rampsim-ci.txt
-          [ "$(grep -c . rampsim-ci.txt)" = 226 ]  # header and 15 x 15 cases
+          [ "$(grep -c . rampsim-ci.txt)" = 298 ]  # header, 15 x 15 cases and 72 exploratory waves
           [ "$(grep -v exploratory rampsim-ci.txt | grep -c '| PASS$')" = 210 ]  # every qualification case
           # the recorded one-second blips take none in any of the 15 replay cases
           [ "$(grep '^T6 r12 replay' rampsim-ci.txt | sort -u | awk -F' [|] ' '$8 == 0' | wc -l)" = 15 ]
           # real heat (5 s at 70 C) still takes thermal priority, the same 131 s in each of the 15 cases
-          [ "$(grep exploratory rampsim-ci.txt | sort -u | awk -F' [|] ' '$8 == 131' | wc -l)" = 15 ]
+          [ "$(grep '^60, 70 for 5 s' rampsim-ci.txt | sort -u | awk -F' [|] ' '$8 == 131' | wc -l)" = 15 ]
           rc=0; grep -q FAULT rampsim-ci.txt || rc=$?
           [ $rc = 1 ] || { echo "a simulated run ended in a fault (or grep failed: $rc)"; exit 1; }
       - uses: actions/upload-artifact@v4

@@ -22,9 +22,9 @@ tail -1 $E/T0r11-unittest.txt; tail -1 $E/T0r11-r11py.txt; tail -1 $E/T0r11-scri
 grep -q skipped $E/T0r11-unittest.txt $E/T0r11-r11py.txt; rc=$?; [ $rc = 1 ] || die "tests skipped on prox (or the check failed: $rc)"
 grep -Eqx '([0-9]+) of \1 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixture summary"
 # the exact totals of the reviewed revision (CI and the workstation ran the same files)
-grep -Eq '^Ran 182 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 182 run, all OK"
+grep -Eq '^Ran 185 tests in ' $E/T0r11-unittest.txt && grep -qx OK $E/T0r11-unittest.txt || die "controller tests: not 185 run, all OK"
 grep -Eq '^Ran 21 tests in ' $E/T0r11-r11py.txt && grep -qx OK $E/T0r11-r11py.txt || die "helper tests: not 21 run, all OK"
-grep -qx '141 of 141 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixtures: not 141 of 141"
+grep -qx '150 of 150 script fixture checks passed' $E/T0r11-scripts.txt || die "script fixtures: not 150 of 150"
 cmp -s $E/T2b-rapl-pre-write.json $R/fixtures/T2b-rapl-pre-write.json || die "T2b record differs from the reviewed copy"
 cmp -s $E/T9-1b2.txt $R/fixtures/T9-1b2.txt || die "0x1B2 record differs from the reviewed copy"
 for u in prox-fan prox-fan-guard r11-watch; do

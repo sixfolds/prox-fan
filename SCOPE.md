@@ -135,7 +135,17 @@ to log `workers started <n>` once every worker exists):
   integration never winds further into saturation of the correction or the levels (140). Status publication
   (`status.json`, fsync) stays synchronous: the guard, load units and resume read it for freshness.
 
-## Revision 14: everyday use at stock power (DESIGN, under review; nothing below runs)
+## Revision 14: everyday use at stock power (DESIGN; nothing below is written or runs)
+
+**Review 31: DESIGN AGREED WITH CHANGES** (227-237; seven P1). The changes are not worked into the text below yet. The main ones: a
+fan fault always wins over heat; the guard asks for a yield before its own deadline and then independently requires verified full
+speed; full speed is watched whenever the curve is off; a yield is a separate, verified exit; one lock for every start and disarm;
+the complete revision 13 settings are pinned; and only **one** automatic return per arming.
+
+**Open choice (operator).** (A) *Manual return*: heat yields to full speed without an inhibit, and the operator turns the curve on again with one
+command. No supervisor, so 230-232 and most of 237 fall away. (B) *Automatic return*: the full design below with every change of
+review 31. A is recommended: with one return per arming the supervisor adds little for its complexity, and it can follow later.
+Either needs 227-229 and 233-236, a code review, and the operator's own yes for a supervised session.
 
 **Why.** Revision 13 passed its session, but only under 30 W caps. At stock power (65/175 W) the host was recorded at 71-97 C with the
 fan at full speed, so there the curve's heat limits are normal weather, not faults. Today `hot_c`, `crit_c` and the guard's

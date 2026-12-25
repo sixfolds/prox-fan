@@ -13,8 +13,11 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   Review 30 approved it for that one session: commit 3667511c5fba9f14b45d498dce1c497edd584000, session manifest
   sha256 965992474849fe01258c62001ee81e97d96f150d75009022ff484ac582e954a8. That approval is used up.
 - **Not qualified:** curve control at stock power (65/175 W), and unattended use. The session ran the curve only under the 30 W caps.
-- **Still open, before unattended use:** the wave and exact-orbit cases in the simulation (217, 218), a test of heat alternating
-  around 70 C (222), T9's last-minute window bound (223).
+- **Revision 14** (branch `revision-14`, not installed): the four older review items are done offline: waves and exact orbit in the simulation
+  and tests (217, 218), heat alternating around 70 C (222), T9's last-minute window (223). Review 31 confirmed 217, 218 and 223, and
+  asked for a stricter 222 test and T9 fixtures (238, 239), made since and not reviewed again. The controller itself is unchanged.
+- **Everyday use at stock power:** design in `SCOPE.md`, agreed by review 31 with changes; not written. The operator chooses first between manual and automatic
+  return to the curve.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.
@@ -128,6 +131,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 28 | APPROVE WITH CONDITIONS | supervised revision 12 session may be put to the operator; three P2 and two P3, none blocking |
 | 29 | APPROVE WITH CONDITIONS | close script after the T9 stop; hashes checked before anything is sourced; needed the operator's yes |
 | 30 | APPROVE WITH CONDITIONS | supervised revision 13 session may be put to the operator; two P2 and three P3, none blocking |
+| 31 | DESIGN AGREED WITH CHANGES | stock-power design: seven P1, all as changes to make; 217, 218, 223 closed, 222 needed a stricter test |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions
@@ -139,5 +143,5 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Fix 217, 218, 222 and 223.
-3. Design curve control for stock power and unattended use, then a review, then a supervised session with the operator's own yes.
+2. The operator's choice: manual or automatic return to the curve after heat.
+3. Write it, review the code, then a supervised session at stock power with the operator's own yes. Unattended use comes after that.

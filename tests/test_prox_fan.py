@@ -1291,37 +1291,41 @@ class TestRevision13(Base):
 
 class TestRevision14(Base):
     """Known limits of the control law, kept as they are (reviews 28 and 30): these tests describe, not approve."""
-    SESSION = dict(curve=[[45, 2200], [70, 4000]], ema_tau_s=30, thermal_high_c=70, thermal_enter_n=2, hot_c=70, crit_c=80, start_max_c=65)
+    CAL = dict(levels=[[1, 1188], [2, 4017]], ec_auto_rpm=1910)  # the host's calibration, and the session settings of start-r11.sh
+    SESSION = dict(CAL, curve=[[45, 2200], [70, 4017]], ema_tau_s=30, shortfall_ratio=0.75, thermal_high_c=70, thermal_enter_n=2,
+                   thermal_release_c=67, thermal_release_s=5, hot_c=70, hot_hold_s=10, crit_c=80, start_max_c=65)
 
     def drive(self, temps, fan=None, cls=RecordedFan, **kw):
-        """temps(n): the temperature of the n-th verified second. Returns the controller and [(rpm, target, thermal priority, high band)]."""
-        self.hw.temp_c = 55
-        self.hw.fan = cls(self.hw, self.clock, **(fan or {}))
+        """temps(n): the temperature of the n-th verified second. Returns the controller and [(rpm, target, thermal priority, high band, state)]."""
+        pf.write_json_atomic(pf.PROBE, dict(pf.read_json(pf.PROBE), ec_auto_rpm=1910))
+        pf.write_json_atomic(pf.CALIB, dict(pf.read_json(pf.CALIB), **self.CAL))
+        self.hw.temp_c, self.hw.state_rpm = 55, {1: 1188, 2: 4017}
+        self.hw.fan = cls(self.hw, self.clock, **dict(dict(lo=1070, hi=4017, start=4017), **(fan or {})))
         c, rec = self.started(**dict(self.SESSION, **kw)), []
         while len(rec) < 1801:
             self.hw.temp_c = temps(len(rec))
             self.tick(c)
             if c.verified:
-                rec.append((self.hw.firmware_rpm(), c.target, c.th_high, c.high_band))
+                rec.append((self.hw.firmware_rpm(), c.target, c.th_high, c.high_band, c.cur_state))
         return c, rec
 
     def test_heat_alternating_around_the_limit_is_answered_by_the_curve(self):
         """222: 70 and 69 (or 74) in turn never take thermal priority; the curve reaches the top state in under a minute."""
-        for hot, cool in ((70, 69), (74, 69)):
+        for hot, cool, entry in ((70, 69, 35), (74, 69, 28)):
             with self.subTest(hot=hot):
                 self.tearDown()
                 self.setUp()
                 _, rec = self.drive(lambda n: 55 if n < 200 else (hot, cool)[n % 2])
                 self.assertFalse(any(r[2] for r in rec))
-                after = [r[1] for r in rec[200:]]
-                self.assertTrue(all(b >= a - 30 for a, b in zip(after[:40], after[1:41])))  # demand rises throughout
-                self.assertLess(next(i for i, r in enumerate(rec[200:]) if r[3]), 60)
-                self.assertTrue(all(r[3] for r in rec[260:]))
+                before = [r[1] for r in rec[199:240]]
+                self.assertTrue(all(b > a for a, b in zip(before, before[1:])))  # the target rises at each of the first 40 readings
+                self.assertEqual(next(i for i, r in enumerate(rec[200:], 1) if r[3]), entry)
+                self.assertTrue(all(r[3] and r[4] == 2 for r in rec[200 + entry:]))
 
     def test_a_fast_wave_across_the_high_band_exceeds_the_median(self):
         """217: 62-68 C in 105 s: the high band is entered and left each time. Tracking holds, no fault."""
         _, rec = self.drive(lambda n: min(65, 55 + n // 5) if n < 50 else round(65 + 3 * math.sin(math.tau * (n - 50) / 105)),
-                            fan=dict(drift=30, lo=1070, hi=4017, start=4017))
+                            fan=dict(drift=30))
         worst, med, _ = TestRevision12.judge([r[:2] for r in rec])
         self.assertFalse(any(r[2] for r in rec))
         self.assertLess(worst, 0.15)
@@ -1331,11 +1335,11 @@ class TestRevision14(Base):
     def test_the_exact_orbit_under_the_high_band_is_bounded(self):
         """218: one extra step up, undone by eleven seconds of drift, for ever; only at this exact rate, drift and top level."""
         for drift, lo, hi in ((35.8, 390, 410), (35.79, 0, 300)):
-            with self.subTest(drift=drift), mock.patch.object(sys.modules[__name__], "LEVELS", [[1, 1000], [2, 4017]]):
+            with self.subTest(drift=drift):
                 self.tearDown()
                 self.setUp()
                 _, rec = self.drive(lambda n: min(65, 55 + n // 5) if n < 50 else 64 if n % 13 == 0 else 65,
-                                    fan=dict(drift=drift, scale=393.8 / 345, lo=1070, hi=4017, start=4017), curve=[[45, 2200], [70, 4017]])
+                                    fan=dict(drift=drift, scale=393.8 / 345))
                 worst, med, _ = TestRevision12.judge([r[:2] for r in rec])
                 self.assertLess(worst, 0.15)
                 self.assertTrue(lo <= med <= hi, med)

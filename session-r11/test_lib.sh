@@ -597,9 +597,14 @@ T9 capped_stability; cr=$?
 check "the reading that ends the period does not hide a 3 C drift" [ $cr = 1 ]
 check "and is outside the last minute" grep -q "last-minute mean 530 dC" $FX/out
 teardown
-t9_temps '[ $1 -ge 548000 ] && echo 41000 > $T'
+t9_temps '[ $1 -ge 548000 ] && echo 30000 > $T'
 T9 capped_stability; cr=$?
 check "nor fails a stable period" [ $cr = 0 ]
+check "which ran 480 s in all" grep -q '^5480\.00 ' $FX/proc/uptime
+teardown
+t9_temps '[ $1 -ge 548000 ] && echo 81000 > $T'
+T9 capped_stability; cr=$?
+check "80 C at the reading that ends the period still stops" [ $cr = 1 ]
 teardown
 t9_temps '[ $1 -lt 517000 ] && echo 56000 > $T || echo 50000 > $T'
 T9 capped_stability; cr=$?
@@ -609,6 +614,7 @@ t9_temps '[ $1 -ge 505000 ] && echo 81000 > $T'
 T9 capped_stability; cr=$?
 check "the checks run while settling: 80 C stops at once" [ $cr = 1 ]
 check "for that reason" grep -q "package 81C at the test caps" $FX/out
+check "50 s into the settling" grep -q '^5050\.00 ' $FX/proc/uptime
 teardown
 
 echo "== review_inhibit"

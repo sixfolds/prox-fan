@@ -224,3 +224,75 @@ cool loop | lag 2 s | 3010 | 3179 | 6.0% | 10 | 10 | 0 | 62 | PASS
 cool loop | lag 5 s | 3010 | 3179 | 6.0% | 2 | 2 | 0 | 62 | PASS
 cool loop | rate jitter 15 % per tick | 3079 | 3073 | 4.2% | 156 | 393 | 0 | 63 | PASS
 cool loop | drifts up 40 RPM/s under 2,000 | 3010 | 3179 | 6.0% | 6 | 6 | 0 | 62 | PASS
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded | 3655 | 3918 | 7.5% | 382 | 382 | 0 | 68 | over
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded, end drift 30 | 3655 | 3863 | 6.2% | 562 | 592 | 0 | 68 | over
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded, end drift 20 | 3655 | 3868 | 6.3% | 502 | 582 | 0 | 68 | over
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded, 10 % slower | 3655 | 3927 | 7.7% | 344 | 344 | 0 | 68 | over
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded, 10 % faster | 3655 | 3908 | 7.2% | 421 | 421 | 0 | 68 | over
+62-68 wave of 105 s, phase 0/3 (exploratory) | recorded, 20 % faster | 3655 | 3898 | 7.0% | 459 | 459 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded | 3652 | 3915 | 7.5% | 382 | 382 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded, end drift 30 | 3652 | 3859 | 6.1% | 592 | 592 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded, end drift 20 | 3652 | 3865 | 6.3% | 562 | 582 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded, 10 % slower | 3652 | 3925 | 7.7% | 344 | 344 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded, 10 % faster | 3652 | 3905 | 7.2% | 421 | 421 | 0 | 68 | over
+62-68 wave of 105 s, phase 1/3 (exploratory) | recorded, 20 % faster | 3652 | 3894 | 7.0% | 459 | 459 | 0 | 68 | over
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded | 3654 | 3914 | 7.5% | 219 | 382 | 0 | 68 | PASS
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded, end drift 30 | 3654 | 3857 | 6.1% | 237 | 592 | 0 | 68 | PASS
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded, end drift 20 | 3654 | 3863 | 6.3% | 237 | 582 | 0 | 68 | PASS
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded, 10 % slower | 3654 | 3924 | 7.7% | 198 | 344 | 0 | 68 | PASS
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded, 10 % faster | 3654 | 3904 | 7.2% | 241 | 421 | 0 | 68 | PASS
+62-68 wave of 105 s, phase 2/3 (exploratory) | recorded, 20 % faster | 3654 | 3894 | 7.0% | 263 | 459 | 0 | 68 | PASS
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded | 3655 | 3911 | 7.4% | 145 | 382 | 0 | 68 | PASS
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded, end drift 30 | 3655 | 3853 | 6.2% | 355 | 592 | 0 | 68 | over
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded, end drift 20 | 3655 | 3859 | 6.3% | 345 | 582 | 0 | 68 | over
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded, 10 % slower | 3655 | 3922 | 7.7% | 131 | 344 | 0 | 68 | PASS
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded, 10 % faster | 3655 | 3901 | 7.2% | 160 | 421 | 0 | 68 | PASS
+62-68 wave of 110 s, phase 0/3 (exploratory) | recorded, 20 % faster | 3655 | 3890 | 7.0% | 174 | 459 | 0 | 68 | PASS
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded | 3651 | 3904 | 7.4% | 364 | 382 | 0 | 68 | over
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded, end drift 30 | 3651 | 3841 | 6.1% | 424 | 592 | 0 | 68 | over
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded, end drift 20 | 3651 | 3848 | 6.3% | 404 | 582 | 0 | 68 | over
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded, 10 % slower | 3651 | 3916 | 7.6% | 328 | 344 | 0 | 68 | over
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded, 10 % faster | 3651 | 3893 | 7.2% | 401 | 421 | 0 | 68 | over
+62-68 wave of 110 s, phase 1/3 (exploratory) | recorded, 20 % faster | 3651 | 3882 | 6.9% | 437 | 459 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded | 3655 | 3906 | 7.4% | 382 | 382 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded, end drift 30 | 3655 | 3844 | 6.1% | 592 | 592 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded, end drift 20 | 3655 | 3850 | 6.3% | 542 | 582 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded, 10 % slower | 3655 | 3917 | 7.6% | 344 | 344 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded, 10 % faster | 3655 | 3895 | 7.2% | 421 | 421 | 0 | 68 | over
+62-68 wave of 110 s, phase 2/3 (exploratory) | recorded, 20 % faster | 3655 | 3884 | 6.9% | 459 | 459 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded | 3654 | 3900 | 7.3% | 373 | 382 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded, end drift 30 | 3654 | 3834 | 5.9% | 493 | 592 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded, end drift 20 | 3654 | 3840 | 6.0% | 453 | 582 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded, 10 % slower | 3654 | 3911 | 7.6% | 336 | 344 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded, 10 % faster | 3654 | 3888 | 7.0% | 411 | 421 | 0 | 68 | over
+62-68 wave of 115 s, phase 0/3 (exploratory) | recorded, 20 % faster | 3654 | 3876 | 6.7% | 448 | 459 | 0 | 68 | over
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded | 3655 | 3906 | 7.3% | 163 | 382 | 0 | 68 | PASS
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded, end drift 30 | 3655 | 3844 | 6.0% | 343 | 592 | 0 | 68 | over
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded, end drift 20 | 3655 | 3850 | 6.2% | 343 | 582 | 0 | 68 | over
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded, 10 % slower | 3655 | 3917 | 7.6% | 146 | 344 | 0 | 68 | PASS
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded, 10 % faster | 3655 | 3895 | 7.1% | 180 | 421 | 0 | 68 | PASS
+62-68 wave of 115 s, phase 1/3 (exploratory) | recorded, 20 % faster | 3655 | 3884 | 6.9% | 196 | 459 | 0 | 68 | PASS
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded | 3653 | 3899 | 7.4% | 310 | 382 | 0 | 68 | over
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded, end drift 30 | 3653 | 3833 | 6.0% | 370 | 592 | 0 | 68 | over
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded, end drift 20 | 3653 | 3839 | 6.1% | 350 | 582 | 0 | 68 | over
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded, 10 % slower | 3653 | 3911 | 7.6% | 278 | 344 | 0 | 68 | PASS
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded, 10 % faster | 3653 | 3887 | 7.1% | 341 | 421 | 0 | 68 | over
+62-68 wave of 115 s, phase 2/3 (exploratory) | recorded, 20 % faster | 3653 | 3875 | 6.9% | 372 | 459 | 0 | 68 | over
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded | 3656 | 3901 | 7.3% | 191 | 382 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded, end drift 30 | 3656 | 3835 | 5.8% | 296 | 592 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded, end drift 20 | 3656 | 3841 | 5.9% | 291 | 582 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded, 10 % slower | 3656 | 3912 | 7.6% | 172 | 344 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded, 10 % faster | 3656 | 3889 | 7.0% | 210 | 421 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 0/3 (exploratory) | recorded, 20 % faster | 3656 | 3877 | 6.8% | 230 | 459 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded | 3653 | 3901 | 7.2% | 218 | 382 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded, end drift 30 | 3653 | 3836 | 5.7% | 324 | 592 | 0 | 68 | over
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded, end drift 20 | 3653 | 3842 | 5.9% | 308 | 582 | 0 | 68 | over
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded, 10 % slower | 3653 | 3913 | 7.5% | 196 | 344 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded, 10 % faster | 3653 | 3889 | 6.9% | 241 | 421 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 1/3 (exploratory) | recorded, 20 % faster | 3653 | 3878 | 6.7% | 262 | 459 | 0 | 68 | PASS
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded | 3651 | 3894 | 7.3% | 382 | 382 | 0 | 68 | over
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded, end drift 30 | 3651 | 3825 | 5.8% | 592 | 592 | 0 | 68 | over
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded, end drift 20 | 3651 | 3831 | 5.9% | 582 | 582 | 0 | 68 | over
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded, 10 % slower | 3651 | 3906 | 7.5% | 344 | 344 | 0 | 68 | over
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded, 10 % faster | 3651 | 3882 | 7.0% | 421 | 421 | 0 | 68 | over
+62-68 wave of 120 s, phase 2/3 (exploratory) | recorded, 20 % faster | 3651 | 3869 | 6.7% | 459 | 459 | 0 | 68 | over
