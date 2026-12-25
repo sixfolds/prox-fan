@@ -635,6 +635,8 @@ class RefusalTest(StepsBase):
                   dict(at=dict(dict.fromkeys(steps.LONGEST, self.clock()), temp=self.clock() - 4)), dict(at=dict(dict.fromkeys(steps.LONGEST, self.clock()), power=self.clock() - 7))):
             self.record(**k)
             self.stops(steps.sound, False)
+        self.record(at=dict(dict.fromkeys(steps.LONGEST, self.clock()), energy=None))
+        self.stops(steps.sound, False, why="not read")
         self.record(on=True, ovr=False, rpm=2400, full_since=None)
         steps.sound(True)
         with mock.patch.object(pr.pf, "load_ok", lambda running: 1):

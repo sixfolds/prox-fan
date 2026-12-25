@@ -273,7 +273,7 @@ together with those in force by then, in one replacement of the file; until both
   readings after it was asked (full speed, stock power, VM, host, the inhibit unchanged, nothing owed) and otherwise watches on, so no check is left for a time when nobody watches.
   `session.json` is written last, over the hashes of everything else but the log still being written, and is the only mark of a finished session. The session is PASS only with every step passed, a yield seen under load and every yield's manual return.
 
-**Offline tests.** `test_protect.py` and `test_steps.py` (121, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
+**Offline tests.** `test_protect.py` and `test_steps.py` (122, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
 watchdogs and stop hooks under systemd on a throwaway CI machine with fake hardware files and `/run` as another filesystem; `.github/breakages.py` puts in deliberate faults one at a time, and each
 must fail an assertion of the test that is there for it (`breakages.json`), with every test run, none skipped and no error. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first,
 in that order, before the curve is started.

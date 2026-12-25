@@ -889,6 +889,17 @@ class CapperTest(Base):
         self.clock.t += 2
         fixture.put(self.root, "sys/class/powercap/intel-rapl:0/energy_uj", 1000 + 80_000_000)
         self.assertEqual(m(), (40.0, t, t + 2.0))
+        real, t = pr.rd, self.clock()
+
+        def slow(path):  # each reading of the counter takes 0.25 s: what is certainly between two of them ends before the second begins
+            v = real(path)
+            self.clock.t += 0.25 if path.endswith("energy_uj") and "max" not in path else 0
+            return v
+        with mock.patch.object(pr, "rd", slow):
+            self.clock.t += 2
+            self.assertEqual(m()[1:], (t, t + 2.0))
+            self.clock.t += 2
+            self.assertEqual(m()[1:], (t + 2.25, t + 4.25))
 
     def test_the_guest_answers(self):
         path = self.root + "/g"
@@ -1141,6 +1152,13 @@ class MonitorTest(Base):
         self.pwr, t = "other", self.clock()
         self.run_all(24, keeper)
         self.assertEqual([a[2] - t for a in self.acts if a[0] == "cap"][:1], [21])
+
+    def test_what_was_never_read_has_no_time(self):
+        with mock.patch.object(pr, "Meter", lambda: lambda: (None, None, None)):
+            w, watch = self.process(pr.watch, INV)
+        self.run_all(3, watch)
+        s = pr.rj(pr.RUN + "/watcher.json")
+        self.assertEqual(([k for k, t in s["at"].items() if t is None], s["energy_from"]), (["energy"], None))
 
     def test_both_take_note_of_a_restoration(self):
         w, watch = self.process(pr.watch, INV)

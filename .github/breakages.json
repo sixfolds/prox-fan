@@ -94,9 +94,6 @@
  " or self.units[u][\"Job\"] not in (\"\", \"0\"))] -> )]": [
   "test_a_stop_that_was_asked_for_is_not_forgotten"
  ],
- "        if self.watts is not None:\n            self.at ->         if True:\n            self.at": [
-  "test_energy_has_its_own_time"
- ],
  "now - self.inhibit_since >= 5 -> False": [
   "test_other_trips"
  ],
@@ -256,9 +253,6 @@
  "if (r.get(\"valid\") is not True or r.get(\"temp_c\") -> if (r.get(\"temp_c\")": [
   "test_trigger"
  ],
- "found.index(r) < found.index(abort) and -> ": [
-  "test_what_the_abort_after_the_killed_guard_explains"
- ],
  "    established()\n    need(at_rest() ->     need(at_rest()": [
   "test_the_guard_comes_first"
  ],
@@ -327,9 +321,6 @@
   "test_sound",
   "test_the_gate",
   "test_too_warm_at_the_start_is_not_started"
- ],
- "need(not old and not unread(s), -> need(not unread(s),": [
-  "test_sound"
  ],
  "need(not s[\"critical\"], -> need(True,": [
   "test_sound"
@@ -467,9 +458,6 @@
  "j.t0[k] > asked and now - j.at[k] <= most -> j.t0[k] > asked": [
   "test_no_retirement_by_old_readings_or_at_other_power"
  ],
- "now - j.at[\"ovr\"] <= 3 and -> ": [
-  "test_no_retirement_by_old_readings_or_at_other_power"
- ],
  "looked is not None and looked >= a[\"at\"] and -> ": [
   "test_the_answer_to_the_challenge"
  ],
@@ -501,13 +489,6 @@
  "not load[\"began\"] < at -> False": [
   "test_decided_under_the_load"
  ],
- "at - load[\"alive\"] <= 5 and any -> any": [
-  "test_decided_under_the_load"
- ],
- "any(0 <= t - at <= 5 for t in there) -> True": [
-  "test_a_yield_counts_for_the_load_it_was_decided_under",
-  "test_decided_under_the_load"
- ],
  "list(range(first, last + 1)) -> sorted(r[\"seq\"] for r in part)": [
   "test_a_yield_counts_for_the_load_it_was_decided_under",
   "test_whole"
@@ -526,18 +507,9 @@
   "test_covered",
   "test_gaps"
  ],
- "min(seen) > min(by) >= t0 -> min(seen) > t0": [
-  "test_what_the_abort_after_the_killed_guard_explains"
- ],
- "min(seen) > min(by) >= t0 -> min(seen) > min(by)": [
-  "test_what_the_abort_after_the_killed_guard_explains"
- ],
  "if v in (\"FAIL\", \"STOP\") and n != \"abandon\"] -> if v == \"FAIL\" and n != \"abandon\"]": [
   "test_after_a_failure_only_the_way_out",
   "test_an_interrupted_review_is_a_stop"
- ],
- "need(set(want) <= set(reasons()), -> need(True,": [
-  "test_an_unfinished_review_puts_its_reasons_back"
  ],
  "(pf.INHIBIT + CLAIMED, f\"{of}/inhibit\") -> (pf.INHIBIT + CLAIMED,)": [
   "test_an_interrupted_review_keeps_its_reasons"
@@ -563,16 +535,10 @@
  "token=pr.power_mode()[2]) -> token=0)": [
   "test_the_short_way_back_only_from_the_demonstration"
  ],
- "if get(\"demo\") != Raise.emergency(): -> if False:": [
-  "test_the_short_way_back_only_from_the_demonstration"
- ],
  "and quiet_aborts(\"steps.py step restore\") -> ": [
   "test_admission_by_the_clock_of_now"
  ],
  "need(not curve or pf.load_ok() == 0, -> need(not curve or pf.load_ok(True) == 0,": [
-  "test_admission_by_the_clock_of_now"
- ],
- "now - s[\"at\"][k] > limit + 1]\n    if old -> False]\n    if old": [
   "test_admission_by_the_clock_of_now"
  ],
  "rj(pf.EVERYDAY_RUN) == was and -> ": [
@@ -584,13 +550,138 @@
  "u.get(\"invocation\") is not None -> a.get(\"invocation\")": [
   "test_the_guard_comes_first"
  ],
- "if not any(0 <= rec[\"last\"][\"obs_mono\"] - x[\"at\"] <= 600 for x in loads): -> if not loads:": [
-  "test_every_end_of_a_curve_is_accounted_for"
- ],
- "and x[\"controller\"] == c[\"controller\"]] -> ]": [
-  "test_every_end_of_a_curve_is_accounted_for"
- ],
  "need(rec.get(\"end\") == pf.EXIT_YIELD, f\"the curve ended -> need(True, f\"the curve ended": [
   "test_every_end_of_a_curve_is_accounted_for"
+ ],
+ "if self.watts is not None: -> if True:": [
+  "test_energy_has_its_own_time"
+ ],
+ "by_it and found.index(r) < found.index(abort) -> by_it": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "need(not old, f -> need(True, f": [
+  "test_sound"
+ ],
+ "if get(\"demo\") != was: -> if False:": [
+  "test_the_short_way_back_only_from_the_demonstration"
+ ],
+ "if old or here is None or here > pr.ATTEND_S: -> if here is None or here > pr.ATTEND_S:": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "if old or here is None or here > pr.ATTEND_S: -> if old:": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "[(began, ra, oa)] -> [(ra, ra, oa)]": [
+  "test_a_reading_under_way_answers_nothing"
+ ],
+ "now - asked <= RETIRE_S and -> ": [
+  "test_no_retirement_by_old_readings_or_at_other_power"
+ ],
+ "(\"rpm\", 3), (\"ovr\", 3), (\"power\", -> (\"power\",": [
+  "test_no_retirement_by_old_readings_or_at_other_power"
+ ],
+ "            if on:\n                self.halted.add(self.inv)\n -> ": [
+  "test_a_stop_is_on_record_before_it_is_made",
+  "test_heat"
+ ],
+ "        self.halt = reason\n\n ->         self.halt = reason\n        self.dispatch()\n\n": [
+  "test_a_stop_is_on_record_before_it_is_made"
+ ],
+ "            self._read(\"energy\", began, ended) ->             self._read(\"energy\", began, now)": [
+  "test_energy_has_its_own_time"
+ ],
+ "t if k in j.read else None -> t": [
+  "test_what_was_never_read_has_no_time"
+ ],
+ "prev[2], t0 -> prev[2], at": [
+  "test_the_readings"
+ ],
+ " or None in s[\"at\"].values() -> ": [
+  "test_sound"
+ ],
+ "limit + (k not in (\"vm\", \"host\")) -> limit + 1": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "    left_by_watcher()\n    need(not os.path.exists(pf.INHIBIT), \"inhibited meanwhile\") ->     need(not os.path.exists(pf.INHIBIT), \"inhibited meanwhile\")": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "need(not os.path.exists(pf.INHIBIT), \"inhibited meanwhile\") -> pass": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "need(not pr.duties(), \"something is owed\") -> pass": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "h.get(\"invocation\") == inv and pf.is_num -> pf.is_num": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "and now - h[\"mono\"] < pr.BEAT_S and not h[\"owed\"] -> and not h[\"owed\"]": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "need(s[\"on\"] is curve and s[\"mode\"] -> need(s[\"mode\"]": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "\"InvocationID\", \"ActiveState\")\n    last()\n -> \"InvocationID\", \"ActiveState\")\n": [
+  "test_nothing_that_waits_between_the_admission_and_the_start"
+ ],
+ "            raise Kept(\"NOT STARTED: the power was capped again meanwhile; `restore` again, which settles first\") ->             pass": [
+  "test_the_short_way_back_only_from_the_demonstration"
+ ],
+ "(x[\"controller\"], x[\"nonce\"]) == (c[\"controller\"], c[\"nonce\"]) -> x[\"controller\"] == c[\"controller\"]": [
+  "test_every_end_of_a_curve_is_accounted_for"
+ ],
+ "(x[\"controller\"], x[\"nonce\"]) == (c[\"controller\"], c[\"nonce\"]) -> x[\"nonce\"] == c[\"nonce\"]": [
+  "test_every_end_of_a_curve_is_accounted_for"
+ ],
+ "if ran is None or not under_load(rec[\"last\"][\"obs_mono\"], ran, rec.get(\"load\")): -> if ran is None:": [
+  "test_every_end_of_a_curve_is_accounted_for"
+ ],
+ "r.get(\"cycle_dropped\") == 0 and r.get(\"cycle_errors\") == 0 -> True": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under",
+  "test_whole"
+ ],
+ "cycle_errors=log.get(\"errors\")) -> cycle_errors=0)": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "cycle_dropped=log.get(\"dropped\"), -> cycle_dropped=0,": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "not halted(c) and under_load( -> under_load(": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "set(load[\"workers\"]) <= set(there[\"by\"].get(load[\"unit\"], [])) -> len(load[\"workers\"]) <= len(there[\"by\"].get(load[\"unit\"], []))": [
+  "test_decided_under_the_load"
+ ],
+ "set(load[\"workers\"]) <= set(there[\"by\"].get(load[\"unit\"], [])) -> bool(there[\"by\"].get(load[\"unit\"], []))": [
+  "test_decided_under_the_load"
+ ],
+ "load[\"result\"] == \"signal\" and bool(load[\"workers\"]) -> bool(load[\"workers\"])": [
+  "test_decided_under_the_load"
+ ],
+ "load[\"result\"] == \"signal\" and bool(load[\"workers\"]) -> load[\"result\"] == \"signal\"": [
+  "test_decided_under_the_load"
+ ],
+ "0 <= there[\"from\"] - at <= 2.5 -> True": [
+  "test_decided_under_the_load"
+ ],
+ "len(set(ids)) == n and -> len(ids) == n and": [
+  "test_load_outcome"
+ ],
+ "if out[\"how\"] == \"protection\" and result not in (\"exit-code\", \"signal\"): -> if False:": [
+  "test_load_outcome"
+ ],
+ "t0 <= min(wrote) <= seen_on -> t0 <= min(wrote)": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "t0 <= min(wrote) <= seen_on -> min(wrote) <= seen_on": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "min(seen) > t0, -> True,": [
+  "test_what_the_abort_after_the_killed_guard_explains"
+ ],
+ "            pf.write_sync(pf.INHIBIT, \"\\n\".join(both) + \"\\n\") ->             [pf.set_inhibit(text(x)) for x in reversed(both) if text(x) not in reasons()]": [
+  "test_an_unfinished_review_puts_its_reasons_back"
+ ],
+ "[r[\"energy_from\"], r[\"at\"][k]] -> [r[\"at\"][k]]": [
+  "test_gaps"
  ]
 }
