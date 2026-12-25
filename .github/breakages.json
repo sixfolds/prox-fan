@@ -433,7 +433,7 @@
  "need(s[\"unwell\"] is None and pr.clock() -> need(pr.clock()": [
   "test_every_failure_puts_the_caps_back"
  ],
- "need(mode == \"moving\" and token == self.token and -> need(": [
+ "need(mode == \"moving\" and token == self.token and all(h.get(\"moving\") == token for h in beats), \"the -> need(True, \"the": [
   "test_every_failure_puts_the_caps_back"
  ],
  "            need(pr.clock() < self.end, ->             need(True,": [

@@ -75,7 +75,7 @@ M = [  # what is judged
  (S, '((1, "short_term"), (0, "long_term"))', '((0, "long_term"), (1, "short_term"))'), (S, 'done = pr.rollback(self.capper, f"restoration failed', 'done = str(f"restoration failed'),
  (S, "need(self.noted() == self.trips and", "need("), (S, "need(pr.rpm() >= pr.FULL_RPM and pr.override() is True", "need(True"), (S, 'h["owed"] or h["writers"] or h["aborting"] for h in beats)', 'h["owed"] or h["aborting"] for h in beats)'),
  (S, 'and not s["owed"] and not pr.duties(), "a cap', 'and not s["owed"], "a cap'), (S, 'need(quiet_aborts() and product_gone(),', "need(quiet_aborts(),"), (S, "need(quiet_aborts() and product_gone(),", "need(product_gone(),"),
- (S, 'need(s["unwell"] is None and pr.clock()', "need(pr.clock()"), (S, 'need(mode == "moving" and token == self.token and', "need("), (S, "            need(pr.clock() < self.end,", "            need(True,"),
+ (S, 'need(s["unwell"] is None and pr.clock()', "need(pr.clock()"), (S, 'need(mode == "moving" and token == self.token and all(h.get("moving") == token for h in beats), "the', 'need(True, "the'), (S, "            need(pr.clock() < self.end,", "            need(True,"),
  (S, 'pr.clock() - s["at"]["vm"] <= pr.VM_S and', ""), (S, "and here is not None and here <= pr.ATTEND_S, f", ", f"), (S, 'pr.clock() - h["mono"] < pr.BEAT_S for h in beats)', "True for h in beats)"),
  (S, 'all((rj(f"{pr.RUN}/{name}.hb") or {}).get("moving") == self.token for name in PROTECTORS)', "True"), (S, "            sound(False, tripped=True)\n            pf.remove", "            pf.remove")]
 
