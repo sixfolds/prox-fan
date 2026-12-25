@@ -894,7 +894,7 @@ class Monitor:
         return (j is not None and j.on is False and j.est_at is not None and j.proof.at(asked) is not None and j.at["power"] > asked and j.pbad == 0 and power_mode()[0] != "moving"
                 and not self.enf.owed and not duties() and not j.loads and not self.enf.capper.writers() and not self.act.aborting and not os.path.exists(f"{RUN}/tripped"))
 
-    def leave(self, name, others=True):
+    def leave(self, name):
         """Is an acknowledged retirement asked of this invocation, and possible? Refused after 25 s."""
         ask = f"{RUN}/{name}.retire"
         r = rj(ask) or {}
@@ -902,7 +902,7 @@ class Monitor:
             self.ask_at = None
             return False
         self.ask_at = self.ask_at or clock()
-        if others and self.may_go(self.ask_at):
+        if self.may_go(self.ask_at):
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")
             return True
@@ -970,7 +970,7 @@ def keeper():
             m.act.trip(f"watcher-{inv[:8]}", "the watcher is silent", seen["mono"] + BEAT_S)
         m.active = silent or inv is not None and inv == left
         m.look()
-        return m.leave("keeper", inv is not None and inv == left)
+        return m.leave("keeper")  # never while standing by: then it has judged nothing
     return m.go("keeper", one)
 
 

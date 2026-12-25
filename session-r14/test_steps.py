@@ -48,9 +48,16 @@ class StepsBase(Base):
         pr.pf.write_json_atomic(pr.RUN + "/watcher.json", s)
         return s
 
+    def got(self, fn, *a):
+        try:
+            return fn(*a)
+        except steps.Stop as e:
+            return e
+
     def stops(self, fn, *a, why=None, kind=steps.Stop, **k):
-        with self.assertRaises(kind) as c:
+        with self.assertRaises(Exception) as c:
             fn(*a, **k)
+        self.assertIsInstance(c.exception, kind)
         if why:
             self.assertIn(why, str(c.exception))
 
@@ -88,7 +95,11 @@ class JudgementTest(StepsBase):
         self.assertIsNone(T(hot, [81.0] * 6 + [79.0] + [81.0] * 6, 81.0))
         self.assertIsNone(T("79C >= hot_c: full speed", [81.0] * 12, 79.0))
         self.assertIsNone(T(hot, [81.0] * 12, 81.0, end=16.0))  # a gap before it
+        self.assertIsNone(T("critical 95C", [60.0], 95.0, end=9.0))
         self.assertIsNone(T(hot, [], 81.0))
+        late = [cycle(i, 81.0, i + 1.0 + 3 * (i > 5)) for i in range(12)]  # a gap among the cycles
+        obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 81.0, "obs_mono": 16.0}
+        self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, late, c))
         self.assertIsNotNone(T(top, [71.0] * 30, 71.0))
         self.assertIsNone(T(top, [71.0] * 29, 71.0))
         self.assertIsNone(T(top, [71.0] * 40, 71.0, state=1))
@@ -217,10 +228,10 @@ class JudgementTest(StepsBase):
 
     def test_answered(self):
         pr.owe("full", "old", 900.0, 30, "")
-        self.assertEqual(steps.answered(950.0), [])
+        self.assertEqual(self.got(steps.answered, 950.0), [])
         pr.owe("full", "end", 1000.0, 30, "")
         self.stops(steps.answered, 950.0, why="not met")
-        f = pr.duty_file("full", "end", 1000.0)
+        f = pr.duty_file("full", "end", 1000.0)[:-5]
         pr.pf.write_json_atomic(f"{f}.watcher.met", {"how": "ok", "at": 1001.0, "late": False})
         self.assertEqual(len(steps.answered(950.0)), 1)
         pr.pf.write_json_atomic(f"{f}.keeper.met", {"how": "ok", "at": 1040.0, "late": True})
@@ -257,7 +268,7 @@ class RefusalTest(StepsBase):
         self.stops(steps.sound, True)
         pr.owe("full", "x", 1.0, 30, "")
         self.stops(steps.sound, False, why="owed")
-        pr.pf.write_json_atomic(pr.duty_file("full", "x", 1.0) + ".watcher.met", {"how": "ok", "at": 2.0, "late": False})
+        pr.pf.write_json_atomic(pr.duty_file("full", "x", 1.0)[:-5] + ".watcher.met", {"how": "ok", "at": 2.0, "late": False})
         for k in ("owed", "aborting"):
             self.beats[1][k] = 1
             self.stops(steps.sound, False, why="owed")
@@ -343,6 +354,7 @@ class RefusalTest(StepsBase):
         pr.pf.write_sync(pr.RUN + "/evidence", other)
         ran = []
         with mock.patch.object(steps, "sh", lambda *a, **k: "s14-step.service loaded active" if "list-units" in a else ""), mock.patch.object(steps, "recover_control", lambda *a: ran.append(a)):
+            self.stops(steps.enter, ["0" * 64], kind=steps.Refused, why="was not closed")
             self.assertEqual(steps.step(["enter", "0" * 64]), 3)
             self.assertEqual((ran, pr.rd(pr.RUN + "/evidence")), ([], other))
             pr.pf.write_json_atomic(other + "/session.json", {})
@@ -403,6 +415,13 @@ class RefusalTest(StepsBase):
                     self.assertEqual((steps.step(["enter"]), os.path.exists(self.e + "/session.json")), (1, False))
                 self.assertEqual(steps.step(["enter"]), 0)
             self.assertEqual(pr.rj(self.e + "/session.json")["evidence"], steps.sha(self.e + "/SHA256SUMS"))
+
+    def test_a_process_that_has_just_started_is_waited_for(self):
+        self.record(vm_ms=None)
+        self.each = self.record
+        t = self.clock()
+        steps.established()
+        self.assertEqual(self.clock(), t + 1)
 
     def test_the_gate(self):
         temps = iter([60.0, 54.0, 56.0, 55.0, 54.0, 53.0])

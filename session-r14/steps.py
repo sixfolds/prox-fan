@@ -188,6 +188,11 @@ def left_by_watcher():
 LONGEST = {"temp": 3, "rpm": 5, "ovr": 4, "power": 6, "crit": 8, "mgr": 6, "vm": pr.VM_S, "host": pr.HOST_S}  # between two good readings of a channel, s
 
 
+def unread(s):
+    """Has a protecting process that has just started not had an answer from every channel yet?"""
+    return None in [s[k] for k in ("temp", "rpm", "ovr", "power", "critical", "vm_ms", "free_kb", "pressure")]
+
+
 def sound(curve, mode="stock", tripped=False):
     """Everything that must hold in and between steps; `curve`: verified curve control runs, or full speed is established without it.
     `tripped`: after an emergency, an inhibit and the notes of the trip are no obstacle."""
@@ -196,7 +201,7 @@ def sound(curve, mode="stock", tripped=False):
         need(not os.path.exists(pf.INHIBIT), f"inhibited: {reasons()}")
     beats, s = protected(), state()
     old = [k for k, limit in LONGEST.items() if s["mono"] - s["at"][k] > limit]
-    need(not old and None not in (s["temp"], s["rpm"], s["ovr"], s["power"], s["critical"], s["vm_ms"], s["free_kb"], s["pressure"]), f"not read: {old or s}")
+    need(not old and not unread(s), f"not read: {old or s}")
     need(s["mode"] == mode and s["power"] == mode, f"power is {s['power']}, mode {s['mode']}, not {mode}")
     need(s["unwell"] is None, f"unwell: {s['unwell']}")
     need(not s["critical"], f"critical temperature status: {s['critical']}")
@@ -212,7 +217,7 @@ def established(within=40):
     """Watcher and keeper have both verified full speed, and nothing is owed any more."""
     def rest():
         s = state()
-        return s["on"] is False and s["full_since"] is not None and not s["owed"] and not pr.duties() and not any(h["owed"] or h["aborting"] for h in protected())
+        return s["on"] is False and s["full_since"] is not None and not unread(s) and not s["owed"] and not pr.duties() and not any(h["owed"] or h["aborting"] for h in protected())
     need(wait(rest, within), "full speed is not established")
 
 

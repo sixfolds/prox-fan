@@ -474,7 +474,7 @@ class EnforcerTest(Base):
         pr.set_power_mode("moving", "x")
         t = self.clock()
         self.run_for(25)
-        self.assertEqual(self.capper.calls[0], t + 21)
+        self.assertEqual(self.capper.calls[:1], [t + 21])
 
     def test_full_speed_in_time(self):
         self.run_for(5)
@@ -653,6 +653,7 @@ class CapperTest(Base):
         """The register, PL4's window or another zone hangs: both limits are lowered all the same, again and again."""
         gate = threading.Event()
         self.addCleanup(gate.set)
+        t0 = time.monotonic()
         with mock.patch.object(pr, "rapl", lambda: gate.wait(20)), mock.patch.object(pr, "power_mode", lambda: gate.wait(20)):
             for n in range(1, 4):
                 self.go(False)
@@ -662,6 +663,7 @@ class CapperTest(Base):
                 self.assertEqual((fixture.limits(self.root), self.c.ok_at, self.c.tries), ([30, 30], None, n))
                 for i, w in ((0, 65), (1, 175)):
                     fixture.put(self.root, os.path.relpath(fixture.limit_file(self.root, i), self.root), w * fixture.W)
+            self.assertLess(time.monotonic() - t0, 15)  # none of the writers waited for a reading
 
     def test_no_new_thread(self):
         """The threads started beforehand do it."""
@@ -908,8 +910,9 @@ class MonitorTest(Base):
         for _ in range(9):
             self.clock.t += 1
             keeper()
-            if not pr.retired("watch", INV):
-                watch()
+            if not pr.retired("watch", INV) and watch():
+                keeper()
+                self.assertTrue(k.active)  # at once, not when the last heartbeat is old
         self.assertTrue(pr.retired("watch", INV) and k.active)
         self.run_all(12, keeper)
         self.assertEqual(self.acts, [])

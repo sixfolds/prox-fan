@@ -40,7 +40,7 @@ M = [  # what is judged
  (P, 'and rd(zone + "/enabled") == "1"', ""), (P, "            self.jobs.put((key, fn, args))", "            pass"), (P, "        self.last, self.tries = clock(), self.tries + 1", "        self.last, self.tries = clock(), self.tries + 1; rapl()"),
  # the two processes
  (P, "j.proof.at(asked) is not None", "True"), (P, 'silent or inv is not None and inv == left\n', "silent\n"), (P, "silent and inv not in (left, told)", "silent and inv != told"),
- (P, 'm.leave("keeper", inv is not None and inv == left)', 'm.leave("keeper")'),
+ (P, "j is not None and j.on is False and", "j is None or j.on is False and"), (S, "not unread(s) and not s", "not s"),
  # the steps' judgements
  (S, "(done - start_us) / 1e6 >= 289", "True"), (S, "t > start_us > 0", "True"), (S, 'and result == "success"', 'and result in ("success", "")'), (S, "if off >= 2:", "if off >= 1:"),
  (S, "high = high or hot >= 2", "high = high or hot >= 1"), (S, "if at - low >= 5:", "if at - low >= 9:"), (S, "span >= seconds - 0.2", "True"), (S, 'run[-1]["obs_mono"] - r["obs_mono"] > 2.5', "False"),
@@ -48,7 +48,7 @@ M = [  # what is judged
  (S, '-1 <= at - g["mono"] <= 3', "True"), (S, "if worst > limit + 1:", "if False:"), (S, 'rows_[0]["lost_lines"] != rows_[-1]["lost_lines"]', "False"), (S, "if v and clock() <= end:", "if v:"),
  (S, 'need(found == x["found"] and', "need("), (S, "    if got != found:", "    if False:"), (S, 'all(x["late"] is False for x in m.values())', 'any(x["late"] is False for x in m.values())'),
  (S, 'if d["since"] < since:', "if False:"), (S, 's["unwell"] is None, f"unwell', 'True, f"unwell'), (S, 'need(s["mode"] == mode and', "need("),
- (S, ' and s["ovr"] is True, "full speed is not', ', "full speed is not'), (S, "need(not old and None not in", "need(None not in"), (S, 'need(not s["critical"],', "need(True,"),
+ (S, ' and s["ovr"] is True, "full speed is not', ', "full speed is not'), (S, "need(not old and not unread(s),", "need(not unread(s),"), (S, 'need(not s["critical"],', "need(True,"),
  (S, "and pf.load_ok() == 0", ""), (S, "    n, end = 0, clock() + 1200", "    n, end = 2, clock() + 1200"), (S, 'n = n + 1 if s["temp"] <= 55 else 0', 'n = n + 1 if s["temp"] <= 55 else n'),
  (S, "        left_by_watcher()\n        return rec\n    try", "        return rec\n    try"), (S, "raise Kept(f\"NOT STARTED: {state()['unwell']}\")", "pass"),
  (S, 'not os.path.exists(f"{pr.RUN}/tripped") and not os.path.exists(pf.INHIBIT), f"more', 'True, f"more'),
