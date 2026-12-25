@@ -1319,7 +1319,7 @@ def step(a):
     global D
     name, code, final, D = label(a), 0, None, None
     why = missing(a)
-    D = f"{E}/{len(glob.glob(f'{E}/[0-9][0-9][0-9]-*')) + 1:03d}-{name}"
+    D = f"{E}/{max([int(os.path.basename(d)[:3]) for d in glob.glob(f'{E}/[0-9][0-9][0-9]-*')], default=0) + 1:03d}-{name}"
     try:
         os.makedirs(f"{E}/state", exist_ok=True)
         os.mkdir(D)

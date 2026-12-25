@@ -32,6 +32,7 @@ def ok(what, cond):
     N += 1
     print(("ok   " if cond else "FAIL ") + what, flush=True)
     if not cond:
+        os.system(f"tail -n 8 {steps.E}/step-*.log; journalctl -b --no-pager -u s14-step | tail -n 20")
         for f in ("watch.log", "keeper.log"):
             os.system(f"tail -n 25 {steps.E}/{f} | cut -c1-600")
         os.system("systemctl status s14-watch s14-keeper --no-pager; journalctl -b --no-pager -u s14-watch -u s14-keeper | tail -n 30")
