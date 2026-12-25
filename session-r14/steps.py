@@ -204,7 +204,7 @@ def sound(curve, mode="stock", tripped=False):
     `tripped`: after an emergency, an inhibit and the notes of the trip are no obstacle."""
     if not tripped:
         left_by_watcher()
-        need(not os.path.exists(pf.INHIBIT), f"inhibited: {reasons()}")
+        need(pr.inhibited() is None, f"inhibited: {reasons()}")
     beats, s = protected(), state()
     need(not unread(s), f"not read: {s}")
     old = [k for k, limit in LONGEST.items() if s["mono"] - s["at"][k] > limit]
@@ -229,12 +229,15 @@ def admit(curve):
         raise Kept(f"NOT STARTED: {why}")
     need(not os.path.exists(PHASE()) and quiet_aborts("steps.py step restore"), "a restoration of power is not finished")
     sound(curve)
+    ids = (pf.unit_invocation(CTL), pf.unit_invocation("prox-fan-guard.service")) if curve else None
     need(not curve or pf.load_ok() == 0, "the curve does not run verified")
     left_by_watcher()
-    need(not os.path.exists(pf.INHIBIT), "inhibited meanwhile")
+    need(pr.inhibited() is None, "inhibited meanwhile")
     need(not pr.duties(), "something is owed")
     s, units = state(), {name: ((rj(f"{pr.RUN}/{name}.unit") or {}).get("invocation"), rj(f"{pr.RUN}/{name}.hb") or {}) for name in PROTECTORS}
+    records = rj(pf.STATUS) or {}, rj(pf.GUARD_STATUS) or {}
     here, now = pr.attend_age(), pr.clock()
+    need(not curve or pf.load_records_ok(*records, *ids, now=now), "the curve does not run verified by now")
     need(all(inv is not None and h.get("invocation") == inv and pf.is_num(h.get("mono")) and now - h["mono"] < pr.BEAT_S and not h["owed"] and not h["aborting"]
              for inv, h in units.values()), "the watcher or the keeper is silent or not at rest")
     need(s["on"] is curve and s["mode"] == s["power"] == "stock" and not s["critical"] and (curve or s["full_since"] is not None and s["rpm"] >= pr.FULL_RPM), "it changed meanwhile")
@@ -261,12 +264,13 @@ def reach(row, t):
 
 def gaps(rows_, t0, t1):
     """Where the watcher's records do not cover t0 to t1: channels without a real reading before the start or after the end, or for too long
-    between them, and dropped records. A power measurement counts from one reading of the energy counter to the next, by their own times: it must begin
-    before the start and end after the end."""
+    between them, and dropped records. A power measurement counts from the end of one reading of the energy counter to the end of the next: that is how long
+    it is. What it surely covers ends where the second reading began: that must be after the end."""
     out = []
     for k, limit in dict(LONGEST, mono=3.5).items():
-        at = sorted({x for r in rows_ for x in ([r["mono"]] if k == "mono" else [r["energy_from"], r["at"][k]] if k == "energy" else [r["at"][k]])} - {None})
-        if not at or at[0] > t0 or at[-1] < t1:
+        at = sorted({x for r in rows_ for x in ([r["mono"]] if k == "mono" else [r["energy_from"], r["energy_to"]] if k == "energy" else [r["at"][k]])} - {None})
+        last = max((r["at"][k] for r in rows_ if r["at"][k] is not None), default=0) if k == "energy" else at[-1] if at else 0
+        if not at or at[0] > t0 or last < t1:
             out.append(f"{k}: no reading {'before the start' if not at or at[0] > t0 else 'after the end'}")
             continue
         worst = max([b - a for a, b in zip(at, at[1:]) if b > t0 and a < t1], default=0)
@@ -384,7 +388,7 @@ def start_unit(name):
 
 def retire(name):
     inv = rj(f"{pr.RUN}/{name}.unit")["invocation"]
-    pf.write_json_atomic(f"{pr.RUN}/{name}.retire", {"invocation": inv, "inhibit": pr.inhibited()})
+    pf.write_json_atomic(f"{pr.RUN}/{name}.retire", {"invocation": inv, "inhibit": pr.inhibited(), "at": pr.clock()})
     need(wait(lambda: show(f"s14-{name}.service", "ActiveState")["ActiveState"] in ("inactive", "failed"), 30), f"{name} did not retire")
     r = show(f"s14-{name}.service", "ActiveState", "Result")
     need(r["ActiveState"] == "inactive" and r["Result"] == "success" and pr.retired(name, inv), f"{name} did not retire cleanly: {r}")
@@ -393,8 +397,17 @@ def retire(name):
 
 # ---- reviewing the end of control
 
+def in_force(*files):
+    """The lines of these files and of those in force, the reasons with a file of their own included; each line once, the newest first."""
+    out = []
+    for f in (pf.INHIBIT, *pf.late_inhibits(), *files):
+        new = [x for x in (rd(f).splitlines() if os.path.exists(f) else []) if x not in out]
+        out = sorted(out + new, key=lambda x: x.split(" ", 1)[0], reverse=True) if out and new else out + new
+    return out
+
+
 def reasons():
-    return [line.split(" ", 1)[1] for line in rd(pf.INHIBIT).splitlines()] if os.path.exists(pf.INHIBIT) else []
+    return [line.split(" ", 1)[1] for line in in_force()]
 
 
 def unexplained(found, required, optional=()):
@@ -508,7 +521,7 @@ def enter(a):
         need([u.split()[0] for u in units.splitlines()] == ["s14-step.service"], f"running: {units}")
         need(not unresolved(), f"{unresolved()} was not closed; `close` or `abandon` it")
         need(not re.search("prox-fan|r11-", sh("systemctl", "list-jobs", "--no-legend", "--plain")), "a job is queued")
-        need(not os.path.exists(pf.INHIBIT), f"inhibited: {reasons()}; kept")
+        need(pr.inhibited() is None, f"inhibited: {reasons()}; kept")
         approved(a[0])
         need(pr.attend_age() is not None and pr.attend_age() < pr.ATTEND_S, "no attended session (`protect.py attend`)")
         say("the state that revision 13 left")
@@ -659,7 +672,7 @@ def prove(a):
     for _ in range(10):  # the protection goes on without ssh
         protected()
         sleep(1)
-    need(not os.path.exists(f"{pr.RUN}/tripped") and not os.path.exists(pf.INHIBIT), "a lost link was taken for a fault")
+    need(not os.path.exists(f"{pr.RUN}/tripped") and pr.inhibited() is None, "a lost link was taken for a fault")
     say("start the attended session again (10 min)")
     need(wait(lambda: state()["unwell"] is None, 600), "the attended session did not come back")
     sound(False)
@@ -671,7 +684,7 @@ def review_stop():
     only from full speed."""
     f = f"{pr.RUN}/stopped"
     need(os.path.exists(f), "no step is waiting for a review")
-    need(not os.path.exists(f"{pr.RUN}/tripped") and not os.path.exists(pf.INHIBIT), f"more than a stop: {reasons()}")
+    need(not os.path.exists(f"{pr.RUN}/tripped") and pr.inhibited() is None, f"more than a stop: {reasons()}")
     if state()["unwell"] is not None:
         raise Kept(f"NOT STARTED: {state()['unwell']}")
     released()
@@ -690,28 +703,33 @@ CLAIMED = ".s14-reviewed"  # beside the inhibit file: the reasons a review has t
 def claim_inhibit(found):
     """Take exactly the reasons that were read, in one rename under the writers' lock; one that comes later is a new inhibit."""
     with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
+        gather()
         archive(pf.INHIBIT, f"{D}/inhibit")
         os.rename(pf.INHIBIT, pf.INHIBIT + CLAIMED)
-    got = [line.split(" ", 1)[1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()]
-    if got != found:  # written without the lock just before: all of it stays in force
+        got = [line.split(" ", 1)[1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()]
+        late = pf.late_inhibits()  # written without the lock while the inhibit was still there, so not an inhibit by itself
+    if got != found or late:  # all of it stays in force
         reinstate(D)
         raise Stop(f"a reason was added during the review: {got}")
 
 
+def gather(*taken):
+    """Under the writers' lock: everything in force and in the files `taken` in the one inhibit file, by one replacement or not at all. The single files go
+    only once it is seen there. Who writes without the lock adds a file and replaces none (pf.set_inhibit), so nothing is lost to this."""
+    late, lines = pf.late_inhibits(), in_force(*taken)
+    if lines:
+        pf.write_sync(pf.INHIBIT, "\n".join(lines) + "\n")
+        need(rd(pf.INHIBIT).splitlines() == lines, f"not all reasons are in force: {lines}")
+    for f in late:
+        os.remove(f)
+
+
 def reinstate(of):
-    """The reasons that the unfinished review with the folder `of` took are in force again, seen in the file before the claim goes. Its own copy
-    of them counts as well: the claim may be gone already."""
-    taken = [f for f in (pf.INHIBIT + CLAIMED, f"{of}/inhibit") if os.path.exists(f)]
-    text = lambda line: line.split(" ", 1)[1]
-    with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):  # all of both in one replacement of the file, or nothing: what is in force now is never lost
-        both = rd(pf.INHIBIT).splitlines() if os.path.exists(pf.INHIBIT) else []
-        for line in [x for f in taken for x in rd(f).splitlines()]:
-            if text(line) not in map(text, both):
-                both.append(line)
-        if both:
-            pf.write_sync(pf.INHIBIT, "\n".join(both) + "\n")
-    need(reasons()[-len(both):] == [text(x) for x in both] if both else not reasons(), f"not all reasons are in force again: {both}")
-    pf.remove(pf.INHIBIT + CLAIMED)
+    """The reasons that the unfinished review with the folder `of` took are in force again before the claim goes. Its own copy of them counts as
+    well: the claim may be gone already."""
+    with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
+        gather(pf.INHIBIT + CLAIMED, f"{of}/inhibit")
+        pf.remove(pf.INHIBIT + CLAIMED)
 
 
 def review(_):
@@ -820,10 +838,16 @@ class Raise:
         ref, _ = pr.reference()
         lim = ref["zones"]["intel-rapl:0"]
         self.safe()
-        if self.emergency() != self.was:
-            raise Kept("NOT STARTED: the power was capped again meanwhile; `restore` again, which settles first")
+        same = False
         try:
             pf.write_json_atomic(PHASE(), {"session": E, "invocation": os.environ.get("INVOCATION_ID")})
+            same = self.emergency() == self.was  # the last thing before the mode; nothing is written yet, so there is nothing to undo
+        finally:
+            if not same:
+                pf.remove(PHASE())
+        if not same:
+            raise Kept("NOT STARTED: the power was capped again meanwhile; `restore` again, which settles first")
+        try:
             self.token = pr.set_power_mode("moving", "operator: stock power back")  # from here on watcher and keeper cap after MOVING_S
             self.end = pr.power_mode()[1] + pr.MOVING_S
             need(wait(lambda: all((rj(f"{pr.RUN}/{name}.hb") or {}).get("moving") == self.token for name in PROTECTORS), 6, 0.2), "the watcher and the keeper did not take note")
@@ -982,8 +1006,7 @@ def account(stopped=False):
     loads = [x for x in (rj(f"{d}/attempted.json") for n, _, d in history() if n.startswith("load")) if x and (x["controller"], x["nonce"]) == (c["controller"], c["nonce"])]
     ran = load_ran(loads[-1], "between") if loads else None
     settle_yield(c, "between", c["mono"])
-    if ran is None or not under_load(rec["last"]["obs_mono"], ran, rec.get("load")):
-        raise Failed(f"yielded at idle, between two steps: {rec['reason']}")
+    belongs(rec, ran, under_load(rec["last"]["obs_mono"], ran, rec.get("load")))
 
 
 def running():
@@ -1124,6 +1147,9 @@ def whole(recs, first, last, t0=None, t1=None):
     return ""
 
 
+QUIET_W = 35  # idle is 16-22 W; a busy guest took 61 W to 99 C at full fan speed on 2026-12-25
+
+
 def last_cycle(c):
     """The number of the running controller's last cycle, its log without a loss so far."""
     for _ in range(5):
@@ -1215,6 +1241,15 @@ def settle_yield(c, name, since, ran=None):
     return rec, under
 
 
+def belongs(rec, ran, under):
+    """Whichever step finds a yield: one that was decided `under` the load `ran` belongs to it. One without a load, or after the load's end, was at idle; of
+    any other it is not known."""
+    if ran is None or not under and ran["end"] is not None and rec["last"]["obs_mono"] > ran["end"]:
+        raise Failed(f"yielded at idle, not under a load: {rec['reason']}")
+    if not under:
+        raise Incomplete(f"no proof that the yield was decided under the load: {ran}")
+
+
 def halted(c):
     """Had the watcher asked for a stop while this controller ran? By its own record, written before anything was stopped."""
     return c["controller"] in state()["halted"]
@@ -1246,15 +1281,12 @@ def load_outcome(js, start_us, n, result):
 
 
 def under_load(at, load, there):
-    """Was a yield decided at `at` with all the workers there? The load's own last line says so. A yield mostly leaves it no time for one: the controller
-    kills the load itself. Then every one of the original processes was alive in the load's cgroup after the decision and before that kill (`there`,
-    the controller's own look), and a kill is what ended the load."""
-    if load["how"] not in ("complete", "protection", "ended") or not load["began"] < at:
-        return False
-    if load["end"] is not None:
-        return at <= load["end"]
+    """Was a yield decided at `at` with all the workers there? Only the controller's own look says so (`there`, begun after the decision and finished before
+    its kill): every one of the original processes was alive in the load's cgroup. The load's last lines say when it wrote them, not when it looked. And
+    what ended the load fits: that kill, its own end, or that it saw the protection go."""
     there = there or {}
-    return (load["result"] == "signal" and bool(load["workers"]) and pf.is_num(there.get("from")) and 0 <= there["from"] - at <= 2.5
+    return (load is not None and load["how"] in ("complete", "protection", "ended") and load["began"] < at and (load["end"] is None or at <= load["end"]) and (load["how"] != "ended" or load["result"] == "signal")
+            and bool(load["workers"]) and pf.is_num(there.get("from")) and 0 <= there["from"] - at <= 2.5
             and set(load["workers"]) <= set(there["by"].get(load["unit"], [])))
 
 
@@ -1277,6 +1309,9 @@ def load(a):
     need(pf.loads_quiet(), "a load is still there")
     if pf.load_ok() != 0 or state()["temp"] > 65:
         raise Kept(f"NOT STARTED: not cool idle: {state()['temp']} C")
+    watts = [r["watts"] for r in watch_rows(pr.clock() - 60) if r["watts"] is not None]
+    if not watts or sum(watts) / len(watts) > QUIET_W:
+        raise Kept(f"NOT STARTED: the machine is busy: {watts and round(sum(watts) / len(watts))} W over the last minute; never more load on top of a guest's")
     unit = f"prox-fan-load@{n}.service"
     subprocess.run(["systemctl", "reset-failed", unit], capture_output=True)
     first = last_cycle(c)
@@ -1311,13 +1346,9 @@ def load(a):
         rec, under = settle_yield(c, name, t0, (first, ran))
         if halted(c):
             raise Incomplete("the watcher had asked for a stop as well: this end proves nothing")
-        if how != "complete" and under:
-            put(f"load-{n}", dict(out, outcome="yielded"))
-            return f"YIELDED: {rec['reason']}; highest {top}. The curve is off; `on` is the manual return"
-        if how != "complete":
-            raise Incomplete(f"no proof that the yield was decided under the load: {ran}")
-        put(f"load-{n}", dict(out, outcome="complete"))
-        return f"COMPLETED at stock power, highest {top}; the curve yielded after it: {rec['reason']}. `on` is the manual return"
+        belongs(rec, ran, under)
+        put(f"load-{n}", dict(out, outcome="complete" if how == "complete" else "yielded"))
+        return f"YIELDED: {rec['reason']}; the load: {how}; highest {top}. The curve is off; `on` is the manual return"
     if how == "protection":
         running()
         raise Incomplete("the load saw protection lost while the curve ran on")
@@ -1360,7 +1391,7 @@ def fault(a):
     if kind == "stop":
         end_cleanly(name)
         slow_smm(f"kernel-{name}.txt")
-        need(not os.path.exists(pf.INHIBIT), "an inhibit after a clean stop")
+        need(pr.inhibited() is None, "an inhibit after a clean stop")
         return "recorded end 0, confirmed by the stop hook, full speed in time, no inhibit"
     if kind == "stall":
         pf.write_json_atomic(f"{pr.RUN}/expect.json", {"kind": "stall", "invocation": c["controller"], "at": pr.clock()})

@@ -201,8 +201,8 @@ def power_now(ref=None):
 
 
 class Meter:
-    """Package power between two readings of the energy counter, and when the counter was read: (W, before the first, after the second reading).
-    An invalid reading is never a baseline."""
+    """Package power between two readings of the energy counter, and when the counter was read: (W, after the first, before the second, after the second
+    reading): W counts from the first to the last of these, and surely covers the time between the first two. An invalid reading is never a baseline."""
     last = None
 
     def __call__(self):
@@ -213,11 +213,11 @@ class Meter:
                 raise ValueError(e)
         except ERR:
             self.last = None
-            return None, None, None
+            return None, None, None, None
         prev, self.last = self.last, (e, t0, at)
         if prev is None or at <= prev[2]:
-            return None, None, None
-        return round((e - prev[0]) % rng / 1e6 / (at - prev[2]), 1), prev[2], t0
+            return None, None, None, None
+        return round((e - prev[0]) % rng / 1e6 / (at - prev[2]), 1), prev[2], t0, at
 
 
 def critical():
@@ -731,10 +731,11 @@ class Judge:
             self.hot = None
 
     def _power(self, v, mode, now):
-        self.state, self.watts, began, ended = v
+        self.state, self.watts, began, ended, done = v
         state = self.state
         if self.watts is not None:  # by the times of the counter itself, not of whoever read it
             self._read("energy", began, ended)
+            self.energy_to = done
         good = mode == "moving" or state == mode or (mode, state) == ("capped", "low")
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
@@ -879,7 +880,8 @@ def retired(name, inv):
 
 
 def inhibited():
-    return rd(pf.INHIBIT) if os.path.exists(pf.INHIBIT) else None
+    """Every reason in force, those with a file of their own included, or None."""
+    return "\n".join(rd(f) for f in ([pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []) + pf.late_inhibits()) or None
 
 
 def note(name, text):
@@ -996,44 +998,49 @@ class Monitor:
         j.see(o)
         now, s, g = clock(), o["status"] or {}, o["guard"] or {}
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
-        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": j.watts, "energy_from": j.t0["energy"] if "energy" in j.read else None,
+        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": j.watts, **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
                  "at": {k: t if k in j.read else None for k, t in j.at.items()}, "halted": sorted(j.halted),
                  "power": j.state, "mode": o["mode"][0], "on": j.on, "controller": j.inv, "guard": j.ginv, "guard_state": j.gstate,
                  "full_since": j.est_at, "loads": j.loads, "owed": [d["name"] for d in self.enf.left], "unwell": j.unwell(o["attend_age"], now),
                  "vm_ms": j.vm, "free_kb": j.mem, "pressure": j.pressure, "inhibit": o["inhibit"], "caps": self.enf.capper.tries, "lost_lines": log.lost,
                  "critical": self.crit and self.crit[0], "critical_log": self.crit and len(self.crit[1])}
-        pf.write_json_atomic(f"{RUN}/{self.me}.json", state)
+        try:
+            pf.write_json_atomic(f"{RUN}/{self.me}.json", state)
+        finally:
+            self.act.dispatch()  # before anything else is read for the log
         log(json.dumps(dict(state, units={u: [d["ActiveState"], d["Result"], d["MainPID"], d["Job"]] for u, d in (j.units or {}).items() if d["ActiveState"] != "inactive" or d["Job"] not in ("", "0")},
                             owner=rj(pf.OWNER), handback_failed=os.path.exists(pf.HB_FAILED), errors={k: v.err for k, v in self.src.items() if v.err},
                             ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
                             grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy")})))
         return state
 
-    def may_go(self, asked):
-        """At rest, by readings that all began after `asked`, at most RETIRE_S ago, and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
+    def may_go(self, asked, issued):
+        """`issued` at most RETIRE_S ago, and at rest, by readings that all began after `asked` and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
         host well. What may take time comes first; the ages are judged last, by the clock of then."""
         j = self.judge
         if j is None or duties() or os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock":
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
-        return (now - asked <= RETIRE_S and j.on is False and j.est_at is not None and full is not None and now - full <= 5 and j.state == "stock" and j.pbad == 0
+        return (0 <= now - issued <= RETIRE_S and j.on is False and j.est_at is not None and full is not None and now - full <= 5 and j.state == "stock" and j.pbad == 0
                 and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("rpm", 3), ("ovr", 3), ("power", BEAT_S), ("mgr", BEAT_S), ("vm", VM_S), ("host", HOST_S)))
                 and j.ovr is True and j.unwell(here, now) is None
                 and not self.enf.owed and not j.loads and not self.enf.capper.writers() and not self.act.aborting)
 
     def leave(self, name):
-        """Is an acknowledged retirement asked of this invocation, and possible? Refused after RETIRE_S."""
+        """Is an acknowledged retirement asked of this invocation, and possible? Refused RETIRE_S after it was issued,
+        whenever this process came to see it."""
         ask = f"{RUN}/{name}.retire"
         r = rj(ask) or {}
         if r.get("invocation") != os.environ["INVOCATION_ID"]:
             self.ask_at = None
             return False
         self.ask_at = self.ask_at or clock()
-        if clock() - self.ask_at > RETIRE_S:
+        issued = r.get("at")
+        if not pf.is_num(issued) or not 0 <= clock() - issued <= RETIRE_S:
             log("retirement refused")
             pf.remove(ask)
             return False
-        if inhibited() == r.get("inhibit") and self.may_go(self.ask_at):  # the disk first
+        if inhibited() == r.get("inhibit") and self.may_go(self.ask_at, issued):  # the disk first
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")
             return True

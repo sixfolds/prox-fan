@@ -512,20 +512,35 @@ def identity(hw):
             "boot_id": hw.boot_id()}
 
 
+def late_inhibits():
+    """Files of single reasons that could not be added to the history, oldest first."""
+    return sorted(f for f in glob.glob(glob.escape(INHIBIT) + ".late-*") if not f.endswith(".tmp"))
+
+
 def set_inhibit(reason):
-    """Prepend a reason, keeping earlier ones. Updates are serialised by a short lock; if it cannot be had within
-    1 s the inhibit is written anyway (being inhibited matters more than the history)."""
+    """Prepend a reason, keeping earlier ones, under a short lock. Without the lock (1 s), or if the history cannot be written, the reason gets
+    a file of its own, which is also the inhibit if there is none: so it replaces nothing, and whoever holds the lock cannot make it disappear."""
+    line = f"{now_utc()} {reason}\n"
     try:
-        with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock"):
-            lines = [f"{now_utc()} {reason}"] + (read(INHIBIT).splitlines() if os.path.exists(INHIBIT) else [])
-            if len(lines) > 10:  # newest nine and the original reason
-                lines = lines[:9] + lines[-1:]
-            write_sync(INHIBIT, "\n".join(lines) + "\n")
-        return True
+        with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock") as held:
+            if held:
+                lines = [line[:-1]] + (read(INHIBIT).splitlines() if os.path.exists(INHIBIT) else [])
+                if len(lines) > 10:  # newest nine and the original reason
+                    lines = lines[:9] + lines[-1:]
+                write_sync(INHIBIT, "\n".join(lines) + "\n")
+                return True
     except OSError as e:
         log(f"cannot write inhibit history ({e}); writing the reason alone")
+    try:
+        late = f"{INHIBIT}.late-{time.monotonic_ns():020d}-{os.getpid()}"
+        write_sync(late, line)
+        with contextlib.suppress(FileExistsError):
+            os.link(late, INHIBIT)
+        return True
+    except OSError as e:
+        log(f"cannot write the reason beside the inhibit ({e})")
         try:
-            write_sync(INHIBIT, f"{now_utc()} {reason}\n")
+            write_sync(INHIBIT, line)
             return True
         except OSError as e2:
             log(f"cannot write inhibit file: {e2}")
@@ -730,7 +745,7 @@ def _protect(hw, locked):
                     on = hw.get_ovr()
                 except (OSError, ValueError):
                     on = None
-                log(f"protect: FanCtrlOvrd was {was}, written at {at:.3f}, then read {on}")
+                log(f"protect: FanCtrlOvrd was {was}, written at {at!r}, then read {on}")
             except (OSError, ValueError) as e:
                 log(f"protect: FanCtrlOvrd write FAILED: {e}")
                 on = None
@@ -1038,9 +1053,9 @@ def pid_alive(pid):
 FRESH_S = 3  # status records are written every second
 
 
-def fresh(rec):
-    """Written within FRESH_S by a live process (CLOCK_MONOTONIC is system-wide on Linux)."""
-    return 0 <= time.monotonic() - rec["mono"] < FRESH_S and pid_alive(rec["pid"])
+def fresh(rec, now=None):
+    """Written within FRESH_S (before `now`) by a live process (CLOCK_MONOTONIC is system-wide on Linux)."""
+    return 0 <= (time.monotonic() if now is None else now) - rec["mono"] < FRESH_S and pid_alive(rec["pid"])
 
 
 def current(rec, inv):
@@ -1063,10 +1078,13 @@ def healthy_guard(inv=None):
         if inv is None:
             inv = unit_invocation("prox-fan-guard.service")
         g = read_json(GUARD_STATUS)
-        return g if (inv is not None and g.get("invocation") == inv and g.get("emergency") is None
-                     and g.get("healthy") is True and fresh(g)) else None
+        return g if good_guard(g, inv) else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def good_guard(g, inv, now=None):
+    return inv is not None and g.get("invocation") == inv and g.get("emergency") is None and g.get("healthy") is True and fresh(g, now)
 
 
 def guard_matches(g, cfg):
@@ -1593,8 +1611,8 @@ def record_run(**kw):
 
 
 def load_alive():
-    """Evidence only: the processes alive in each test load right now, {"from", "to", "by": {unit: ["pid:start time", ...]}}. Empty if that is not
-    known within 0.3 s: the kill does not wait for it."""
+    """Evidence only: the processes alive in each test load from now on, {"from", "to", "by": {unit: ["pid:start time", ...]}}. The dictionary returned
+    is empty until a thread has all of it at once; nothing waits for that."""
     out = {}
 
     def look():
@@ -1615,24 +1633,20 @@ def load_alive():
                     by[unit].append(f"{pid}:{stat[19]}")
         out.update({"from": began, "to": clock(), "by": by})
     try:
-        t = threading.Thread(target=look, daemon=True)
-        t.start()
-        t.join(0.3)
+        threading.Thread(target=look, daemon=True).start()
     except RuntimeError:
         pass
-    return dict(out)
+    return out
 
 
-def end_of_control(hw, reason, fault, seen=None):
+def end_of_control(hw, reason, fault):
     """Every end of curve control: tell systemd we are stopping (its running watchdog ends), inhibit on a fault,
-    stop any test load, then recover. `seen` takes who was in that load."""
+    stop any test load, then recover."""
     on_signals(signal.SIG_IGN)  # a second signal must not interrupt recovery
     notify("STOPPING=1")
     log(f"ending: {reason}")
     if fault:
         set_inhibit(reason)
-    if seen is not None:
-        seen.update(load_alive())
     kill_units(LOAD_UNITS)
     end, gone = clock() + 3, False  # a short wait: cooling must not depend on it
     while True:
@@ -1656,7 +1670,7 @@ def run():
     except (OSError, ValueError) as e:
         log(f"config: {e}")
         return EXIT_CONFIG
-    hw, ctl, cl, seen, there = Hw(), None, None, {}, {}
+    hw, ctl, cl, seen, look = Hw(), None, None, {}, {}
     try:
         nonce = read_json(RESUME_AUTH)["nonce"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -1711,7 +1725,7 @@ def run():
                 if ready:
                     notify("WATCHDOG=1")
         except Yield as e:
-            reason, code = str(e), EXIT_YIELD
+            reason, code, look = str(e), EXIT_YIELD, load_alive()
         except Fault as e:
             reason, code, seen["ovr_on_at"] = str(e), EXIT_FAULT, getattr(e, "at", None)
         except Exception as e:  # anything unforeseen still ends in recovery
@@ -1729,7 +1743,8 @@ def run():
             record_run(nonce=nonce, end=None, ending=code, reason=reason, last=last)
         except OSError as e:
             log(f"cannot record this end: {e}")
-    if not end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD), there):
+    there = dict(look)  # who was seen in a test load after the decision and before the kill, if that is known by now
+    if not end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD)):
         code = EXIT_UNVERIFIED
     if cfg["heat_yields"]:
         if cl is not None:  # by now its thread has written, or failed to write, the last record
@@ -2591,15 +2606,18 @@ def load_ok(running=False):
         if ginv is None or cinv is None:
             return 1
         s, g = read_json(STATUS), read_json(GUARD_STATUS)  # every record judged after the blocking manager calls
-        guarded = guard_healthy(ginv) or (running and g.get("everyday") is True and list(g.get("owes") or ()) == ["heat"] and g.get("invocation") == ginv
-                                          and is_num(g.get("temp_c")) and is_num(g.get("rpm")) and g["rpm"] >= DEFAULTS["guard_min_rpm"]
-                                          and g.get("policy") == s.get("policy") and g.get("emergency") is None and fresh(g))
-        ok = (cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"
-              and s.get("valid") is True and s.get("ovr") is False and fresh(s)
-              and guarded and not os.path.exists(INHIBIT))
-        return 0 if ok else 1
+        return 0 if load_records_ok(s, g, cinv, ginv, running) and not os.path.exists(INHIBIT) else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
+
+
+def load_records_ok(s, g, cinv, ginv, running=False, now=None):
+    """The part of load_ok() that waits for nothing: the two records, by the invocations that systemd gave before, at `now`."""
+    guarded = good_guard(g, ginv, now) or (running and g.get("everyday") is True and list(g.get("owes") or ()) == ["heat"] and g.get("invocation") == ginv
+                                           and is_num(g.get("temp_c")) and is_num(g.get("rpm")) and g["rpm"] >= DEFAULTS["guard_min_rpm"]
+                                           and g.get("policy") == s.get("policy") and g.get("emergency") is None and fresh(g, now))
+    return bool(cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"
+                and s.get("valid") is True and s.get("ovr") is False and fresh(s, now) and guarded)
 
 
 def resume(hw=None):

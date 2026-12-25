@@ -138,7 +138,8 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 38 | CHANGES REQUIRED | session scripts at stock power: ten P1 (a healthy start could cap the power, blocked or exhausted threads, restoration and retirement gaps), twelve P2 (319-341); all made offline |
 | 39 | CHANGES REQUIRED | the same scripts: nine P1, twelve P2 (342-364), many of them about bringing the machine back to its everyday state |
 | 40 | DESIGN AGREED WITH CHANGES | what counts as a hazard, a simpler design and a closed list of conditions; all made offline |
-| 41 | CHANGES REQUIRED | the code against that list: 13 of 23 points met, ten open, and two new (365, 366); all made offline, review 42 pending |
+| 41 | CHANGES REQUIRED | the code against that list: 13 of 23 points met, ten open, and two new (365, 366); all made offline |
+| 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline, not yet reviewed |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## Decisions

@@ -1167,7 +1167,7 @@ class TestRevision11(Base):
         patches = dict(dict(in_unit=lambda u: True, load_config=lambda: cfg(cycle_log=False), Hw=lambda: self.hw,
                             on_signals=lambda f: None, acquire_lock=lambda: None, identity=lambda hw: {},
                             Controller=ctl, notify=lambda m: None, write_status=statuses.append,
-                            end_of_control=lambda hw, reason, failed, seen: True), **patches)
+                            end_of_control=lambda hw, reason, failed: True), **patches)
         for k, v in patches.items():
             self.addCleanup(setattr, pf, k, getattr(pf, k))
             setattr(pf, k, v)
@@ -1917,6 +1917,22 @@ class TestEveryday(FakeTime):
             self.assertEqual(self.run_to_the_end(96, kill=kill), pf.EXIT_YIELD)
         rec = pf.read_json(pf.EVERYDAY_RUN)
         self.assertEqual((rec["load"], rec["cycle_log"]), (there, {"seq": rec["last"]["cycle_seq"] - 1, "dropped": 0, "errors": 1}))
+
+    def test_the_kill_does_not_wait_for_evidence(self):
+        gate, killed, real = threading.Event(), [], pf.read
+        self.addCleanup(gate.set)
+
+        def read(path):
+            if path.endswith("cgroup.procs"):
+                gate.wait(20)
+                raise FileNotFoundError(path)
+            return real(path)
+
+        def kill(units):
+            killed.append(gate.is_set())
+        with mock.patch.object(pf, "read", read):
+            self.assertEqual(self.run_to_the_end(96, kill=kill), pf.EXIT_YIELD)
+        self.assertEqual((killed[0], pf.read_json(pf.EVERYDAY_RUN)["load"]), (False, {}))
 
     def test_when_the_override_was_seen_on(self):
         """By the time at which that reading began."""
@@ -2860,6 +2876,32 @@ class TestRecover(Base):
         self.assertEqual(len(lines), 10)
         self.assertTrue(lines[-1].endswith("first"))
 
+    def test_a_reason_without_the_lock_replaces_nothing(self):
+        """It has a file of its own, which is the inhibit too if there is none."""
+        with mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
+            self.assertTrue(pf.set_inhibit("first"))
+            self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
+            self.assertTrue(pf.set_inhibit("second"))
+        self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
+        self.assertEqual([pf.read(f).split(" ", 1)[1] for f in pf.late_inhibits()], ["first", "second"])
+
+    def test_a_history_that_cannot_be_written_loses_nothing(self):
+        pf.set_inhibit("first")
+        real = pf.write_sync
+
+        def full(path, text):
+            if path == pf.INHIBIT:
+                raise OSError("no space")
+            real(path, text)
+        with mock.patch.object(pf, "write_sync", full):
+            self.assertTrue(pf.set_inhibit("second"))
+        self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
+        self.assertTrue(pf.read(pf.late_inhibits()[0]).endswith(" second"))
+        pf.remove(pf.INHIBIT)
+        with mock.patch.object(pf, "write_sync", lambda p, t: real(p, t) if p == pf.INHIBIT else full(pf.INHIBIT, t)), mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
+            self.assertTrue(pf.set_inhibit("third"))  # no file of its own to be had: then the inhibit itself
+        self.assertTrue(pf.read(pf.INHIBIT).endswith(" third"))
+
     def test_unknown_ownership_value_counts_as_held(self):
         pf.write_json_atomic(pf.OWNER, {"state": "maybe"})
         self.assertEqual(pf.owner_state(), "held")
@@ -3748,14 +3790,11 @@ class TestLoadAlive(Base):
             return files[path]
         with mock.patch.object(pf, "read", read):
             got = pf.load_alive()
+            end = time.monotonic() + 5
+            while not got and time.monotonic() < end:
+                time.sleep(0.01)
         self.assertEqual(got["by"], {unit: ["11:22"]})  # not the dead one, nor one that is gone
         self.assertLessEqual(got["from"], got["to"])
-        gate = threading.Event()
-        with mock.patch.object(pf, "read", lambda p: gate.wait(5) and ""):  # it hangs: the kill does not wait for it
-            t0 = time.monotonic()
-            self.assertEqual(pf.load_alive(), {})
-            self.assertLess(time.monotonic() - t0, 2)
-            gate.set()
 
 
 class TestLoadsQuiet(Base):

@@ -252,9 +252,10 @@ to report, not an emergency. A restoration that could still write keeps every la
 reasons a step expects; a reason that arrives meanwhile stays in force. `t6` runs again only when the operator could not listen,
 on a new start of the curve; a load stage runs once. What passed is never repeated. A command that is refused is no attempt, and a start that is too warm or too late by the
 readings of that moment is NOT STARTED. After an interrupted `review` only `abandon` is left; it puts the reasons back, from the claim or from that attempt's own copy,
-together with those in force by then, in one replacement of the file; until both are verified there, neither source is removed.
+together with those in force by then, in one replacement of the file; until both are verified there, neither source is removed. A reason that could not get the inhibit's lock has a file of its own beside it (`inhibit.late-*`): it replaces nothing,
+counts as in force, and goes only once the one file is seen to hold it.
 
-- Before the curve or a load is submitted, everything that may wait for systemd or a process comes first; the last look is at the records alone (heartbeats, guest, host, attendance, duties, trips, inhibit).
+- Before the curve or a load is submitted, everything that may wait for systemd or a process comes first; the last look is at the records alone (heartbeats, guest, host, attendance, duties, trips, inhibit, and for a load the controller's and the guard's own).
 
 - `on` starts the guard alone (`fan on guard`), and the curve only once the guard, the watcher and the keeper have each verified full speed and wait for nothing. The watcher and
   the keeper show it by answering a challenge, each by its own readings and its own reading of the duties, both begun after it.
@@ -262,18 +263,19 @@ together with those in force by then, in one replacement of the file; until both
   check it changes nothing, an unresolved earlier session is refused, and no failure before it has become the session ends anything.
 - A load stage passes by completing at stock power, or by a yield whose recorded reason the measurements up to the deciding observation confirm: consecutive
   valid cycles with none missing and no gap over 2.5 s, from before the workers' start. The load says each second, and before its own end, that every worker is there.
-  A yield counts as one under load only if it was decided between the workers' start and the load's last line; or, where the controller's own kill left no time for that line, if every
-  one of the original processes (number and start time) was found alive in the load's cgroup between the decision and that kill, and a kill is what ended the load. The controller looks for at most 0.3 s, so the kill never waits for evidence. Otherwise it is INCOMPLETE.
+  A yield counts as one under load only if it was decided after the workers' start and before any last line of the load, and if every
+  one of the original processes (number and start time) was found alive in the load's cgroup between the decision and that kill, and a kill is what ended the load. The controller looks from a thread of its own, so the kill never waits for evidence. A yield decided after the load's end is one at idle and a failure, whichever step finds it; anything else is INCOMPLETE.
+  A load starts only if the last minute's mean power is at most 35 W: never on top of a busy guest.
   The cycle log must be without a loss or an error in every record and after the recovery.
 - Every curve that ends between two steps is accounted for before the next one starts: a yield counts as one of the last load only by the same evidence and in the same start of the curve, any other yield is one at idle and a failure, any other end a stop.
-- After `fault guard` the controller's two extra reasons count as the abort's doing only if it found the override off, wrote it and read it on before the controller's own reading began; otherwise they stay in force.
+- After `fault guard` the controller's two extra reasons count as the abort's doing only if it found the override off, wrote it, read it on, and the write was done before the controller's own reading began (unrounded times); otherwise they stay in force.
 - Every attempt has its own evidence folder and its verdict is written last. Evidence is complete only with real readings of every channel before the start, after the end and at their normal spacing between; else INCOMPLETE. A step that is killed or takes too long is a STOP, and its stop
   hook ends control.
 - `close` and `abandon` put the original settings back and observe 300 s; the watcher retires first, the keeper last. The keeper goes only by its own
   readings after it was asked (full speed, stock power, VM, host, the inhibit unchanged, nothing owed) and otherwise watches on, so no check is left for a time when nobody watches.
   `session.json` is written last, over the hashes of everything else but the log still being written, and is the only mark of a finished session. The session is PASS only with every step passed, a yield seen under load and every yield's manual return.
 
-**Offline tests.** `test_protect.py` and `test_steps.py` (122, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
+**Offline tests.** `test_protect.py` and `test_steps.py` (127, no skips on Linux, also as root); `test_units.py` runs the real units and steps with their
 watchdogs and stop hooks under systemd on a throwaway CI machine with fake hardware files and `/run` as another filesystem; `.github/breakages.py` puts in deliberate faults one at a time, and each
 must fail an assertion of the test that is there for it (`breakages.json`), with every test run, none skipped and no error. Not testable offline: the real driver, the real limits register and the real `prox-fan abort` together with these units. The session proves them first,
 in that order, before the curve is started.

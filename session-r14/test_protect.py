@@ -103,7 +103,7 @@ class Sim:
         if self.gstate == "active" and self.guard_ok:
             self.guard = {"invocation": self.ginv, "mono": t - 0.2, "emergency": self.emergency, "policy": "p", "owes": self.owes}
         one = lambda v: [(t - 0.1, t - 0.05, v)]
-        self.judge.see(dict(temp=one(self.temp), fan=one((self.rpm, t - 0.08, self.ovr, t - 0.06)), power=one(None if self.power is None else (self.power, *((20.0, t - 1.12, t - 0.12) if self.meter else (None,) * 3))),
+        self.judge.see(dict(temp=one(self.temp), fan=one((self.rpm, t - 0.08, self.ovr, t - 0.06)), power=one(None if self.power is None else (self.power, *((20.0, t - 1.12, t - 0.12, t - 0.1) if self.meter else (None,) * 4))),
                             crit=one(self.crit), mgr=one(self.units()), vm=one(self.vm), host=one(None if self.free is None else (self.free, self.pressure, self.workers)), status=self.status, guard=self.guard,
                             mode=self.mode, expect=self.expect, inhibit=self.inhibit, attend_age=self.attend, peer=self.peer))
 
@@ -884,11 +884,11 @@ class CapperTest(Base):
         self.assertEqual(pr.fan_reading()[::2], (None, None))
         self.assertEqual(pr.host(), (14000000, 0.0, []))
         m = pr.Meter()
-        self.assertEqual(m(), (None, None, None))
+        self.assertEqual(m(), (None,) * 4)
         t = self.clock()
         self.clock.t += 2
         fixture.put(self.root, "sys/class/powercap/intel-rapl:0/energy_uj", 1000 + 80_000_000)
-        self.assertEqual(m(), (40.0, t, t + 2.0))
+        self.assertEqual(m(), (40.0, t, t + 2.0, t + 2.0))
         real, t = pr.rd, self.clock()
 
         def slow(path):  # each reading of the counter takes 0.25 s: what is certainly between two of them ends before the second begins
@@ -897,9 +897,9 @@ class CapperTest(Base):
             return v
         with mock.patch.object(pr, "rd", slow):
             self.clock.t += 2
-            self.assertEqual(m()[1:], (t, t + 2.0))
+            self.assertEqual(m()[1:], (t, t + 2.0, t + 2.25))
             self.clock.t += 2
-            self.assertEqual(m()[1:], (t + 2.25, t + 4.25))
+            self.assertEqual(m()[1:], (t + 2.25, t + 4.25, t + 4.5))
 
     def test_the_guest_answers(self):
         path = self.root + "/g"
@@ -1090,7 +1090,7 @@ class MonitorTest(Base):
         self.beats = {"watch": None}
         pr.pf.set_paths(self.root + "/var/lib/prox-fan", self.root + "/run/prox-fan")
         self.addCleanup(pr.pf.set_paths)
-        for target, name, new in ((pr, "reference", lambda: None), (pr, "Crew", FakeCrew), (pr, "Meter", lambda: lambda: (20.0, self.clock() - 1, self.clock())), (pr, "power_state", lambda *a: self.pwr),
+        for target, name, new in ((pr, "reference", lambda: None), (pr, "Crew", FakeCrew), (pr, "Meter", lambda: lambda: (20.0, self.clock() - 1, self.clock(), self.clock())), (pr, "power_state", lambda *a: self.pwr),
                                   (pr, "rapl", dict), (pr, "msr", lambda *a: 0), (pr, "manager", lambda: self.units()), (pr, "critical", lambda: ([], [])), (pr, "guest", lambda: 1.0),
                                   (pr, "host", lambda: (14_000_000, 0.0, [])), (pr, "temp", lambda: 50.0), (pr, "zones", lambda: ["z"]), (pr, "attend_age", lambda: 1.0),
                                   (pr, "fan_reading", lambda: (self.fan, self.clock(), self.ovr, self.clock())), (pr.Sampler, "start", lambda s: s), (pr, "caps_bad", lambda: []),
@@ -1154,11 +1154,15 @@ class MonitorTest(Base):
         self.assertEqual([a[2] - t for a in self.acts if a[0] == "cap"][:1], [21])
 
     def test_what_was_never_read_has_no_time(self):
-        with mock.patch.object(pr, "Meter", lambda: lambda: (None, None, None)):
+        with mock.patch.object(pr, "Meter", lambda: lambda: (None,) * 4):
             w, watch = self.process(pr.watch, INV)
         self.run_all(3, watch)
         s = pr.rj(pr.RUN + "/watcher.json")
-        self.assertEqual(([k for k, t in s["at"].items() if t is None], s["energy_from"]), (["energy"], None))
+        self.assertEqual(([k for k, t in s["at"].items() if t is None], s["energy_from"], s["energy_to"]), (["energy"], None, None))
+        w, watch = self.process(pr.watch, INV)
+        self.run_all(3, watch)
+        s = pr.rj(pr.RUN + "/watcher.json")
+        self.assertEqual((s["energy_to"] - s["energy_from"], s["at"]["energy"]), (1, s["energy_to"]))
 
     def test_both_take_note_of_a_restoration(self):
         w, watch = self.process(pr.watch, INV)
@@ -1173,10 +1177,10 @@ class MonitorTest(Base):
         w, watch = self.process(pr.watch, INV)
         k, keeper = self.process(pr.keeper, INV2)
         self.run_all(10, keeper, watch)
-        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2})
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "at": self.clock()})
         self.run_all(28, keeper, watch)
         self.assertFalse(os.path.exists(pr.RUN + "/keeper.retire") or pr.retired("keeper", INV2))  # never before the watcher
-        pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV})
+        pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "at": self.clock()})
         self.clock.t += 1
         self.assertFalse(watch())  # not by what it read before it was asked
         self.fan = 4000
@@ -1192,10 +1196,10 @@ class MonitorTest(Base):
         self.assertTrue(pr.retired("watch", INV) and k.active)
         self.run_all(12, keeper)
         self.assertEqual(self.acts, [])
-        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": "T another"})  # something changed since it was asked
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": "T another", "at": self.clock()})  # something changed since it was asked
         self.run_all(28, keeper)
         self.assertFalse(pr.retired("keeper", INV2) or os.path.exists(pr.RUN + "/keeper.retire"))
-        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": None})
+        pr.pf.write_json_atomic(pr.RUN + "/keeper.retire", {"invocation": INV2, "inhibit": None, "at": self.clock()})
         self.run_all(5, keeper)
         self.assertTrue(pr.retired("keeper", INV2))
         for f in ("watch.retired", "watch.hb"):  # a new watcher is started
@@ -1209,37 +1213,43 @@ class MonitorTest(Base):
         self.run_all(10, watch)
         t = self.clock()
         self.run_all(6, watch)
-        self.assertTrue(w.may_go(t))
+        self.assertTrue(w.may_go(t, self.clock()))
         for k, most in (("temp", 3), ("power", 6), ("mgr", 6), ("vm", 25), ("host", 10), ("ovr", 3), ("rpm", 3)):
             at = w.judge.at[k]
             w.judge.at[k] = self.clock() - most - 0.1
-            self.assertFalse(w.may_go(t), k)
+            self.assertFalse(w.may_go(t, self.clock()), k)
             w.judge.at[k] = at
         for k in ("temp", "power", "mgr", "vm", "host", "rpm", "ovr"):  # complete after it was asked, but begun before
             t0 = w.judge.t0[k]
             w.judge.t0[k] = t - 0.1
-            self.assertFalse(w.may_go(t), k)
+            self.assertFalse(w.may_go(t, self.clock()), k)
             w.judge.t0[k] = t0
-        self.assertTrue(w.may_go(t))
+        self.assertTrue(w.may_go(t, self.clock()))
         with mock.patch.object(pr, "duties", lambda: setattr(self.clock, "t", self.clock.t + 6) or []):
-            self.assertFalse(w.may_go(t))  # the disk took so long that they are old
+            self.assertFalse(w.may_go(t, self.clock()))  # the disk took so long that they are old
         self.run_all(3, watch)
-        self.assertTrue(w.may_go(t))
+        self.assertTrue(w.may_go(t, self.clock()))
         with mock.patch.object(pr, "attend_age", lambda: setattr(self.clock, "t", self.clock.t + 0.5) or 1.0):
-            w.ask_at = self.clock() - pr.RETIRE_S + 0.2  # asked for in time, too late by the time of the answer
-            pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None})
+            ask = lambda ago: pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock() - ago})
+            w.ask_at = t
             with mock.patch.dict(os.environ, INVOCATION_ID=INV):
+                ask(pr.RETIRE_S - 0.2)  # in time when it was looked at, too late by the time of the answer
                 self.assertFalse(w.leave("watch"))
-                w.ask_at += 1.2
+                self.assertTrue(os.path.exists(pr.RUN + "/watch.retire"))
+                for ago in (pr.RETIRE_S + 0.2, -1):  # seen just now for the first time, but older than that; or of a time to come
+                    ask(ago)
+                    self.assertFalse(w.leave("watch"))
+                    self.assertFalse(os.path.exists(pr.RUN + "/watch.retire"))
+                ask(pr.RETIRE_S - 1)
                 self.assertTrue(w.leave("watch"))
         t = self.clock()
         self.run_all(6, watch)
-        self.assertTrue(w.may_go(t))
+        self.assertTrue(w.may_go(t, self.clock()))
         pr.set_power_mode("capped", "x")
         self.pwr = "capped"
         self.run_all(3, watch)
         self.assertEqual(w.judge.pbad, 0)
-        self.assertFalse(w.may_go(t))
+        self.assertFalse(w.may_go(t, self.clock()))
 
     def test_a_stop_is_on_record_before_it_is_made(self):
         """Even if the note cannot be written: `halted` names the controller whose end is not its own any more."""
@@ -1266,6 +1276,20 @@ class MonitorTest(Base):
                 w.look()
         self.assertIn(("stop",), seen)
 
+    def test_nothing_read_for_the_log_delays_a_stop(self):
+        w, watch = self.process(pr.watch, INV)
+        self.run_all(3, watch)
+        real, seen, before = pr.rj, [], []
+
+        def rj(f):
+            if f == pr.pf.OWNER:  # the disk hangs here
+                before.append(list(seen))
+            return real(f)
+        w.act.stop("the guest does not answer")
+        with mock.patch.object(w.act.crew, "send", lambda key, *a, **k: seen.append(key[0])), mock.patch.object(pr, "rj", rj), mock.patch.dict(os.environ, INVOCATION_ID=INV):
+            w.look()
+        self.assertEqual((before, seen), ([["note", "stop"]], ["note", "stop"]))
+
     def test_the_keeper_answers_the_challenge_while_it_stands_by(self):
         w, watch = self.process(pr.watch, INV)
         k, keeper = self.process(pr.keeper, INV2)
@@ -1278,8 +1302,7 @@ class MonitorTest(Base):
     def test_a_late_retirement_is_refused_though_all_is_well(self):
         w, watch = self.process(pr.watch, INV)
         self.run_all(10, watch)
-        pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None})
-        w.ask_at = self.clock() - 30
+        pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock() - 30})
         self.run_all(1, watch)
         self.assertFalse(pr.retired("watch", INV) or os.path.exists(pr.RUN + "/watch.retire"))
 

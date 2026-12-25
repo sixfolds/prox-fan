@@ -146,7 +146,10 @@ def status(hw=None):
         print(f"Curve set    CONFIG UNUSABLE: {e}")
     if os.path.exists(pf.INHIBIT):
         print("Start        BLOCKED until reviewed (times UTC):")
-        for line in (attempt(lambda: pf.read(pf.INHIBIT)) or "reason unreadable").splitlines():
+        lines = (attempt(lambda: pf.read(pf.INHIBIT)) or "reason unreadable").splitlines()
+        for f in pf.late_inhibits():
+            lines += [x for x in (attempt(lambda: pf.read(f)) or "").splitlines() if x not in lines]
+        for line in lines:
             print(f"             {line}")
     return 0
 
