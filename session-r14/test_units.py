@@ -32,7 +32,8 @@ def ok(what, cond):
         for f in ("watch.log", "keeper.log"):
             os.system(f"tail -n 25 {steps.E}/{f} | cut -c1-600")
         os.system("systemctl status s14-watch s14-keeper --no-pager; journalctl -b --no-pager -u s14-watch -u s14-keeper | tail -n 30")
-        sys.exit(1)
+        os.killpg(link.pid, signal.SIGKILL)
+        os._exit(1)
 
 
 def fan(rpm=None, on=None):
@@ -124,6 +125,18 @@ shutil.copy(os.path.join(pr.HERE, "..", "session-r11", "fixtures", "T9-1b2.txt")
 steps.E = ROOT + "/evidence"
 os.mkdir(steps.E)
 link = attended()
+
+
+def failed(kind, e, tb):  # nothing of this may outlive the script: CI would wait for it
+    sys.__excepthook__(kind, e, tb)
+    try:
+        ok("no exception", False)
+    finally:
+        os.killpg(link.pid, signal.SIGKILL)
+        os._exit(1)
+
+
+sys.excepthook = failed
 time.sleep(3)
 
 steps.start_unit("keeper")

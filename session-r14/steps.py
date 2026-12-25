@@ -549,7 +549,7 @@ class Raise:
             for i, k in ((1, "short_term"), (0, "long_term")):  # PL2 first
                 self.mine()
                 pf.write(f"{self.z}/constraint_{i}_power_limit_uw", lim[k]["power_limit_uw"])
-            need(pr.power_now() == "stock", "the limits are not the stock record")
+            need(wait(lambda: pr.power_now() == "stock", 2, 0.2), "the limits are not the stock record")
             need(pr.rpm() >= pr.FULL_RPM and pr.override() is True, "full speed was lost meanwhile")
             need(self.noted() == self.trips and not pr.duties(), "the protection tripped meanwhile")
             self.mine()

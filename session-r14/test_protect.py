@@ -503,9 +503,10 @@ class CapperTest(Base):
         tries = collections.Counter()
 
         def lower(zone, i):
-            tries[i] += 1
-            if i == 0 and tries[0] == 1:
-                gate.wait(10)
+            if zone.endswith("intel-rapl:0"):
+                tries[i] += 1
+                if i == 0 and tries[0] == 1:
+                    gate.wait(10)
             real(zone, i)
         with mock.patch.object(pr, "lower", lower):
             t = pr.spawn(self.c.attempt, "why")
