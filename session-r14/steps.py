@@ -196,7 +196,7 @@ LONGEST = {"temp": 3, "rpm": 5, "ovr": 4, "power": 6, "energy": 6, "crit": 8, "m
 
 def unread(s):
     """Has a protecting process that has just started not had an answer from every channel yet?"""
-    return None in [s[k] for k in ("temp", "rpm", "ovr", "power", "critical", "vm_ms", "free_kb", "pressure")]
+    return None in [s[k] for k in ("temp", "rpm", "ovr", "power", "critical", "vm_ms", "free_kb", "pressure")] or None in s["at"].values()
 
 
 def sound(curve, mode="stock", tripped=False):
@@ -206,8 +206,9 @@ def sound(curve, mode="stock", tripped=False):
         left_by_watcher()
         need(not os.path.exists(pf.INHIBIT), f"inhibited: {reasons()}")
     beats, s = protected(), state()
+    need(not unread(s), f"not read: {s}")
     old = [k for k, limit in LONGEST.items() if s["mono"] - s["at"][k] > limit]
-    need(not old and not unread(s), f"not read: {old or s}")
+    need(not old, f"not read: {old}")
     need(s["mode"] == mode and s["power"] == mode, f"power is {s['power']}, mode {s['mode']}, not {mode}")
     need(s["unwell"] is None, f"unwell: {s['unwell']}")
     need(not s["critical"], f"critical temperature status: {s['critical']}")
@@ -220,16 +221,26 @@ def sound(curve, mode="stock", tripped=False):
 
 
 def admit(curve):
-    """Immediately before the curve (`curve` False) or a load is submitted: everything of sound(), every age by the clock of now, and no
-    restoration of power that could still write. Nothing is running yet that would have to be ended for a guest or a link that is away."""
+    """The last thing before the curve (`curve` False) or a load is submitted. First what may wait for systemd or a process; then once more, from the
+    records alone and by the clock of now, everything that can have changed or grown old meanwhile. Nothing is running yet that would have to be
+    ended for a guest or a link that is away."""
     why = state()["unwell"]
     if why:
         raise Kept(f"NOT STARTED: {why}")
     need(not os.path.exists(PHASE()) and quiet_aborts("steps.py step restore"), "a restoration of power is not finished")
-    s = sound(curve)
+    sound(curve)
     need(not curve or pf.load_ok() == 0, "the curve does not run verified")
-    now, here = pr.clock(), pr.attend_age()
-    old = [k for k, limit in LONGEST.items() if now - s["at"][k] > limit + 1]
+    left_by_watcher()
+    need(not os.path.exists(pf.INHIBIT), "inhibited meanwhile")
+    need(not pr.duties(), "something is owed")
+    s, units = state(), {name: ((rj(f"{pr.RUN}/{name}.unit") or {}).get("invocation"), rj(f"{pr.RUN}/{name}.hb") or {}) for name in PROTECTORS}
+    here, now = pr.attend_age(), pr.clock()
+    need(all(inv is not None and h.get("invocation") == inv and pf.is_num(h.get("mono")) and now - h["mono"] < pr.BEAT_S and not h["owed"] and not h["aborting"]
+             for inv, h in units.values()), "the watcher or the keeper is silent or not at rest")
+    need(s["on"] is curve and s["mode"] == s["power"] == "stock" and not s["critical"] and (curve or s["full_since"] is not None and s["rpm"] >= pr.FULL_RPM), "it changed meanwhile")
+    if s["unwell"]:
+        raise Kept(f"NOT STARTED: {s['unwell']}")
+    old = [k for k, limit in LONGEST.items() if now - s["at"][k] > limit + (k not in ("vm", "host"))]  # 1 s for the watcher's own round, but none on the guest and the host
     if old or here is None or here > pr.ATTEND_S:
         raise Kept(f"NOT STARTED: too old by now: {old or 'the attendance'}")
     return s
@@ -245,15 +256,16 @@ def established(within=40):
 
 def reach(row, t):
     """Was every channel of this record read at or after t?"""
-    return row["mono"] >= t and all(row["at"][k] >= t for k in LONGEST)
+    return row["mono"] >= t and all(row["at"][k] is not None and row["at"][k] >= t for k in LONGEST)
 
 
 def gaps(rows_, t0, t1):
     """Where the watcher's records do not cover t0 to t1: channels without a real reading before the start or after the end, or for too long
-    between them, and dropped records. A power measurement spans its window: it must begin before the start and end after the end."""
+    between them, and dropped records. A power measurement counts from one reading of the energy counter to the next, by their own times: it must begin
+    before the start and end after the end."""
     out = []
     for k, limit in dict(LONGEST, mono=3.5).items():
-        at = sorted({x for r in rows_ for x in ([r["mono"]] if k == "mono" else [r["at"][k]] + ([r["at"][k] - r["window"]] if k == "energy" and r["window"] else []))})
+        at = sorted({x for r in rows_ for x in ([r["mono"]] if k == "mono" else [r["energy_from"], r["at"][k]] if k == "energy" else [r["at"][k]])} - {None})
         if not at or at[0] > t0 or at[-1] < t1:
             out.append(f"{k}: no reading {'before the start' if not at or at[0] > t0 else 'after the end'}")
             continue
@@ -273,7 +285,7 @@ def covered(t0, extremes=("temp", "rpm", "watts", "vm_ms", "free_kb", "pressure"
     if end is None:
         raise Incomplete("the evidence has gaps: the records do not reach the end")
     got = [r for r in watch_rows(t0 - pr.VM_S - 5) if r["mono"] <= end["mono"]]
-    older = [i for i, r in enumerate(got) if max(r["at"][k] for k in LONGEST) <= t0]
+    older = [i for i, r in enumerate(got) if all(r["at"][k] is not None and r["at"][k] <= t0 for k in LONGEST)]
     got = got[older[-1] if older else 0:]
     keep("watcher.jsonl", "".join(json.dumps(r) + "\n" for r in got))
     bad = gaps(got, t0, t1)
@@ -510,7 +522,7 @@ def enter(a):
         need(sh("systemctl", "is-enabled", CTL, check=False).strip() == "disabled", "prox-fan starts at boot")
         ident = qualified()
         proof = pr.Proof()
-        need(wait(lambda: (proof.add(*pr.fan_reading()), proof.at(0))[1], 15), "full speed is not verified")
+        need(wait(lambda: (proof.add(*pr.fan_reading(), 0), proof.at(0))[1], 15), "full speed is not verified")
         sh("modprobe", "msr")
         stock_exact("rapl-entry.json")
         slow_smm("kernel-entry.txt")
@@ -690,11 +702,15 @@ def reinstate(of):
     """The reasons that the unfinished review with the folder `of` took are in force again, seen in the file before the claim goes. Its own copy
     of them counts as well: the claim may be gone already."""
     taken = [f for f in (pf.INHIBIT + CLAIMED, f"{of}/inhibit") if os.path.exists(f)]
-    want = list(dict.fromkeys(line.split(" ", 1)[1] for f in taken for line in rd(f).splitlines()))
-    for r in reversed(want):
-        if r not in reasons():
-            pf.set_inhibit(r)
-    need(set(want) <= set(reasons()), f"not all reasons are in force again: {want}")
+    text = lambda line: line.split(" ", 1)[1]
+    with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):  # all of both in one replacement of the file, or nothing: what is in force now is never lost
+        both = rd(pf.INHIBIT).splitlines() if os.path.exists(pf.INHIBIT) else []
+        for line in [x for f in taken for x in rd(f).splitlines()]:
+            if text(line) not in map(text, both):
+                both.append(line)
+        if both:
+            pf.write_sync(pf.INHIBIT, "\n".join(both) + "\n")
+    need(reasons()[-len(both):] == [text(x) for x in both] if both else not reasons(), f"not all reasons are in force again: {both}")
     pf.remove(pf.INHIBIT + CLAIMED)
 
 
@@ -758,9 +774,11 @@ class Raise:
     left (review 40, A1). A failure is reported, and both limits are lowered again; if this process is gone, its stop hook does it, and the watcher
     and the keeper after MOVING_S. The mode is `moving` until the last check is done."""
 
-    def __init__(self):
+    def __init__(self, was=None):
+        """`was`: the emergency() that this restoration was decided on; anything since then needs a new decision."""
+        self.was = was or self.emergency()
         self.z = pr.p("/sys/class/powercap/intel-rapl:0")
-        self.token, self.end, self.before = None, None, self.noted()
+        self.token, self.end, self.before = None, None, {k: self.was[k] for k in ("tripped", "inhibit")}
         self.capper = pr.Capper(pr.Crew(pr.zones()))  # its threads are there before anything is written
 
     @staticmethod
@@ -802,6 +820,8 @@ class Raise:
         ref, _ = pr.reference()
         lim = ref["zones"]["intel-rapl:0"]
         self.safe()
+        if self.emergency() != self.was:
+            raise Kept("NOT STARTED: the power was capped again meanwhile; `restore` again, which settles first")
         try:
             pf.write_json_atomic(PHASE(), {"session": E, "invocation": os.environ.get("INVOCATION_ID")})
             self.token = pr.set_power_mode("moving", "operator: stock power back")  # from here on watcher and keeper cap after MOVING_S
@@ -828,10 +848,11 @@ def restore(_):
     """The operator's decision, after the demonstration or after an emergency whose cause is gone; then only once the package has settled at 30 W."""
     keep("why-capped.json", rj(f"{pr.RUN}/power.json") or {})
     cool_gate("capped", True)
-    if get("demo") != Raise.emergency():  # not the demonstration's caps any more, with nothing since: an emergency
+    was = Raise.emergency()
+    if get("demo") != was:  # not the demonstration's caps any more, with nothing since: an emergency
         settle()
     need(r11.rapl_diff(pr.reference()[0], pr.rapl(), pr.CAP_W) == {}, "not the exact 30/30 W state")
-    Raise().go("rapl-restored.json")
+    Raise(was).go("rapl-restored.json")
     need(wait(lambda: (lambda s: s["mode"] == s["power"] == "stock")(state()), 10, 0.5), "the watcher does not see stock power")
     sound(False, tripped=True)
     return "stock power verified in every field"
@@ -891,9 +912,10 @@ def guard_alone():
     return alone
 
 
-def fan_on(*args):
-    """`fan on ...`. Too warm before anything was started is no fault: the next `on` waits for a cool package again."""
+def fan_on(*args, last=lambda: None):
+    """`fan on ...`, right after last(). Too warm before anything was started is no fault: the next `on` waits for a cool package again."""
     was, unit = rj(pf.EVERYDAY_RUN), show(CTL, "InvocationID", "ActiveState")
+    last()
     r = subprocess.run([FAN, "on", *args], capture_output=True, text=True, timeout=240)
     text = (r.stdout + r.stderr).strip()
     say(text)
@@ -916,8 +938,7 @@ def on(_):
     qualified()
     cool_gate()
     alone = guard_alone()
-    admit(False)
-    fan_on()
+    fan_on(last=lambda: admit(False))
     need(wait(lambda: (lambda x: x["on"] is True and x["ovr"] is False)(state()), 10, 0.5), "the watcher does not see the curve")
     s, g = rj(pf.STATUS), rj(pf.GUARD_STATUS)
     c, u = show(CTL, "InvocationID", "MainPID", "ActiveState"), show(GUARD, "InvocationID", "MainPID", "ActiveState")
@@ -946,7 +967,8 @@ def on(_):
 
 def account(stopped=False):
     """The last curve that `on` started, if its end was not seen by a step: verified and listed now, before its record is replaced or a result
-    stands without it. A yield belongs to a load that ran under it shortly before; any other was at idle. `stopped`: the watcher ended it."""
+    stands without it. A yield belongs to the load of this very start whose workers were there when it was decided; any other was at idle.
+    `stopped`: the watcher ended it."""
     c = get("control")
     if c is None or (get("last-end") or {}).get("controller") == c["controller"] or state()["on"]:
         return
@@ -957,9 +979,10 @@ def account(stopped=False):
         put("last-end", {"kind": "stop", "controller": c["controller"]})
         return
     need(rec.get("end") == pf.EXIT_YIELD, f"the curve ended between two steps: {rec.get('reason')}")
+    loads = [x for x in (rj(f"{d}/attempted.json") for n, _, d in history() if n.startswith("load")) if x and (x["controller"], x["nonce"]) == (c["controller"], c["nonce"])]
+    ran = load_ran(loads[-1], "between") if loads else None
     settle_yield(c, "between", c["mono"])
-    loads = [x for x in (rj(f"{d}/attempted.json") for n, _, d in history() if n.startswith("load")) if x and x["controller"] == c["controller"]]
-    if not any(0 <= rec["last"]["obs_mono"] - x["at"] <= 600 for x in loads):
+    if ran is None or not under_load(rec["last"]["obs_mono"], ran, rec.get("load")):
         raise Failed(f"yielded at idle, between two steps: {rec['reason']}")
 
 
@@ -1087,13 +1110,15 @@ def thermal_errors(recs):
 
 def whole(recs, first, last, t0=None, t1=None):
     """Why these cycles are not complete from number `first` to `last` (empty: they are): every one there and valid, its reading later than the one
-    before it by at most 2.5 s, the first at or before t0 and the last at or after t1."""
+    before it by at most 2.5 s, the log without a loss, the first at or before t0 and the last at or after t1."""
     part = [r for r in recs if first <= r["seq"] <= last]
     at = [r.get("obs_mono") for r in part]
     if [r["seq"] for r in part] != list(range(first, last + 1)):
         return f"{len(part)} of {last - first + 1} cycles"
     if not all(r.get("valid") is True for r in part) or None in at or not all(0 < b - a <= 2.5 for a, b in zip(at, at[1:])):
         return "invalid cycles or gaps between them"
+    if not all(r.get("cycle_dropped") == 0 and r.get("cycle_errors") == 0 for r in part):
+        return "the cycle log lost records or had errors"
     if t0 is not None and at[0] > t0 or t1 is not None and at[-1] < t1:
         return "the cycles do not reach from the start to the end"
     return ""
@@ -1170,10 +1195,11 @@ def settle_yield(c, name, since, ran=None):
     under = False
     if ran is not None:
         first, load = ran
-        gap = whole([*recs, dict(rec["last"], seq=rec["last"]["cycle_seq"])], first, rec["last"]["cycle_seq"], load["began"])
+        end, log = rec["last"]["cycle_seq"], rec.get("cycle_log") or {}  # the log's own count, taken once the recovery was over
+        gap = whole([*recs, dict(rec["last"], seq=end, cycle_dropped=log.get("dropped"), cycle_errors=log.get("errors"))], first, end, load["began"])
         if gap:
             raise Incomplete(f"no complete cycles from the load to the yield: {gap}")
-        under = under_load(rec["last"]["obs_mono"], load, rows(rd(f"{D}/{name}-controller.json")))
+        under = not halted(c) and under_load(rec["last"]["obs_mono"], load, rec.get("load"))
     g = rj(pf.GUARD_STATUS) or {}
     need(g.get("invocation") == c["guard"] and g.get("emergency") is None and 0 <= pr.clock() - g["mono"] < 5, "the guard did not come through the yield")
     need(pf.loads_quiet(), "load processes are left")
@@ -1189,37 +1215,60 @@ def settle_yield(c, name, since, ran=None):
     return rec, under
 
 
+def halted(c):
+    """Had the watcher asked for a stop while this controller ran? By its own record, written before anything was stopped."""
+    return c["controller"] in state()["halted"]
+
+
 def load_outcome(js, start_us, n, result):
     """What the load itself recorded. `how`: 'refused', 'complete', 'protection' (it saw protection lost) or 'ended' (from outside), once its workers had
     started; 'fault' if they never did, or one was lost. When they `began`, when it said its `end` (None if it does not), and when it last saw every worker
-    `alive`, which it does each second and before either end."""
+    `alive`, which it does each second and before either end. `workers`: which processes they were, or [] if that is not known of every one."""
     said = [(e.get("MESSAGE"), int(e["__MONOTONIC_TIMESTAMP"]) / 1e6) for e in js]
     when = lambda text: next((t for m, t in said if m == text), None)
     began, done, lost = when(f"workers started {n}"), when("load complete"), when("protection lost; ending load")
     alive = max((t for m, t in said if m == f"workers alive {n}"), default=None)
-    out = {"how": "refused", "began": None, "end": None, "alive": None}
+    ids = next((m.split()[2:] for m, _ in said if str(m).startswith("worker ids ")), [])
+    ids = ids if len(set(ids)) == n and all(re.fullmatch(r"\d+:\d+", x) for x in ids) else []
+    out = {"how": "refused", "began": None, "end": None, "alive": None, "workers": ids, "result": result}
     if when("not safe to start") is not None:
         return out
     if began is None or not began > start_us / 1e6 > 0 or when("worker lost; ending load") is not None:
         return dict(out, how="fault")
-    out = {"how": "ended" if lost is None else "protection", "began": began, "end": lost if done is None else done, "alive": alive}
+    out.update(how="ended" if lost is None else "protection", began=began, end=lost if done is None else done, alive=alive)
     if out["end"] is not None and (alive is None or not 0 <= out["end"] - alive <= 2.5):
+        return dict(out, how="fault")
+    if out["how"] == "protection" and result not in ("exit-code", "signal"):
         return dict(out, how="fault")
     if done is not None:
         out["how"] = "complete" if done - start_us / 1e6 >= 289 and result == "success" else "fault"
     return out
 
 
-def under_load(at, load, controller):
+def under_load(at, load, there):
     """Was a yield decided at `at` with all the workers there? The load's own last line says so. A yield mostly leaves it no time for one: the controller
-    kills the load itself. Then every worker was seen alive at most 5 s before the decision, and the controller, after it and before its kill,
-    found the load still there (its journal: `controller`)."""
-    if load["began"] is None or load["alive"] is None or not load["began"] < at:
+    kills the load itself. Then every one of the original processes was alive in the load's cgroup after the decision and before that kill (`there`,
+    the controller's own look), and a kill is what ended the load."""
+    if load["how"] not in ("complete", "protection", "ended") or not load["began"] < at:
         return False
     if load["end"] is not None:
         return at <= load["end"]
-    there = [int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 for e in controller if re.match(r"ending: test load before the kill: \[.*load\.slice", str(e.get("MESSAGE")))]
-    return at - load["alive"] <= 5 and any(0 <= t - at <= 5 for t in there)
+    there = there or {}
+    return (load["result"] == "signal" and bool(load["workers"]) and pf.is_num(there.get("from")) and 0 <= there["from"] - at <= 2.5
+            and set(load["workers"]) <= set(there["by"].get(load["unit"], [])))
+
+
+def load_ran(x, name):
+    """load_outcome() of the attempt `x`, by its unit's result and its journal."""
+    unit, inv = x["unit"], x["load"]
+    result = show(unit, "Result", "InvocationID", "ExecMainStatus")
+    keep(f"{name}-load-unit.json", result)
+    js = rows(journal(f"{name}-load.json", "-o", "json", f"_SYSTEMD_INVOCATION_ID={inv}"))
+    said = [str(e.get("MESSAGE")) for e in rows(journal(f"{name}-load-manager.json", "-u", unit, "-o", "json")) if e.get("INVOCATION_ID") == inv]
+    if result["InvocationID"] != inv:  # unloaded after its end: then systemd's own message must say how it ended
+        failed = next((m[1] for m in (re.fullmatch(re.escape(unit) + r": Failed with result '([a-z-]+)'\.", t) for t in said) if m), "unknown")
+        result["Result"] = "success" if f"{unit}: Deactivated successfully." in said else failed
+    return dict(load_outcome(js, x["start"], x["n"], result["Result"]), unit=unit)
 
 
 def load(a):
@@ -1233,12 +1282,13 @@ def load(a):
     first = last_cycle(c)
     admit(True)
     t0 = pr.clock()
-    keep("attempted.json", {"unit": unit, "controller": c["controller"], "nonce": c["nonce"], "at": t0, "cycle": first})
-    sh("systemctl", "start", unit)
+    sh("systemctl", "start", unit)  # nothing between this and admit() that could wait; a failure from here on is a STOP, so no attempt is lost
     u = show(unit, "InvocationID", "ExecMainStartTimestampMonotonic", "MainPID", "ActiveState")
     keep(f"{name}-start.json", u)
     inv, start = u["InvocationID"], int(u["ExecMainStartTimestampMonotonic"])
     need(re.fullmatch("[0-9a-f]{32}", inv) and start > 0, f"load not identified: {u}")
+    tried = {"unit": unit, "n": n, "load": inv, "start": start, "controller": c["controller"], "nonce": c["nonce"], "at": t0, "cycle": first}
+    keep("attempted.json", tried)
     say(f"load {n}: {inv}")
     y = None
     while show(unit, "ActiveState")["ActiveState"] not in ("inactive", "failed"):
@@ -1247,14 +1297,8 @@ def load(a):
         y = y or sound_or_yield(c)
         need(pr.clock() - t0 < 320, "the load runs past its limit")
         sleep(2)
-    result = show(unit, "Result", "InvocationID", "ExecMainStatus")
-    keep(f"{name}-unit.json", result)
-    need(result["InvocationID"] in ("", inv), f"another load ran: {result}")
-    js = rows(journal(f"{name}-load.json", "-o", "json", f"_SYSTEMD_INVOCATION_ID={inv}"))
-    said = [e for e in rows(journal(f"{name}-manager.json", "-u", unit, "-o", "json")) if e.get("INVOCATION_ID") == inv]
-    if not result["InvocationID"]:  # unloaded after its end: then systemd's own message must say how it ended
-        result["Result"] = "success" if any(e.get("MESSAGE") == f"{unit}: Deactivated successfully." for e in said) else "unknown"
-    ran = load_outcome(js, start, n, result["Result"])
+    need(show(unit, "InvocationID")["InvocationID"] in ("", inv), "another load ran")
+    ran = load_ran(tried, name)
     how = ran["how"]
     need(wait(pf.loads_quiet, 10), "load processes are left")
     y = y or sound_or_yield(c)
@@ -1265,6 +1309,8 @@ def load(a):
     need(how not in ("fault", "refused"), f"load: {how}")
     if y is not None:
         rec, under = settle_yield(c, name, t0, (first, ran))
+        if halted(c):
+            raise Incomplete("the watcher had asked for a stop as well: this end proves nothing")
         if how != "complete" and under:
             put(f"load-{n}", dict(out, outcome="yielded"))
             return f"YIELDED: {rec['reason']}; highest {top}. The curve is off; `on` is the manual return"
@@ -1288,16 +1334,15 @@ def load(a):
     return f"COMPLETED at stock power; highest {top}. The curve runs on"
 
 
-def not_by_abort(found, abort, controller, guard, t0):
+def not_by_abort(found, abort, controller, guard, t0, seen_on):
     """Which of the controller's two reasons this abort does not explain. It writes its reason first: the controller sees that only later, and only after the
-    kill at t0. The override it must have found Disabled itself and written (its journal: `guard`) before the controller saw it Enabled. `found`: newest first."""
-    at = lambda js, text: [int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 for e in js if text in str(e.get("MESSAGE"))]
-    out = []
-    for r, by in (("inhibit file present", [t0]), ("FanCtrlOvrd turned on outside prox-fan", at(guard, "protect: FanCtrlOvrd was False, writing Enabled"))):
-        seen = at(controller, r)
-        if r in found and not (found.index(r) < found.index(abort) and seen and by and min(seen) > min(by) >= t0):
-            out.append(r)
-    return out
+    kill at t0. The override it must have found Disabled itself, written, and read Enabled (its journal: `guard`, with the time by which the write was
+    done); and the reading by which the controller saw it Enabled must have begun after that (`seen_on`). `found`: newest first."""
+    seen = [int(e["__MONOTONIC_TIMESTAMP"]) / 1e6 for e in controller if "inhibit file present" in str(e.get("MESSAGE"))]
+    wrote = [float(m[1]) for m in (re.fullmatch(r"protect: FanCtrlOvrd was False, written at (\d+\.\d+), then read True", str(e.get("MESSAGE"))) for e in guard) if m]
+    shown = {"inhibit file present": bool(seen) and min(seen) > t0,
+             "FanCtrlOvrd turned on outside prox-fan": bool(wrote) and pf.is_num(seen_on) and t0 <= min(wrote) <= seen_on}
+    return [r for r, by_it in shown.items() if r in found and not (by_it and found.index(r) < found.index(abort))]
 
 
 def fault(a):
@@ -1327,13 +1372,13 @@ def fault(a):
     want = {"kill": [("signal", "2", "9")], "guard": [("signal", "2", "9")], "stall": [("watchdog", "2", "6"), ("watchdog", "3", "6")]}[kind]
     need(r is not None and r["InvocationID"] == u["InvocationID"] and (r["Result"], r["ExecMainCode"], r["ExecMainStatus"]) in want and r["NRestarts"] == "0", f"ended as {r}")
     how = f"{r['Result']} {'dumped' if r['ExecMainCode'] == '3' else 'killed'} {'ABRT' if kind == 'stall' else 'KILL'}"  # as the stop hook sees it
-    end_of(c["controller"], name, None)
+    rec = end_of(c["controller"], name, None)
     full_again(t0)
     if kind == "guard":
         aborts_done()
         text = journal(f"{name}-guard.txt", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={c['guard']}")
         guard = rows(journal(f"{name}-guard.json", "-o", "json", f"_SYSTEMD_INVOCATION_ID={c['guard']}"))
-        bad = not_by_abort(reasons(), f"abort: guard ended: {how}", rows(rd(f"{D}/{name}-controller.json")), guard, t0) if f"abort: guard ended: {how}" in reasons() else []
+        bad = not_by_abort(reasons(), f"abort: guard ended: {how}", rows(rd(f"{D}/{name}-controller.json")), guard, t0, rec.get("ovr_on_at")) if f"abort: guard ended: {how}" in reasons() else []
         if bad:
             raise Incomplete(f"not shown to be this abort's doing, so the reasons stay: {bad}")
         need(re.search(r"^abort: full speed verified \(\d+ RPM\); release True; FanCtrlOvrd True; OK$", text, re.M), "the guard's stop hook did not verify its abort")
@@ -1416,7 +1461,7 @@ def finish(name):
 def rest(what):
     """Three readings of full speed by this step itself."""
     proof = pr.Proof()
-    need(wait(lambda: (proof.add(*pr.fan_reading()), proof.at(0))[1], 15), f"{what}: full speed is not verified")
+    need(wait(lambda: (proof.add(*pr.fan_reading(), 0), proof.at(0))[1], 15), f"{what}: full speed is not verified")
 
 
 def guard_off(give_up):

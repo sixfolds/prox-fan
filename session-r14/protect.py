@@ -61,6 +61,7 @@ LOADS = [f"prox-fan-load@{n}.service" for n in (4, 8, 16)]
 UNITS = [CTL, GUARD, "prox-fan-probe.service", "prox-fan-calibrate.service", *LOADS]
 ON = ("active", "activating", "reloading")
 FULL_RPM, CAP_W, HOT_C, ANSWER_S = 4500, 30, 85, 30
+RETIRE_S = 25  # an acknowledged retirement asked for longer ago is refused
 BEAT_S, ATTEND_S, VM_S, HOST_S, MOVING_S = 6, 15, 25, 10, 20  # longest silence of a process, of the attendance, of VM 100, of the host's figures; longest power restoration
 MIN_FREE_KB, MAX_PRESSURE = 2 * 1024 * 1024, 20.0  # host memory; share of 10 s in which a thread of VM 100 waited for a CPU
 clock, sleep = time.monotonic, time.sleep
@@ -200,22 +201,23 @@ def power_now(ref=None):
 
 
 class Meter:
-    """Package power between two readings of the energy counter; an invalid reading is never a baseline."""
+    """Package power between two readings of the energy counter, and when the counter was read: (W, before the first, after the second reading).
+    An invalid reading is never a baseline."""
     last = None
 
     def __call__(self):
         z = p("/sys/class/powercap/intel-rapl:0")
         try:
-            rng, e, at = int(rd(z + "/max_energy_range_uj")), int(rd(z + "/energy_uj")), clock()
+            rng, t0, e, at = int(rd(z + "/max_energy_range_uj")), clock(), int(rd(z + "/energy_uj")), clock()
             if not 0 <= e < rng:
                 raise ValueError(e)
         except ERR:
             self.last = None
-            return None, None
-        prev, self.last = self.last, (e, at)
-        if prev is None or at <= prev[1]:
-            return None, None
-        return round((e - prev[0]) % rng / 1e6 / (at - prev[1]), 1), round(at - prev[1], 2)
+            return None, None, None
+        prev, self.last = self.last, (e, t0, at)
+        if prev is None or at <= prev[2]:
+            return None, None, None
+        return round((e - prev[0]) % rng / 1e6 / (at - prev[2]), 1), prev[2], t0
 
 
 def critical():
@@ -299,22 +301,23 @@ def drain(q):
 
 
 class Proof:
-    """Full speed: three readings in a row at FULL_RPM, each followed by the override read Enabled, at least 0.9 s apart."""
+    """Full speed: three readings in a row at FULL_RPM, each followed by the override read Enabled, at least 0.9 s apart. Each with when it began: one
+    that was under way already proves nothing about what came after."""
 
     def __init__(self):
         self.runs = []
 
-    def add(self, r, ra, o, oa):
+    def add(self, r, ra, o, oa, began):
         if r is None or r < FULL_RPM or o is not True:
             self.runs = []
-        elif not self.runs or ra - self.runs[-1][0] >= 0.9:
-            if self.runs and ra - self.runs[-1][0] > 5:
+        elif not self.runs or ra - self.runs[-1][1] >= 0.9:
+            if self.runs and ra - self.runs[-1][1] > 5:
                 self.runs = []
-            self.runs = (self.runs + [(ra, oa)])[-3:]
+            self.runs = (self.runs + [(began, ra, oa)])[-3:]
 
     def at(self, since):
         """When the third such reading was complete, if all three began after `since`; else None."""
-        return self.runs[-1][1] if len(self.runs) == 3 and self.runs[0][0] >= since else None
+        return self.runs[-1][2] if len(self.runs) == 3 and self.runs[0][0] >= since else None
 
 
 class Cooler:
@@ -584,8 +587,8 @@ class Enforcer:
         self.capper.crew.send(("record",), pf.write_json_atomic, f"{d['file'][:-5]}.{self.me.replace(' ', '-')}.met", {"how": how, "at": clock(), "late": late})
 
     def step(self):
-        for _, _, v in drain(self.fan_q):
-            self.proof.add(*(v or (None, 0, None, 0)))
+        for t0, _, v in drain(self.fan_q):
+            self.proof.add(*(v or (None, 0, None, 0)), t0)
         for _, at, t in drain(self.temp_q):
             self.cooler.add(t, at)
         looked = self.looked  # before its result is taken over
@@ -626,8 +629,9 @@ class Judge:
         self.act, self.began = act, now
         self.at = dict.fromkeys(("temp", "rpm", "ovr", "power", "energy", "crit", "mgr", "vm", "host"), now)  # the last good reading of each
         self.t0 = dict(self.at)   # and when it began
+        self.read = set()         # of which there was one at all: until then `at` only counts the time without
         self.guard_at = now
-        self.temp = self.rpm = self.ovr = self.units = self.watts = self.window = self.state = self.vm = None
+        self.temp = self.rpm = self.ovr = self.units = self.watts = self.state = self.vm = None
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.est_at = None        # full speed established since control ended, and not lost again
@@ -637,6 +641,7 @@ class Judge:
         self.ginv, self.gstate, self.loads, self.stop_since, self.inhibit_since = None, None, [], None, None
         self.mem, self.pressure, self.workers, self.squeezed = None, None, [], 0
         self.told, self.live, self.lived = set(), {}, set()  # `lived`: the guards this judge has seen running
+        self.halted = set()       # the controllers that were running when a stop was asked for: no end of theirs counts as their own
         act.owe("full", "start", now, ANSWER_S, "the watch starts")
 
     def _started(self, inv, at):
@@ -670,7 +675,8 @@ class Judge:
         self.act.trip("full-lost", f"full speed lost: {how}", since)
 
     def _manager(self, t0, at, units):
-        self.at["mgr"], self.t0["mgr"], self.units = at, t0, units
+        self._read("mgr", t0, at)
+        self.units = units
         c, g = units[CTL], units[GUARD]
         inv, on = c["InvocationID"], c["ActiveState"] in ON
         if on and inv != self.ended_inv:
@@ -691,25 +697,31 @@ class Judge:
         if self.gstate in ON:
             self.lived.add(self.ginv)
 
-    def _fan(self, r, ra, o, oa):
-        self.proof.add(r, ra, o, oa)
+    def _read(self, key, t0, at):
+        self.at[key], self.t0[key] = at, t0
+        self.read.add(key)
+
+    def _fan(self, r, ra, o, oa, t0):
+        self.proof.add(r, ra, o, oa, t0)
         if self.on is False and self.est_at is None:  # with every reading: the next one may be a loss already
             self.est_at = self.proof.at(self.off_since)
         if r is not None:
-            self.at["rpm"], self.rpm = ra, r
+            self._read("rpm", t0, ra)
+            self.rpm = r
             self.zeros = self.zeros + 1 if r == 0 else 0
             self.low = (self.low or ra) if r < 800 else None
             self.under = (self.under or ra) if r < FULL_RPM and self.est_at is not None else None
             self.short = (self.short or ra) if self.exp is not None and r < 0.75 * self.exp else None
             self._while("stopped", self.zeros >= 2, "fan stopped", ra)
         if o is not None:
-            self.at["ovr"], self.ovr = oa, o
+            self._read("ovr", t0, oa)
+            self.ovr = o
             self.dis_at = (self.dis_at or oa) if o is False else None  # the first one, until systemd's answer explains it
             if self.on and self.took is None:
                 self.took = self.dis_at
 
     def _temp(self, t, at):
-        self.at["temp"], self.temp = at, t
+        self.temp = t
         self.cooler.add(t, at)
         if t >= HOT_C and self.est_at is None:
             if self.hot is None:
@@ -719,10 +731,10 @@ class Judge:
             self.hot = None
 
     def _power(self, v, mode, now):
-        state, self.watts, self.window = v
-        self.at["power"], self.state = now, state
-        if self.watts is not None:
-            self.at["energy"] = now
+        self.state, self.watts, began, ended = v
+        state = self.state
+        if self.watts is not None:  # by the times of the counter itself, not of whoever read it
+            self._read("energy", began, ended)
         good = mode == "moving" or state == mode or (mode, state) == ("capped", "low")
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
@@ -750,28 +762,29 @@ class Judge:
                 self.exp = s.get("exp_rpm") if s.get("mode") == "curve" and pf.is_num(s.get("exp_rpm")) else None
                 if s.get("mode") == "curve" and g.get("invocation") == self.ginv and g.get("policy") != s.get("policy"):
                     self._once("policy", self.inv, "controller and guard run different settings", now)
-        for _, _, v in o["fan"]:
+        for t0, _, v in o["fan"]:
             if v is not None:
-                self._fan(*v)
+                self._fan(*v, t0)
         for t0, at, v in o["temp"]:
             if v is not None:
-                self.t0["temp"] = t0
+                self._read("temp", t0, at)
                 self._temp(v, at)
         for t0, at, v in o["power"]:
             if v is not None:
-                self.t0["power"] = t0
+                self._read("power", t0, at)
                 self._power(v, o["mode"][0], at)
-        for _, at, v in o["crit"]:
+        for t0, at, v in o["crit"]:
             if v is not None:
-                self.at["crit"] = at
+                self._read("crit", t0, at)
                 self._while("critical", bool(v[0]), f"critical temperature status on {v[0]}", at)
         for t0, at, v in o["vm"]:
             if v is not None:
-                self.at["vm"], self.t0["vm"], self.vm = at, t0, v
+                self._read("vm", t0, at)
+                self.vm = v
         for t0, at, v in o["host"]:
             if v is not None:
-                self.t0["host"] = t0
-                self.at["host"], (self.mem, self.pressure, self.workers) = at, v
+                self._read("host", t0, at)
+                self.mem, self.pressure, self.workers = v
                 self.squeezed = self.squeezed + 1 if self.mem < MIN_FREE_KB or self.pressure > MAX_PRESSURE else 0
         units = [u for u in LOADS if self.units and (self.units[u]["ActiveState"] not in ("inactive", "failed") or self.units[u]["Job"] not in ("", "0"))]
         self.loads = sorted({*units, *(["unreadable"] if self.workers is None else set(self.workers) - set(pf.OWNER_UNITS))})  # a unit can be inactive with workers left
@@ -827,6 +840,8 @@ class Judge:
             self._while("stop", now - self.stop_since >= 15, "curve or load not stopped after it was asked for", now)
         elif why:
             self.stop_since = now
+            if on:
+                self.halted.add(self.inv)
             A.stop(why)
 
     def unwell(self, attend_age, now):
@@ -880,7 +895,7 @@ class Act:
 
     def __init__(self, me, crew, owe, owing=None):
         self.me, self.crew, self.owe, self.owing = me, crew, owe, owing
-        self.want, self.aborting, self.aborted, self.lock = None, False, None, threading.Lock()
+        self.want, self.aborting, self.aborted, self.halt, self.lock = None, False, None, None, threading.Lock()
 
     def trip(self, key, reason, since):
         self.owe("full", key, since, ANSWER_S, reason)
@@ -921,6 +936,13 @@ class Act:
         self.crew.send(("cap", "mode"), set_power_mode, "capped", why)
 
     def stop(self, reason):
+        """Only remembered: the record of this round, which names the controller, is written before anything is stopped."""
+        self.halt = reason
+
+    def dispatch(self):
+        reason, self.halt = self.halt, None
+        if reason is None:
+            return
         log(f"STOP: {reason}")
         self.crew.send(("note",), note, "stopped", reason)
         self.crew.send(("stop",), self._stop)
@@ -964,11 +986,18 @@ class Monitor:
             self.judge = Judge(self.act, clock())
         o = dict(samples, status=rj(pf.STATUS), guard=rj(pf.GUARD_STATUS), mode=power_mode(), expect=rj(f"{RUN}/expect.json"), inhibit=os.path.exists(pf.INHIBIT),
                  attend_age=attend_age(), peer=peer)
+        try:
+            return self._round(o)
+        finally:
+            self.act.dispatch()
+
+    def _round(self, o):
         j = self.judge
         j.see(o)
         now, s, g = clock(), o["status"] or {}, o["guard"] or {}
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
-        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": j.watts, "window": j.window, "at": dict(j.at),
+        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": j.watts, "energy_from": j.t0["energy"] if "energy" in j.read else None,
+                 "at": {k: t if k in j.read else None for k, t in j.at.items()}, "halted": sorted(j.halted),
                  "power": j.state, "mode": o["mode"][0], "on": j.on, "controller": j.inv, "guard": j.ginv, "guard_state": j.gstate,
                  "full_since": j.est_at, "loads": j.loads, "owed": [d["name"] for d in self.enf.left], "unwell": j.unwell(o["attend_age"], now),
                  "vm_ms": j.vm, "free_kb": j.mem, "pressure": j.pressure, "inhibit": o["inhibit"], "caps": self.enf.capper.tries, "lost_lines": log.lost,
@@ -981,26 +1010,26 @@ class Monitor:
         return state
 
     def may_go(self, asked):
-        """At rest, by readings that all began after `asked` and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
+        """At rest, by readings that all began after `asked`, at most RETIRE_S ago, and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
         host well. What may take time comes first; the ages are judged last, by the clock of then."""
         j = self.judge
         if j is None or duties() or os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock":
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
-        return (j.on is False and j.est_at is not None and full is not None and now - full <= 5 and j.state == "stock" and j.pbad == 0
-                and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("power", BEAT_S), ("mgr", BEAT_S), ("vm", VM_S), ("host", HOST_S)))
-                and j.ovr is True and now - j.at["ovr"] <= 3 and j.unwell(here, now) is None
+        return (now - asked <= RETIRE_S and j.on is False and j.est_at is not None and full is not None and now - full <= 5 and j.state == "stock" and j.pbad == 0
+                and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("rpm", 3), ("ovr", 3), ("power", BEAT_S), ("mgr", BEAT_S), ("vm", VM_S), ("host", HOST_S)))
+                and j.ovr is True and j.unwell(here, now) is None
                 and not self.enf.owed and not j.loads and not self.enf.capper.writers() and not self.act.aborting)
 
     def leave(self, name):
-        """Is an acknowledged retirement asked of this invocation, and possible? Refused after 25 s."""
+        """Is an acknowledged retirement asked of this invocation, and possible? Refused after RETIRE_S."""
         ask = f"{RUN}/{name}.retire"
         r = rj(ask) or {}
         if r.get("invocation") != os.environ["INVOCATION_ID"]:
             self.ask_at = None
             return False
         self.ask_at = self.ask_at or clock()
-        if clock() - self.ask_at > 25:
+        if clock() - self.ask_at > RETIRE_S:
             log("retirement refused")
             pf.remove(ask)
             return False

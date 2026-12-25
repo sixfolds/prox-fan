@@ -1167,7 +1167,7 @@ class TestRevision11(Base):
         patches = dict(dict(in_unit=lambda u: True, load_config=lambda: cfg(cycle_log=False), Hw=lambda: self.hw,
                             on_signals=lambda f: None, acquire_lock=lambda: None, identity=lambda hw: {},
                             Controller=ctl, notify=lambda m: None, write_status=statuses.append,
-                            end_of_control=lambda hw, reason, failed: True), **patches)
+                            end_of_control=lambda hw, reason, failed, seen: True), **patches)
         for k, v in patches.items():
             self.addCleanup(setattr, pf, k, getattr(pf, k))
             setattr(pf, k, v)
@@ -1714,7 +1714,7 @@ class TestEveryday(FakeTime):
             self.assertEqual(pf.read(out), before)
         self.assertEqual(self.hw.writes(), [])
 
-    def run_to_the_end(self, temp, spun=True, stop_at=None):
+    def run_to_the_end(self, temp, spun=True, stop_at=None, kill=lambda *a, **k: True):
         """pf.run() with the real loop, starting verified; returns the exit code."""
         with open(self.dir + "/conf", "w") as f:
             json.dump(self.c0, f)
@@ -1732,7 +1732,7 @@ class TestEveryday(FakeTime):
             if n[0] > 300 or n[0] == stop_at:
                 pf._stop(None, None)
         with mock.patch.multiple(pf, CONF=self.dir + "/conf", Hw=lambda: self.hw, in_unit=lambda u: True, acquire_lock=lambda: None,
-                                 identity=lambda hw: IDENT, sleep=nap, kill_units=lambda *a, **k: True, busy_cgroups=lambda **k: [],
+                                 identity=lambda hw: IDENT, sleep=nap, kill_units=kill, busy_cgroups=lambda **k: [],
                                  load_config=lambda: dict(self.c0)), mock.patch.dict(os.environ, INVOCATION_ID="CTLINV"):
             return pf.run()
 
@@ -1895,6 +1895,39 @@ class TestEveryday(FakeTime):
         self.assertEqual({k: rec["last"][k] for k in ("temp_c", "valid", "mode", "nonce", "invocation")},
                          {"temp_c": 96, "valid": True, "mode": "curve", "nonce": "n", "invocation": "CTLINV"})  # the reading that decided
         self.assertNotIn(("cap_power",), self.hw.events)  # heat alone never lowers power
+
+    def test_the_final_record_says_what_the_evidence_needs(self):
+        """The log's losses as they stand after the recovery, and who was in the test load before it was killed."""
+        there = {"from": 1.0, "to": 1.1, "by": {"prox-fan-load@4.service": ["1:2"]}}
+
+        class Log:
+            seq, dropped, errors = 0, 0, 0
+
+            def __init__(self, path):
+                pass
+
+            def put(self, st):
+                self.seq += 1
+        killed = []
+
+        def kill(units):
+            killed.append(1)
+            Log.errors = 1  # reported late
+        with mock.patch.multiple(pf, CycleLog=Log, load_alive=lambda: {} if killed else there):
+            self.assertEqual(self.run_to_the_end(96, kill=kill), pf.EXIT_YIELD)
+        rec = pf.read_json(pf.EVERYDAY_RUN)
+        self.assertEqual((rec["load"], rec["cycle_log"]), (there, {"seq": rec["last"]["cycle_seq"] - 1, "dropped": 0, "errors": 1}))
+
+    def test_when_the_override_was_seen_on(self):
+        """By the time at which that reading began."""
+        def on():
+            self.clock.t += 0.25
+            return True
+        self.hw.get_ovr = on
+        t = self.clock()
+        with self.assertRaises(pf.Fault) as e:
+            pf.guarded_write(self.hw, lambda: None)
+        self.assertEqual((str(e.exception), e.exception.at), ("FanCtrlOvrd turned on outside prox-fan", t))
 
     def test_the_recovery_does_not_depend_on_the_last_observation(self):
         real = pf.Controller.status
@@ -3657,7 +3690,9 @@ class TestLoadScript(Base):
             f.write(f"#!/bin/sh\necho x >> {self.dir}/calls; n=$(wc -l < {self.dir}/calls)\n{load_ok}\n")
         os.chmod(fake, 0o755)
         self.assertEqual((script.count("+ 290 "), script.count("/usr/local/sbin/prox-fan load-ok")), (1, 2))
-        script = script.replace("+ 290 ", f"+ {seconds} ").replace("/usr/local/sbin/prox-fan load-ok", fake)
+        busy = "(while :; do :; done) &"
+        self.assertEqual(script.count(busy), 1)  # `enter` runs this test on the machine itself: living workers, no load
+        script = script.replace(busy, "(exec sleep 30) &").replace("+ 290 ", f"+ {seconds} ").replace("/usr/local/sbin/prox-fan load-ok", fake)
         p = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True, start_new_session=True)
         try:
             lines = []
@@ -3665,26 +3700,62 @@ class TestLoadScript(Base):
                 lines.append(x.strip())
                 if x.startswith(("load complete", "protection lost", "worker lost", "not safe")):
                     break
+            if "workers started 4" in lines:  # as the kernel has them
+                for x in lines[0].split()[2:]:
+                    pid, start = x.split(":")
+                    with contextlib.suppress(FileNotFoundError):
+                        with open(f"/proc/{pid}/stat") as f:
+                            self.assertEqual(f.read().rsplit(")", 1)[1].split()[19], start)
             return lines, p.wait(5)
         finally:
             with contextlib.suppress(ProcessLookupError):  # "not safe to start": nobody is left
                 os.killpg(p.pid, signal.SIGKILL)
             p.stdout.close()
 
+    def after_ids(self, load_ok):
+        lines, code = self.outcome(load_ok)
+        self.assertTrue(lines[0].startswith("worker ids "))
+        return lines[1:], code
+
     def test_what_the_load_says(self):
         lines, code = self.outcome("exit 0")
-        self.assertEqual((lines[0], set(lines[1:-1]), lines[-1], code), ("workers started 4", {"workers alive 4"}, "load complete", 0))
-        self.assertGreaterEqual(len(lines), 4)
+        self.assertRegex(lines[0], r"^worker ids( \d+:\d+){4}$")
+        self.assertEqual(len(set(lines[0].split()[2:])), 4)
+        self.assertEqual((lines[1], set(lines[2:-1]), lines[-1], code), ("workers started 4", {"workers alive 4"}, "load complete", 0))
+        self.assertGreaterEqual(len(lines), 5)
         self.assertEqual(self.outcome("exit 1"), (["not safe to start"], 1))
 
     def test_protection_lost_with_every_worker_there(self):
-        self.assertEqual(self.outcome("[ $n -lt 3 ]"), (["workers started 4"] + ["workers alive 4"] * 3 + ["protection lost; ending load"], 1))
+        self.assertEqual(self.after_ids("[ $n -lt 3 ]"), (["workers started 4"] + ["workers alive 4"] * 3 + ["protection lost; ending load"], 1))
 
     def test_a_lost_worker_ends_it(self):
         kill = "kill -9 $(ps -o pid= --ppid $PPID | head -n 1); sleep 0.3"
-        self.assertEqual(self.outcome(f"[ $n -ne 2 ] || {kill}; exit 0"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))
+        self.assertEqual(self.after_ids(f"[ $n -ne 2 ] || {kill}; exit 0"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))
         os.remove(self.dir + "/calls")
-        self.assertEqual(self.outcome(f"[ $n -ne 2 ] || {{ {kill}; exit 1; }}"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))  # no "protection lost" then
+        self.assertEqual(self.after_ids(f"[ $n -ne 2 ] || {{ {kill}; exit 1; }}"), (["workers started 4", "workers alive 4", "worker lost; ending load"], 1))  # no "protection lost" then
+
+
+class TestLoadAlive(Base):
+    def test_who_is_in_the_load(self):
+        unit = "prox-fan-load@4.service"
+        rest = " ".join(str(x) for x in range(4, 30))
+        files = {f"{pf.CGROUP_ROOT}/system.slice/system-prox\\x2dfan\\x2dload.slice/{unit}/cgroup.procs": "11\n12\n13\n",
+                 "/proc/11/stat": f"11 (a b) c) R {rest}", "/proc/12/stat": f"12 (sh) Z {rest}"}
+
+        def read(path):
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+        with mock.patch.object(pf, "read", read):
+            got = pf.load_alive()
+        self.assertEqual(got["by"], {unit: ["11:22"]})  # not the dead one, nor one that is gone
+        self.assertLessEqual(got["from"], got["to"])
+        gate = threading.Event()
+        with mock.patch.object(pf, "read", lambda p: gate.wait(5) and ""):  # it hangs: the kill does not wait for it
+            t0 = time.monotonic()
+            self.assertEqual(pf.load_alive(), {})
+            self.assertLess(time.monotonic() - t0, 2)
+            gate.set()
 
 
 class TestLoadsQuiet(Base):

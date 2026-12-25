@@ -194,24 +194,24 @@ threading.Thread(target=cut, daemon=True).start()
 do("prove", "link")
 do("capdemo")
 ok("30 W by the units themselves", fixture.limits(ROOT) == [30, 30])
-open(pr.RUN + "/hold-1", "w").close()
-side = subprocess.Popen([sys.executable, pr.HERE + "/steps.py", "run", "restore"])
-held = steps.wait(lambda: os.path.exists(pr.RUN + "/held-1"), 60, 0.05)
-phase, mode = pr.rj(steps.PHASE()) or {}, pr.power_mode()
-ok("a restoration held between its two writes: 30/175 W", held and fixture.limits(ROOT) == [30, 175])
-ok("with its record and its token", phase.get("session") == steps.E and phase.get("invocation") == steps.show("s14-step.service", "InvocationID")["InvocationID"]
-   and mode[0] == "moving" and all(pr.rj(f"{pr.RUN}/{x}.hb")["moving"] == mode[2] for x in steps.PROTECTORS))
-subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-step"], check=True)
-t0 = time.monotonic()
-back = steps.wait(lambda: fixture.limits(ROOT) == [30, 30], 15, 0.1)
-ok(f"a restoration killed after its first write is undone by the stop hook in {time.monotonic() - t0:.1f} s", back and time.monotonic() - t0 < 5)
-ok("and is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("restore", "STOP") and not os.path.exists(steps.PHASE()) and pr.power_mode()[0] == "capped")
-shutil.rmtree(steps.history()[-1][2])  # as if it had not been tried
-os.remove(pr.RUN + "/hold-1")
-steps.wait(lambda: not pr.duties() and not any(pr.rj(f"{pr.RUN}/{x}.hb")["owed"] for x in steps.PROTECTORS), 20)
-time.sleep(4)
-pr.pf.write_json_atomic(steps.E + "/state/demo.json", steps.Raise.emergency())  # nor the caps put back again: else 8 minutes at 30 W come first
-time.sleep(3)
+for i, limits in ((1, [30, 175]), (0, [65, 175])):  # after either write
+    open(f"{pr.RUN}/hold-{i}", "w").close()
+    side = subprocess.Popen([sys.executable, pr.HERE + "/steps.py", "run", "restore"])
+    held = steps.wait(lambda: os.path.exists(f"{pr.RUN}/held-{i}"), 60, 0.05)
+    phase, mode = pr.rj(steps.PHASE()) or {}, pr.power_mode()
+    ok(f"a restoration held after a write: {limits} W", held and fixture.limits(ROOT) == limits)
+    ok("with its record and its token", phase.get("session") == steps.E and phase.get("invocation") == steps.show("s14-step.service", "InvocationID")["InvocationID"]
+       and mode[0] == "moving" and all(pr.rj(f"{pr.RUN}/{x}.hb")["moving"] == mode[2] for x in steps.PROTECTORS))
+    subprocess.run(["systemctl", "kill", "--signal=KILL", "--kill-whom=main", "s14-step"], check=True)
+    t0 = time.monotonic()
+    back = steps.wait(lambda: fixture.limits(ROOT) == [30, 30], 15, 0.1)
+    ok(f"killed there, it is undone by the stop hook in {time.monotonic() - t0:.1f} s", back and time.monotonic() - t0 < 5)
+    ok("and is a STOP", side.wait(60) == 1 and steps.history()[-1][:2] == ("restore", "STOP") and not os.path.exists(steps.PHASE()) and pr.power_mode()[0] == "capped")
+    shutil.rmtree(steps.history()[-1][2])  # as if it had not been tried
+    os.remove(f"{pr.RUN}/hold-{i}")
+    steps.wait(lambda: not pr.duties() and not any(pr.rj(f"{pr.RUN}/{x}.hb")["owed"] for x in steps.PROTECTORS), 20)
+    time.sleep(4)
+    pr.pf.write_json_atomic(steps.E + "/state/demo.json", steps.Raise.emergency())  # nor the caps put back again: else 8 minutes at 30 W come first
 do("restore")
 ok("stock power back", fixture.limits(ROOT) == [65, 175] and not os.path.exists(steps.PHASE()))
 steps.D = steps.E + "/tests"
@@ -249,7 +249,7 @@ with mock.patch.object(steps.os, "rename", and_another):
     except steps.Stop:
         ok("a reason that comes during a review stays in force", steps.reasons() == ["late"])
 steps.reinstate(steps.D)
-ok("and the one that was taken is back", steps.reasons() == ["a", "late"] and not os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) and os.path.exists(steps.D + "/inhibit"))
+ok("and the one that was taken is back", steps.reasons() == ["late", "a"] and not os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) and os.path.exists(steps.D + "/inhibit"))
 for f in (pr.pf.INHIBIT, pr.RUN + "/expected.json", steps.D + "/inhibit"):
     os.remove(f)
 

@@ -56,6 +56,7 @@ EMERGENCY_W = 30       # package limits when full speed cannot be verified; neve
 GUARD_STUCK_S = 15     # everyday guard: an observation that takes longer cannot verify anything: caps (its watchdog kills it at 20 s)
 OVR_LOST_S = 10        # everyday guard: longest time FanCtrlOvrd may be unreadable while it must hold full speed
 LOAD_UNITS = ["prox-fan-load@*.service"]
+LOAD_SIZES = (4, 8, 16)
 OWNER_UNITS = ["prox-fan-calibrate.service", "prox-fan-probe.service", "prox-fan.service"]
 
 EXIT_STOPPED, EXIT_ERROR, EXIT_FAULT, EXIT_UNVERIFIED, EXIT_REFUSED, EXIT_CONFIG = 0, 1, 3, 4, 5, 6
@@ -587,12 +588,20 @@ def file_lock(path, wait_s, required, what):
             os.close(fd)
 
 
+def turned_on(at):
+    """The fault that FanCtrlOvrd was read Enabled, by a reading that began at `at`."""
+    e = Fault("FanCtrlOvrd turned on outside prox-fan")
+    e.at = at
+    return e
+
+
 def guarded_write(hw, fn, skip_unreadable=False, pre=None):
     """An operating SMM write: under the hardware lock, only with no inhibit file and FanCtrlOvrd read Disabled
     at that moment. Returns False (nothing written) if skip_unreadable and FanCtrlOvrd cannot be read."""
     with hw_lock(2, required=True):
         if os.path.exists(INHIBIT):
             raise Fault("inhibit file present")
+        at = clock()
         try:
             on = hw.get_ovr()
         except (OSError, ValueError):
@@ -600,7 +609,7 @@ def guarded_write(hw, fn, skip_unreadable=False, pre=None):
                 return False
             raise
         if on:
-            raise Fault("FanCtrlOvrd turned on outside prox-fan")
+            raise turned_on(at)
         if os.path.exists(INHIBIT):  # again: an abort may have published it while the override read was blocked
             raise Fault("inhibit file present")
         if pre is not None:
@@ -714,12 +723,14 @@ def _protect(hw, locked):
                             pass
         if write_now:
             try:
-                log(f"protect: FanCtrlOvrd was {on}, writing Enabled")  # before the write: who sees it Enabled later than this knows by whom
+                was = on
                 hw.set_ovr(True)
+                at = clock()
                 try:
                     on = hw.get_ovr()
                 except (OSError, ValueError):
                     on = None
+                log(f"protect: FanCtrlOvrd was {was}, written at {at:.3f}, then read {on}")
             except (OSError, ValueError) as e:
                 log(f"protect: FanCtrlOvrd write FAILED: {e}")
                 on = None
@@ -1337,12 +1348,13 @@ class Controller:
             self.pos = self.rpm + self._pending(self.rpm_ok_at)
         except (OSError, ValueError, RuntimeError):
             self.rpm, valid = None, False
+        at = clock()
         try:
             on = self.hw.get_ovr()
         except (OSError, ValueError):
             return False
         if on:
-            raise Fault("FanCtrlOvrd turned on outside prox-fan")
+            raise turned_on(at)
         self.ovr_ok_at = clock()
         return valid
 
@@ -1580,15 +1592,47 @@ def record_run(**kw):
     write_json_atomic(EVERYDAY_RUN, dict(kw, invocation=os.environ.get("INVOCATION_ID"), time=now_utc()))
 
 
-def end_of_control(hw, reason, fault):
+def load_alive():
+    """Evidence only: the processes alive in each test load right now, {"from", "to", "by": {unit: ["pid:start time", ...]}}. Empty if that is not
+    known within 0.3 s: the kill does not wait for it."""
+    out = {}
+
+    def look():
+        began, by = clock(), {}
+        for n in LOAD_SIZES:
+            unit = f"prox-fan-load@{n}.service"
+            try:
+                pids = read(f"{CGROUP_ROOT}/system.slice/system-prox\\x2dfan\\x2dload.slice/{unit}/cgroup.procs").split()
+            except OSError:
+                continue
+            by[unit] = []
+            for pid in pids:
+                try:
+                    stat = read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()
+                except (OSError, IndexError):
+                    continue
+                if stat[0] not in ("Z", "X"):
+                    by[unit].append(f"{pid}:{stat[19]}")
+        out.update({"from": began, "to": clock(), "by": by})
+    try:
+        t = threading.Thread(target=look, daemon=True)
+        t.start()
+        t.join(0.3)
+    except RuntimeError:
+        pass
+    return dict(out)
+
+
+def end_of_control(hw, reason, fault, seen=None):
     """Every end of curve control: tell systemd we are stopping (its running watchdog ends), inhibit on a fault,
-    stop any test load, then recover."""
+    stop any test load, then recover. `seen` takes who was in that load."""
     on_signals(signal.SIG_IGN)  # a second signal must not interrupt recovery
     notify("STOPPING=1")
     log(f"ending: {reason}")
     if fault:
         set_inhibit(reason)
-    log(f"ending: test load before the kill: {busy_cgroups(owners=False)}")
+    if seen is not None:
+        seen.update(load_alive())
     kill_units(LOAD_UNITS)
     end, gone = clock() + 3, False  # a short wait: cooling must not depend on it
     while True:
@@ -1612,7 +1656,7 @@ def run():
     except (OSError, ValueError) as e:
         log(f"config: {e}")
         return EXIT_CONFIG
-    hw, ctl, cl = Hw(), None, None
+    hw, ctl, cl, seen, there = Hw(), None, None, {}, {}
     try:
         nonce = read_json(RESUME_AUTH)["nonce"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -1669,7 +1713,7 @@ def run():
         except Yield as e:
             reason, code = str(e), EXIT_YIELD
         except Fault as e:
-            reason, code = str(e), EXIT_FAULT
+            reason, code, seen["ovr_on_at"] = str(e), EXIT_FAULT, getattr(e, "at", None)
         except Exception as e:  # anything unforeseen still ends in recovery
             reason, code = f"controller error: {e!r}", EXIT_ERROR
     on_signals(signal.SIG_IGN)
@@ -1685,11 +1729,13 @@ def run():
             record_run(nonce=nonce, end=None, ending=code, reason=reason, last=last)
         except OSError as e:
             log(f"cannot record this end: {e}")
-    if not end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD)):
+    if not end_of_control(hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD), there):
         code = EXIT_UNVERIFIED
     if cfg["heat_yields"]:
+        if cl is not None:  # by now its thread has written, or failed to write, the last record
+            seen["cycle_log"] = {"seq": cl.seq, "dropped": cl.dropped, "errors": cl.errors}
         try:
-            record_run(nonce=nonce, end=code, ending=code, reason=reason, last=last)
+            record_run(nonce=nonce, end=code, ending=code, reason=reason, last=last, load=there, **seen)
         except OSError as e:
             log(f"cannot record this end: {e}")
     return code
