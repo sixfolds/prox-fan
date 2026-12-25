@@ -73,8 +73,9 @@ PL_KEYS = {"pl1.watts", "pl1.raw", "pl2.watts", "pl2.raw", "msr_0x610",
 PL_MASK = ~(0x7FFF | (0x7FFF << 32))
 
 
-def rapl_cmp(ref_p, cur_p, cap=None):
-    a, b = flat(load(ref_p)), flat(load(cur_p))
+def rapl_diff(ref, cur, cap=None):
+    """The fields of two rapl records that differ; with a cap, except that the package limits must be exactly it."""
+    a, b = flat(ref), flat(cur)
     skip = PL_KEYS if cap is not None else set()
     diff = {k: (a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if k not in skip and a.get(k) != b.get(k)}
     if cap is not None:
@@ -90,7 +91,13 @@ def rapl_cmp(ref_p, cur_p, cap=None):
                 diff["msr_0x610"] = (a["msr_0x610"], b["msr_0x610"])
         except (KeyError, TypeError, ValueError):
             diff["msr_0x610"] = (a.get("msr_0x610"), b.get("msr_0x610"))
-    print(f"fields {len(a)}; differences {diff}")
+    return diff
+
+
+def rapl_cmp(ref_p, cur_p, cap=None):
+    ref = load(ref_p)
+    diff = rapl_diff(ref, load(cur_p), cap)
+    print(f"fields {len(flat(ref))}; differences {diff}")
     return not diff
 
 
