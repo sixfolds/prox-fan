@@ -168,10 +168,13 @@ class JudgeTest(Base):
         self.assertEqual(self.a.keys(), ["full-lost"] * 2)
 
     def test_the_start_of_the_curve_is_no_loss(self):
-        """The override goes off before systemd's next answer."""
+        """The override goes off before systemd's next answer; one that was asked for earlier proves nothing."""
         self.s.ovr = False
         self.s.second()
-        self.a.trips.clear()
+        self.j._manager(self.j.dis_at - 0.5, self.j.dis_at + 0.4, self.s.units())
+        self.assertEqual(self.a.trips, [])
+        self.j._manager(self.j.dis_at + 0.1, self.j.dis_at + 0.4, self.s.units())
+        self.assertEqual(self.a.keys(), ["full-lost"])
         self.setUp()
         self.s.ctl, self.s.inv, self.s.ovr, self.s.gstate, self.s.ginv = "activating", INV, False, "active", GINV
         self.s.run(3)

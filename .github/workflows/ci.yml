@@ -64,6 +64,8 @@ jobs:
           grep -qx OK ../session.txt
           rc=0; grep -q skipped ../session.txt || rc=$?
           [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
+      - name: Deliberate faults in the session scripts are all caught
+        run: python3 .github/breakages.py
       - name: Stock-power session totals are the reviewed ones
         run: |
           for x in controller:unit fan:fan r11:helper session:session; do
@@ -88,6 +90,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: The session tests as root, as on the machine
+        working-directory: session-r14
+        run: sudo PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest test_protect.py test_steps.py
       - name: The protecting units under a real systemd
         run: |
           set -o pipefail

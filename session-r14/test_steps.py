@@ -119,6 +119,29 @@ class JudgementTest(StepsBase):
         self.assertFalse(os.path.exists(pr.pf.INHIBIT) or os.path.exists(pr.RUN + "/tripped") or os.path.exists(pr.RUN + "/expected.json"))
         self.stops(steps.expect, "x", ["other"], why="not exactly")
 
+    def test_review_of_another_reason_of_the_same_form(self):
+        self.record()
+        pr.pf.set_inhibit("a 1")
+        steps.expect("x", [r"a \d"])
+        pr.pf.remove(pr.pf.INHIBIT)
+        pr.pf.set_inhibit("a 2")
+        self.stops(steps.review, [], why="changed since")
+
+    def test_review_of_a_stop(self):
+        self.record(unwell="attendance lost")
+        pr.note("stopped", "attendance lost")
+        with mock.patch.object(steps, "released", lambda: None):
+            self.stops(steps.review, [], kind=steps.Kept, why="attendance lost")
+            self.record()
+            for f in ("tripped", "inhibit"):
+                (pr.note if f == "tripped" else lambda _, why: pr.pf.set_inhibit(why))(f, "x")
+                self.stops(steps.review, [], why="more than a stop")
+                pr.pf.remove(pr.RUN + "/tripped")
+                pr.pf.remove(pr.pf.INHIBIT)
+            self.assertIn("attendance lost", steps.review([]))
+        self.assertEqual((os.listdir(self.e), os.path.exists(pr.RUN + "/stopped")), (["reviewed-1-stopped"], False))
+        steps.sound(False)
+
     def test_answered(self):
         pr.owe("full", "old", 900.0, 30, "")
         self.assertEqual(steps.answered(950.0), [])
@@ -219,6 +242,10 @@ class RefusalTest(StepsBase):
         self.record(temp=70.0)
         steps.cool_gate()
         self.assertEqual(self.clock(), 1060.0)
+        self.each = lambda: self.record(temp=50.0)
+        self.record(temp=50.0)
+        steps.cool_gate()
+        self.assertEqual(self.clock(), 1080.0)  # three readings, not one
         self.each = lambda: self.record(temp=56.0)
         self.record(temp=56.0)
         self.stops(steps.cool_gate, why="NOT STARTED", kind=steps.Incomplete)

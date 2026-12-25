@@ -13,7 +13,7 @@ In order:
   t6                    30 minutes at idle;  `listen steady|surged|not-heard` records what the operator heard
   load 4|16             one stage at stock power
   fault kill|stall|stop|guard      one deliberate fault at cool idle
-  review                archive and clear exactly the inhibit reasons that the step before expects
+  review                archive and clear exactly the inhibit reasons that the step before expects, or a stop by the watcher
   close                 `fan off`, the original settings back, five minutes at stock power, the watcher retired last
   abandon               the same end after a trip or a failed step: any inhibit stays
 
@@ -477,10 +477,26 @@ def prove(a):
     return "the link was lost and came back; watcher and keeper ran on"
 
 
+def review_stop():
+    """The watcher stopped the curve for the attendance or the VM, with no fault in the cooling. The operator goes on only from full speed."""
+    f = f"{pr.RUN}/stopped"
+    need(os.path.exists(f), "no step is waiting for a review")
+    need(not os.path.exists(f"{pr.RUN}/tripped") and not os.path.exists(pf.INHIBIT), f"more than a stop: {reasons()}")
+    if state()["unwell"] is not None:
+        raise Kept(f"NOT STARTED: {state()['unwell']}")
+    released()
+    established()
+    text = rd(f)
+    os.replace(f, f"{E}/reviewed-{len(glob.glob(f'{E}/reviewed-*')) + 1}-stopped")
+    sound(False)
+    return f"read and cleared: {text}. The curve is off; `on` starts it again"
+
+
 def review(_):
-    """The operator has read the reasons that the step before printed."""
+    """The operator has read the reasons that the step before printed, or why the watcher stopped the curve."""
     x = rj(f"{pr.RUN}/expected.json")
-    need(x is not None, "no step is waiting for a review")
+    if x is None:
+        return review_stop()
     found = reasons()
     need(found == x["found"] and not unexplained(found, x["required"], x["optional"]), f"the inhibit changed since: {found}")
     need(not pr.duties() and pf.writers_quiet(), "something is still running or owed")
