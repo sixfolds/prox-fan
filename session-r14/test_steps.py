@@ -645,7 +645,7 @@ class JudgementTest(StepsBase):
         for good in (self.entry(), self.entry(of="idle"), self.entry(**load), self.entry(**load, returned=INV2), self.entry(INV2)):
             steps.put("yields", {"list": [good]})
             self.assertEqual(steps.history_of("yields")["list"], [good])
-        for bad in (self.entry("c" * 32), self.entry(**load, returned="unrelated"), self.entry(returned=INV), self.entry(INV2, returned=INV), self.entry(of="idle", under_load=True),
+        for bad in (self.entry("unknown"), self.entry(**load, returned="unrelated"), self.entry(returned=INV), self.entry(INV2, returned=INV), self.entry(of="idle", under_load=True),
                     self.entry(**dict(load, under_load=False)), self.entry(**dict(load, tried=None)), self.entry(**dict(load, there={})), self.entry(**load, halted=True), self.entry(at=None), self.entry(reason="")):
             with self.subTest(bad):
                 steps.put("yields", {"list": [bad]})

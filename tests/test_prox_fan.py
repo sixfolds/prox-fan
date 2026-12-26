@@ -2759,17 +2759,17 @@ class TestCoolStart(FakeTime):
 
 
 class TestEverydayGuard(FakeTime):
-    def missed(self, nonce, gen=1, **run):
+    def missed(self, nonce, gen=1, run=None):
         """The next observation finds the end of a control that it never saw."""
         self.clock.t += 1
-        pf.write_json_atomic(pf.EVERYDAY_RUN, dict({"invocation": "I", "gen": gen, "nonce": nonce}, **run))
+        pf.write_json_atomic(pf.EVERYDAY_RUN, dict({"invocation": "I", "gen": gen, "nonce": nonce}, **(run or {})))
         pf.write_json_atomic(pf.STATUS, {"mode": "ending", "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic(), "invocation": "I", "gen": gen, "nonce": nonce})
         self.g.tick()
 
     def test_the_end_of_a_control_it_never_saw(self):
         """Review 45, 294: earlier readings prove nothing for it, what was owed stays owed by its own time, and each start is one of its own."""
         for other in ({"nonce": "x"}, {"gen": 2}, {"invocation": "J"}):  # review 46, 294: not the start that was authorized
-            self.missed("a", **other)
+            self.missed("a", run=other)
             self.assertTrue(self.g.answered)
         self.missed(None)
         self.assertTrue(self.g.answered)
