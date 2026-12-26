@@ -2058,7 +2058,7 @@ class TestAlways(FakeTime):
         self.assertEqual(pf.validate(dict(self.c0)), self.c0)
         self.assertNotEqual(pf.policy(self.c0), pf.policy(dict(self.c0, always=False)))
         self.assertIs(pf.everyday(self.c0)["always"], True)
-        for bad in (cfg(always=True), dict(self.c0, always=1)):
+        for bad in (dict(cfg(), always=True), dict(self.c0, always=1)):
             with self.assertRaisesRegex(ValueError, "always"):
                 pf.validate(bad)
 

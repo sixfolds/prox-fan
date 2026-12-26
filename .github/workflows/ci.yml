@@ -99,6 +99,17 @@ jobs:
           sudo CI=true PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 session-r14/test_units.py 2>&1 | tee units.txt
           grep -Eqx '([1-9][0-9]*) of \1 unit checks passed' units.txt
 
+  system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: The installed units over boots, shutdowns and losses, under a real systemd
+        run: |
+          set -o pipefail
+          sudo CI=true PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_system.py 2>&1 | tee system.txt
+          grep -Eqx '([1-9][0-9]*) of \1 system checks passed' system.txt
+
   simulation:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

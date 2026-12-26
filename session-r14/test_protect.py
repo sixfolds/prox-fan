@@ -1062,7 +1062,7 @@ class CrewTest(Base):
             self.quiet(crew)
             self.assertEqual((sorted(map(str, did)), sum(crew.busy.values())), (["0", "1", "2", "n"] + ["s"] * (most == 1000), 0))
             if most < 1000:
-                self.assertEqual(did[-1], "n")
+                self.assertEqual([x for x in did if x != 0][-1], "n")  # 0 may have had a thread
 
     def test_a_store_that_hangs(self):
         """The duties cannot be read any more: what is owed already is enforced in time."""
@@ -1188,7 +1188,7 @@ class MonitorTest(Base):
         super().setUp()
         self.fan, self.ovr, self.pwr, self.acts = 5600, True, "stock", []
         self.units = lambda: {n: {"Id": n, "ActiveState": "inactive", "InvocationID": "", "MainPID": "0", "Result": "success", "Job": ""} for n in pr.UNITS}
-        self.beats = {"watch": None}
+        self.beats, self.host = {"watch": None}, pr.host
         pr.pf.set_paths(self.root + "/var/lib/prox-fan", self.root + "/run/prox-fan")
         self.addCleanup(pr.pf.set_paths)
         for target, name, new in ((pr, "reference", lambda: None), (pr, "Crew", FakeCrew), (pr, "Meter", lambda: lambda: (20.0, self.clock() - 1, self.clock(), self.clock())), (pr, "power_state", lambda *a: self.pwr),
@@ -1286,6 +1286,15 @@ class MonitorTest(Base):
             self.fan = 5600
             self.run_all(15, watch)
             self.assertTrue(pr.retired("watch", INV))  # what had tripped is over and inhibits by itself
+
+    def test_the_hosts_figures_while_the_guest_is_off(self):
+        fixture.build(self.root)
+        os.remove(self.root + "/sys/fs/cgroup/qemu.slice/100.scope/cpu.pressure")
+        with mock.patch.object(pr, "host", self.host):
+            with self.assertRaises(OSError):
+                pr.host()
+            with mock.patch.object(pr, "ATTENDED", False):
+                self.assertEqual(pr.host(), (14_000_000, 0.0, []))
 
     def test_no_start_without_every_emergency_thread(self):
         with mock.patch.object(FakeCrew, "whole", False, create=True), mock.patch.object(FakeCrew, "__init__", lambda c, z=(): c.__dict__.update(sent=[], busy={}, broken=(), undone=[])):

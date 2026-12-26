@@ -293,8 +293,13 @@ def guest():
 def host():
     """(available memory in kB, VM 100's CPU pressure over 10 s in %, the load, controller, probe and calibration units with processes left)."""
     mem = next(int(line.split()[1]) for line in rd(p("/proc/meminfo")).splitlines() if line.startswith("MemAvailable"))
-    some = rd(p(f"/sys/fs/cgroup/qemu.slice/{VM}.scope/cpu.pressure")).splitlines()[0]
-    return mem, float(some.split("avg10=")[1].split()[0]), pf.busy_cgroups(root=p("/sys/fs/cgroup"))
+    try:
+        pressure = float(rd(p(f"/sys/fs/cgroup/qemu.slice/{VM}.scope/cpu.pressure")).splitlines()[0].split("avg10=")[1].split()[0])
+    except OSError:
+        if ATTENDED:
+            raise
+        pressure = 0.0  # the guest is off, as at every shutdown: no reason not to know the rest
+    return mem, pressure, pf.busy_cgroups(root=p("/sys/fs/cgroup"))
 
 
 class Sampler:
