@@ -293,6 +293,36 @@ class Web(Base):
         self.assertEqual((status, len(self.fake.calls)), (409, before))
         self.assertIn("must not be slower", json.loads(body)["message"])
 
+    def test_another_address_answers_the_named_devices_only(self):
+        # 127.0.0.2 stands for the other address; the requests come from 127.0.0.1 or .3
+        for source, ok in (("127.0.0.3", True), ("127.0.0.1", False)):
+            server = ui.Server(self.app, 0, "127.0.0.2", ["127.0.0.3"])
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            port = server.server_address[1]
+            c = http.client.HTTPConnection("127.0.0.2", port, timeout=10, source_address=(source, 0))
+            with self.subTest(source):
+                if ok:
+                    c.request("GET", "/api/now?since=0", headers={"Host": f"127.0.0.2:{port}"})
+                    self.assertEqual(c.getresponse().status, 200)
+                    c.close()
+                    c.request("GET", "/", headers={"Host": f"localhost:{port}"})
+                    self.assertEqual(c.getresponse().status, 403)
+                else:
+                    with self.assertRaises((ConnectionError, http.client.HTTPException)):
+                        c.request("GET", "/api/now?since=0", headers={"Host": f"127.0.0.2:{port}"})
+                        c.getresponse()
+            c.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_the_other_address_needs_its_devices(self):
+        self.assertIsNone(ui.other_address({}))
+        self.assertEqual(ui.other_address({"listen": "10.0.0.1", "allow": ["10.0.0.2"]}), ("10.0.0.1", ["10.0.0.2"]))
+        for bad in ({"listen": "10.0.0.1"}, {"listen": "10.0.0.1", "allow": []}, {"listen": "0.0.0.0", "allow": ["10.0.0.2"]},
+                    {"listen": "10.0.0.1", "allow": "10.0.0.2"}, {"listen": "10.0.0.1", "allow": ["10.0.0.0/24"]}, {"allow": ["10.0.0.2"]}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                ui.other_address(bad)
+
     def test_save_curve(self):
         self.slow()
         status, body, _ = self.ask("POST", "/api/curve", {"curve": GOOD})

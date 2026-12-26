@@ -4,7 +4,7 @@
   py -3 ui/fanui.py                 start it with ui.json (see ui/README.md) and print the address
   py -3 ui/fanui.py --fake          the same page with a pretend machine: nothing is sent anywhere
 
-It listens on 127.0.0.1 only. It holds an SSH key of the machine, so every request is checked, only the fixed commands in
+It listens on 127.0.0.1, and with `listen` on one more address for the devices in `allow` only. It holds an SSH key of the machine, so every request is checked, only the fixed commands in
 Ssh.command can be sent, and no text from a request reaches a shell.
 """
 import argparse
@@ -16,6 +16,7 @@ import hmac
 import importlib.machinery
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 import re
@@ -558,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self):
         """The page's own requests only. Host stops DNS rebinding; Origin and the token stop other sites."""
         host, port = self.headers.get("Host", ""), self.server.server_address[1]
-        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        if host not in [f"{name}:{port}" for name in self.server.names]:
             return False
         if self.command == "POST":
             return (self.headers.get("Origin") == f"http://{host}"
@@ -606,9 +607,14 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = allow_reuse_port = False  # on Windows these would let a second program take the same port
 
-    def __init__(self, app, port):
-        self.app = app
-        super().__init__(("127.0.0.1", port), Handler)
+    def __init__(self, app, port, address="127.0.0.1", allow=()):
+        self.app, self.allow = app, frozenset(allow)
+        self.names = (address, "localhost") if address == "127.0.0.1" else (address,)
+        super().__init__((address, port), Handler)
+
+    def verify_request(self, request, client_address):
+        """On another address only the named devices get an answer; everyone else's connection is closed unread."""
+        return self.server_address[0] == "127.0.0.1" or client_address[0] in self.allow
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -619,6 +625,19 @@ class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         if not isinstance(sys.exception(), ConnectionError):  # a closed browser tab is no error
             super().handle_error(request, client_address)
+
+
+def other_address(cfg):
+    """(address, devices) of the settings `listen` and `allow`, or None. Both must be single, plain IPv4 addresses."""
+    listen, allow = cfg.get("listen"), cfg.get("allow")
+    if listen is None and allow is None:
+        return None
+    if not isinstance(allow, list) or not allow:
+        raise ValueError("listen needs allow: the addresses of the devices that may open the page")
+    for x in (listen, *allow):
+        if ipaddress.IPv4Address(x).is_unspecified or not isinstance(x, str):
+            raise ValueError("listen and allow need single addresses")
+    return listen, allow
 
 
 def find_config():
@@ -655,11 +674,16 @@ def main():
         else:
             machine = Ssh(host, key)
         app = App(machine, data, [] if a.fake else cfg.get("history", []))
-        server = Server(app, a.port or cfg.get("port", 8790))
+        port, other = a.port or cfg.get("port", 8790), other_address(cfg)
+        server = Server(app, port)
+        second = Server(app, port, *other) if other else None
     except (OSError, ValueError) as e:
         sys.exit(f"Not started: {e}")
     app.start()
     print(f"prox-fan page: http://127.0.0.1:{server.server_address[1]}/  (Ctrl+C stops it)" + ("  PRETEND MACHINE" if a.fake else ""), flush=True)
+    if second:
+        threading.Thread(target=second.serve_forever, daemon=True).start()
+        print(f"for {', '.join(other[1])}: http://{other[0]}:{port}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

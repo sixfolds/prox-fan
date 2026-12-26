@@ -16,6 +16,7 @@ Python 3 standard library only (3.11 or later) and the `ssh` command. Nothing is
 | `data` | folder for the readings, curves and the list of changes; without it, the folder of `ui.json` |
 | `history` | older logs to show in the graph: CSV files with `utc,cpu_c,fan_rpm,power_w,cpu_busy_pct,override` |
 | `port` | 8790 if not given |
+| `listen`, `allow` | optional: one more address of this computer to listen on, and the list of the only devices (IPv4 addresses) that get an answer there |
 
 `--host`, `--key`, `--data` and `--port` replace the same setting. `--fake --data FOLDER` starts the page with a pretend machine:
 use another folder than the real one.
@@ -43,7 +44,8 @@ There is nothing here for safety limits, calibration, power limits or the inhibi
 
 ## Safety of the page itself
 
-It listens on 127.0.0.1 only. Every request must name this address (Host), and every change must also come from the page (Origin and a
+It listens on 127.0.0.1 only, unless `listen` and `allow` are set. Then the devices in `allow` can do everything the page can, without a
+password and unencrypted: use it on a trusted home network only, with a firewall rule for the same devices. Every request must name the address (Host), and every change must also come from the page (Origin and a
 token made at each start). Only the commands listed in `Ssh.command` can be sent. Any program that runs on this computer can still
 open the page, so start it only on a computer you trust.
 
