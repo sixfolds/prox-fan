@@ -656,9 +656,9 @@ class Enforcer:
         return list(self.owed.values())
 
     def told(self):
-        """What is owed, and by which count."""
+        """What is owed, by which count, and what was judged by then, all of one moment: a judgement comes after every duty that it found, and none is added during this (443)."""
         with self.lock:
-            return self.left, self.rev
+            return self.left, self.rev, self.judged
 
     def owing(self, kind):
         return any(d["kind"] == kind for d in self.left)
@@ -1374,8 +1374,8 @@ class Monitor:
         return False
 
     def beat(self, name):
-        left, rev = self.enf.told()
-        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(rev), owed=len(left) if ATTENDED or self.enf.scanned else None, writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
+        left, rev, judged = self.enf.told()
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(rev), rev=rev, owed=len(left) if ATTENDED or self.enf.scanned else None, writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=judged, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -1437,8 +1437,8 @@ class Reserve:
     def _tell(self):
         with self.lock:  # so what goes last is the newest
             if self.p is not None:
-                owed, rev = self.enf.told()
-                self.p.stdin.write(sealed({"at": clock(), "judged": self.enf.judged, "rev": rev, "owed": owed}))
+                owed, rev, judged = self.enf.told()
+                self.p.stdin.write(sealed({"at": clock(), "judged": judged, "rev": rev, "owed": owed}))
                 self.p.stdin.flush()
 
     def _start(self):

@@ -1378,6 +1378,13 @@ def everyday_cfg(**kw):
     return dict(pf.validate(pf.everyday(c)), **kw)  # kw: only to break it
 
 
+def watch_beat(t, held={}, **kw):
+    """The permanent watcher at rest, and `held` of the answer of its reserve."""
+    pf.write_json_atomic(pf.WATCH_RUN + "/reserve.json", dict({"invocation": "W", "pid": os.getpid(), "at": t, "rev": 7, "owed": []}, **held))
+    pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", dict({"invocation": "W", "mono": t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": t, "reserve": True,
+                                                           "rev": 7, "judged": t}, **kw))
+
+
 class FakeTime(Base):
     """Base with CLOCK_MONOTONIC faked too, so that records age with the simulated time."""
     def setUp(self):
@@ -1403,7 +1410,7 @@ class TestEveryday(FakeTime):
 
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None,
-             "everyday": True, "policy": pf.policy(self.c0), "yield_request": False}
+             "everyday": True, "policy": pf.policy(self.c0), "yield_request": False, "healthy_since": 0.0}
         pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
 
     def begun(self, verified=True):
@@ -2313,7 +2320,7 @@ class TestAlways(FakeTime):
         self.beat()
 
     def beat(self, **kw):
-        pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", dict({"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True}, **kw))
+        watch_beat(self.clock.t, **kw)
 
     def test_the_setting(self):
         self.assertEqual(pf.validate(dict(self.c0)), self.c0)
@@ -2327,6 +2334,10 @@ class TestAlways(FakeTime):
         for name, make in (("none", lambda: pf.remove(pf.WATCH_RUN + "/watch.hb")), ("old", lambda: self.beat(mono=self.clock.t - 4)), ("of another time", lambda: self.beat(mono=self.clock.t + 9)),
                            ("dead", lambda: self.beat(pid=-5)), ("owes", lambda: self.beat(owed=1)), ("caps", lambda: self.beat(writers=1)), ("aborts", lambda: self.beat(aborting=True)), ("other power limits", lambda: self.beat(stock=False)), ("limits of a while ago", lambda: self.beat(stock_at=self.clock.t - 4)),
                            ("limits never read", lambda: self.beat(stock_at=None)), ("no reserve", lambda: self.beat(reserve=False)),
+                           *[("the reserve: " + k, lambda v=v: self.beat(held=v)) for k, v in {"has heard of more": {"rev": 8}, "holds a duty": {"owed": ["f"]}, "is of another watcher": {"invocation": "X"},  # review 61, 444
+                                                                                              "is dead": {"pid": -5}, "answered long ago": {"at": self.clock.t - 6}, "answered at another time": {"at": self.clock.t + 9}}.items()],
+                           ("no answer of the reserve", lambda: self.beat() or pf.remove(pf.WATCH_RUN + "/reserve.json")), ("nothing judged", lambda: self.beat(judged=None)),
+                           ("not judged since the guard is well", lambda: self.beat() or self.guard(healthy_since=self.clock.t + 0.1)),
                            ("no such field", lambda: pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid()})),
                            ("capped before", lambda: self.beat() or pf.write_json_atomic(pf.WATCH_RUN + "/power.json", {}))):
             with self.subTest(name):
@@ -2338,9 +2349,16 @@ class TestAlways(FakeTime):
                 with self.assertRaisesRegex(pf.Refuse, "permanent watcher"):
                     c.start()
                 self.assertEqual(self.hw.writes(), [])
+                self.guard()
         pf.remove(pf.WATCH_RUN + "/power.json")
+        self.beat(held={"at": self.clock.t - 5.9})
+        self.assertTrue(pf.watcher_ready())
+        pf.write_json_atomic(pf.GUARD_STATUS, {"mono": self.clock.t})  # one that does not say since when it is well
+        self.assertFalse(pf.watcher_ready())
+        pf.remove(pf.GUARD_STATUS)  # before any guard is started
         self.beat()
         self.assertTrue(pf.watcher_ready())
+        self.guard()
         self.hw = FakeHw(ovr=True)
         self.authorise()
         with mock.patch.object(pf, "RESTORING", self.dir + "/restoring"):  # review 48, 399: begun since the start was asked for
@@ -2358,6 +2376,9 @@ class TestAlways(FakeTime):
                  ("old limits", lambda: (good(), self.beat(stock_at=self.clock.t - 2)), 1.2, pf.Refuse, pf.Refuse, "permanent watcher"),
                  ("an old beat", lambda: (good(), self.beat(mono=self.clock.t - 2)), 1.2, pf.Fault, pf.Fault, "permanent watcher"),
                  ("an old guard", lambda: (good(), self.guard(mono=self.clock.t - 2)), 1.2, pf.Refuse, pf.Refuse, "guard record"),
+                 ("an old answer of the reserve", lambda: (good(), self.beat(held={"at": self.clock.t - 5})), 1.2, pf.Refuse, pf.Refuse, "permanent watcher"),
+                 ("one that is just in time", lambda: (good(), self.beat(held={"at": self.clock.t - 4.5})), 1.2, pf.Refuse, None, None),
+                 ("a duty in the reserve meanwhile", good, lambda: self.beat(held={"rev": 8, "owed": ["f"]}), pf.Refuse, pf.Refuse, "permanent watcher"),
                  ("old readings", good, 3.1, pf.Refuse, pf.Refuse, "stale"),
                  ("other limits meanwhile", good, lambda: self.beat(stock=False), pf.Refuse, pf.Refuse, "permanent watcher"),
                  ("which control survives", good, lambda: self.beat(stock=False), pf.Fault, None, None),
@@ -2583,7 +2604,7 @@ class TestBoost(FakeTime):
 
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "everyday": True,
-             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": True, "temp_c": 50.0, "full_since": 0.0}
+             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": True, "temp_c": 50.0, "full_since": 0.0, "healthy_since": 0.0}
         pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
 
     def go(self, temp, until=3000, each=lambda t: None, fan=None, guard=lambda t: {}, returns=True):
@@ -2742,7 +2763,7 @@ class TestBoost(FakeTime):
         self.c0, seen = dict(self.c0, always=True), []
 
         def each(t):
-            pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True})
+            watch_beat(self.clock.t)
             st = pf.read_json(pf.STATUS) if os.path.exists(pf.STATUS) else {}
             if st.get("waits"):
                 seen.append((st["mode"], st["not_before"], len(self.offs), len(self.hw.writes()), len(pf.read_json(pf.RETURNED)["returns"])))
@@ -2802,7 +2823,7 @@ class TestBoost(FakeTime):
                     return real(*a)
 
                 def each(t):
-                    pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True})
+                    watch_beat(self.clock.t)
                 each(0)
                 with mock.patch.object(pf, "returns_used", once):
                     rc, rec = self.go(self.heat, until=1500, each=each)
@@ -5149,9 +5170,14 @@ class TestGuard(Base):
                 self.run_g(1)
                 self.assertTrue(self.g.ready)
                 self.assertFalse(self.g.healthy)
+                self.assertIsNone(self.g.healthy_since)
                 del self.hw.fail[op]
                 self.run_g(1)
                 self.assertTrue(self.g.healthy)
+                t = self.g.done_at
+                self.run_g(2)
+                self.assertEqual(pf.guard_record(self.g, "ME", 50, 1900)["healthy_since"], t)
+                self.assertLess(t, self.g.done_at)
 
     def test_slow_fan_after_abort_re_escalates(self):
         self.abort_rc = 0

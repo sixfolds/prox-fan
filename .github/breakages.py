@@ -365,7 +365,9 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "                    enf.hold(told[\"owed\"])\n", ""),
  (P, "pf.is_num(at) and 0 <= at < now", "pf.is_num(at) and at < now"),
  (P, "            since(at + BEAT_S if pf.is_num(at) else None)", "            since(None)"),
- (P, "            since(j)\n", "            pass\n")]
+ (P, "            since(j)\n", "            pass\n"),
+ (P, "sealed({\"at\": clock(), \"judged\": judged, \"rev\"", "sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\""),
+ (P, "there(rev), rev=rev, owed=", "there(rev), owed=")]
 
 RUNNER = """
 import io, json, sys, unittest

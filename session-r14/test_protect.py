@@ -2158,6 +2158,7 @@ class MonitorTest(Base):
                 self.assertEqual((w.enf.left, there()), ([], True))
             real, rev = pr.rj, w.enf.rev
             self.assertIs(w.reserve.there(rev), True)
+            self.assertEqual((pr.rj(pr.RUN + "/watch.hb").get("rev"), pr.rj(pr.RUN + "/reserve.json")["rev"]), (rev, rev))  # whoever starts compares them himself (444)
             with mock.patch.object(pr, "rj", lambda f: (real(f), w.enf.owe("full", "just now", self.clock(), 30, "why"))[0]):
                 self.assertIs(w.reserve.there(rev), False)
             self.run_all(8, watch)
@@ -2167,6 +2168,25 @@ class MonitorTest(Base):
             self.assertIs(there(), True)
             self.run_all(4, watch)
             self.assertIs(there(), False)
+
+    def test_what_is_told_is_of_one_moment(self):
+        """Review 61, 443: a message that was held up between two looks may be the last one, and must not say that a loss was judged without the duty of it."""
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None):
+            w, watch = self.process(pr.watch, INV)
+            self.run_all(20, watch)
+            t, told = self.clock(), w.enf.told
+
+            def slow():
+                del w.enf.told
+                x = told()
+                w.crew.broken, self.fan = ("told", "record"), 3000
+                self.run_all(10, watch)
+                return x
+            w.enf.told = slow
+            w.reserve._tell()
+            self.assertEqual([d["since"] for d in w.enf.left], [t + 1])
+            self.assertEqual((Helper.told["owed"], pr.rj(pr.RUN + "/watch.hb")["judged"]), ([], self.clock()))
+            self.assertLessEqual(Helper.told["judged"], t)
 
     def test_a_new_permanent_watcher_takes_over_what_is_owed(self):
         """Review 46, 396: by its own deadline; and one that retired leaves nothing for the next one."""

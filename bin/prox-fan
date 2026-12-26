@@ -1301,17 +1301,30 @@ def good_guard(g, inv, now=None):
 
 
 WATCH_LOST_S = 8  # the watcher reports every second, and trips by itself when it stood still for 6 s
+RESERVE_LOST_S = 6  # how long an answer of its reserve counts
 
 
 def watcher(rest=False):
-    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, its reserve is there, its last
-    reading of the power limits showed the stock ones, and it has not seen the power capped (when that was put right, it is started again); then no later than that reading began."""
+    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, its last reading of the power
+    limits showed the stock ones, it has not seen the power capped (when that was put right, it is started again), its reserve's own last answer is to the same count and holds
+    nothing either, and it has judged a whole round since the guard is well (444). Then it is no later than that reading began, and in time for the end of that answer."""
     try:
         if rest and os.path.exists(WATCH_RUN + "/power.json"):
             return -math.inf
         h = read_json(WATCH_RUN + "/watch.hb")
-        good = is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"]) and not (rest and (h["owed"] != 0 or h["writers"] != 0 or h["aborting"] is not False or h["stock"] is not True or h["reserve"] is not True))
-        return -math.inf if not good else min(h["mono"], h["stock_at"]) if rest else h["mono"]
+        if not (is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"])):
+            return -math.inf
+        if not rest:
+            return h["mono"]
+        r = read_json(WATCH_RUN + "/reserve.json")
+        try:
+            well = read_guard()["healthy_since"]
+        except FileNotFoundError:  # there is none yet: who needs one asks for it himself
+            well = None
+        good = (h["owed"] == 0 and h["writers"] == 0 and h["aborting"] is False and h["stock"] is True and h["reserve"] is True
+                and r["invocation"] == h["invocation"] and pid_alive(r["pid"]) and r["rev"] == h["rev"] and r["owed"] == [] and r["at"] <= clock()
+                and (well is None or h["judged"] >= well))
+        return min(h["mono"], h["stock_at"], r["at"] + RESERVE_LOST_S - FRESH_S) if good else -math.inf
     except (OSError, ValueError, KeyError, TypeError):
         return -math.inf
 
@@ -2923,6 +2936,7 @@ class Guard:
         self.aborted = self.cool = False  # an abort has ended; full speed verified by it or since, and not lost again
         self.carry = None  # inside an abort: when it caps the power at the latest; after it: that time, if neither cooling nor caps were verified
         self.healthy = False  # this cycle: no emergency and a valid, safe temperature and fan-speed pair
+        self.healthy_since = None  # when the first of the cycles in a row that were so was complete
         self.policy = policy(cfg)
         self.heat_since = self.cool_since = self.cool_at = self.absent_since = self.low_full_since = None
         self.absent_n = self.full_n = 0
@@ -3194,12 +3208,13 @@ class Guard:
         # READY=1 once; current health is `healthy`. Heat at verified full speed is no reason for an everyday guard not to watch.
         self.ready = self.ready or self.healthy or (c["heat_yields"] and self.emergency is None and t is not None and self.full_n >= 3)
         self.done_at = clock()
+        self.healthy_since = None if not self.healthy else self.done_at if self.healthy_since is None else self.healthy_since
         return t, r
 
 
 def guard_record(g, me, t, r):
     return {"pid": os.getpid(), "invocation": me, "wall": time.time(), "mono": time.monotonic(), "ready": g.ready,
-            "healthy": g.healthy, "emergency": g.emergency, "resolved": g.resolved, "temp_c": t, "rpm": r,
+            "healthy": g.healthy, "healthy_since": g.healthy_since, "emergency": g.emergency, "resolved": g.resolved, "temp_c": t, "rpm": r,
             "watts": g.watts, "power_window_s": None if g.window is None else round(g.window, 1),
             "guard_max_w": g.cfg["guard_max_w"], "everyday": g.cfg["heat_yields"], "policy": g.policy,
             "yield_request": g.ask, "pending": g.pending(), "caps_due": g.due(),

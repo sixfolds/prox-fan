@@ -1107,5 +1107,11 @@
  ],
  "            since(j)\n ->             pass\n": [
   "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "sealed({\"at\": clock(), \"judged\": judged, \"rev\" -> sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\"": [
+  "test_what_is_told_is_of_one_moment"
+ ],
+ "there(rev), rev=rev, owed= -> there(rev), owed=": [
+  "test_the_reserve_is_told_every_duty"
  ]
 }
