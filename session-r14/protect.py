@@ -620,6 +620,15 @@ class Enforcer:
         self.capper.crew.send(("record",), owe, kind, name, since, within, why, of)
         self.copied()
 
+    def withdraw(self, kind, name, since):
+        """A duty that turned out to be another one that there is already: it is gone, answered or not. `seen` keeps it from coming back from the disk."""
+        f = duty_file(kind, name, since)
+        with self.lock:
+            self.owed.pop(f, None)
+        log(f"WITHDRAWN {kind} {name}: it was the one before")
+        self.capper.crew.send(("record",), pf.remove, f)
+        self.copied()
+
     def adopt(self, duties_):
         """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, from now on."""
         with self.lock:
@@ -718,7 +727,6 @@ class Enforcer:
 class Judge:
     """Everything concluded from observations it is given (so it can be tested). `act` has trip(key, reason, since), stop(reason),
     owe(...) and product_capped(why)."""
-    OPEN_S = 5    # so long an end that does not say after which start it was may still turn out to be one that was owed for already
     AGAIN_S = 60  # a fault that stays is a trip again after this; one that went and came back is one at once
 
     def __init__(self, act, now):
@@ -731,8 +739,8 @@ class Judge:
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.run = {}             # the controller's record of its run, read after the one of this round
-        self.nameless = None      # (what is known of it, when, why) of the last end whose start is not known by its whole name yet
-        self.open = None          # (what is known of it, when, the last start that was seen) of a last word that may be about a start that nobody saw
+        self.nameless = collections.deque(maxlen=8)  # [what is known of it, when, why, the last start seen before it] of each end whose start is not known by its whole name yet
+        self.heard = None         # the controller whose last end is owed for: only one that rests may have had another since
         self.nonce, self.said = None, {}  # of the last such start; the controller's record of this round
         self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
         self.est_at = None        # full speed established since control ended, and not lost again
@@ -753,44 +761,37 @@ class Judge:
         self.took = self.dis_at
         self.guard_at = max(self.guard_at, at)
 
-    def _ended(self, inv, at, why, of=None):
+    def _ended(self, inv, at, why, of=None, last=0):
         of = of or self._of(inv)
-        self.on, self.inv, self.ended_inv, self.off_since, self.est_at = False, inv, inv, at, None
+        self.on, self.inv, self.ended_inv, self.off_since, self.est_at, self.heard = False, inv, inv, at, None, inv
         self.valid_at = self.exp = self.short = self.took = self.under = None
-        self.nameless = (of, at, why) if None in of.values() else None
+        if None in of.values():
+            self.nameless.append([of, at, why, last])
         self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
 
     def _name(self):
-        """The record that says which start it was may come later than its end: it is bound to the duty that there is (408)."""
-        known, at, why = self.nameless
-        of = self._learn(known)
-        self.nameless = (of, at, why)
-        if None not in of.values():
-            self.nameless = None
-            self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
+        """The record that says which start it was may come later than its end, and when another controller is there: it is bound to the duty that there is (408)."""
+        for end in list(self.nameless):
+            end[0] = of = self._learn(end[0])
+            if None not in of.values():
+                self.nameless.remove(end)
+                if of["gen"] <= end[3]:  # it was no other than the one before
+                    self.act.withdraw("full", "end", end[1])
+                else:
+                    self.act.owe("full", "end", end[1], ANSWER_S, f"curve control ended ({end[2]})", of)
 
     def _last_word(self, now):
-        """The last word of a controller that rested, if it does not say after which start: that may have been one that nobody saw. It counts from when it was seen, also if the record of
-        its run says only later which one it was, and although the word itself is gone by then. What stays open for OPEN_S, or until another controller is there, was one (408)."""
+        """The last word of a controller that rested, if it does not say after which start: that may have been one that nobody saw, so it is owed for at once, and withdrawn if the
+        record of its run says later that it was the one that is owed for already (408, 418)."""
         s = self.said
-        if (self.open is None and self.on is False and self.gen is not None and s.get("mode") == "stopped" and s.get("invocation") == self.inv
-                and s.get("gen") is None and s.get("nonce") in (None, self.nonce)):
-            self.open = ({"invocation": self.inv, "nonce": self.nonce, "gen": None}, now, self.gen)
-        if self.open is None:
+        if (self.on is not False or self.gen is None or self.inv == self.heard or s.get("mode") != "stopped" or s.get("invocation") != self.inv
+                or s.get("gen") is not None or s.get("nonce") not in (None, self.nonce)):
             return
-        known, at, last = self.open
-        mine, known, why = known["invocation"] == self.inv, self._learn(known), "a return that was over when it was first seen"
-        self.open, gen = (known, at, last), known["gen"] if pf.is_num(known["gen"]) else None
-        if gen is None and mine and now - at < self.OPEN_S:
-            return
-        self.open = None
-        if gen is not None and gen <= last:
-            return  # that one is owed for already
-        if mine and self.on is False:
-            self.gen = gen
-            self._ended(self.inv, at, why, known)
-        else:
-            self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", known)
+        self.heard, last = self.inv, self.gen
+        known = self._learn({"invocation": self.inv, "nonce": self.nonce, "gen": None})
+        if known["gen"] is None or known["gen"] > last:
+            self.gen = known["gen"]
+            self._ended(self.inv, now, "a return that was over when it was first seen", known, last)
 
     def _of(self, inv):
         """Which start of the curve it was: as followed, or as the records say if it was never seen running (408)."""
@@ -864,6 +865,7 @@ class Judge:
         self.rest, self.gen, self.nonce = there and mode in ("recovering", "boost"), gen, nonce
         if self.rest and (self.on or begun):
             self._ended(self.inv, now, "heat, the controller rests")
+            self.heard = None
         elif over:
             self._ended(self.inv, now, "a return that was over when it was first seen")
         elif mode in ("verifying", "curve") and not self.on and begun and not first:
@@ -933,11 +935,11 @@ class Judge:
         """One round. `o`: lists of samples `temp`, `fan`, `power`, `crit`, `mgr`, `vm`, `host`, and the records and ages read just now."""
         s, g = o["status"] or {}, o["guard"] or {}
         self.run = o.get("run") or {}
+        self.run = self.run if pf.is_num(self.run.get("gen")) else {}
         if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is, but maybe not its last start (408)
             s = dict(s, invocation=s.get("by"))
         self.said = s
-        if self.nameless is not None:
-            self._name()
+        self._name()
         self._last_word(clock())
         self._boost(s, clock())  # before systemd's answer: a start that is new here explains why the override is off
         for t0, at, v in o["mgr"]:
@@ -1090,8 +1092,8 @@ class Act:
     another from its turn."""
     ABORT_S = 180
 
-    def __init__(self, me, crew, owe, owing=None):
-        self.me, self.crew, self.owe, self.owing = me, crew, owe, owing
+    def __init__(self, me, crew, owe, owing=None, withdraw=None):
+        self.me, self.crew, self.owe, self.owing, self.withdraw = me, crew, owe, owing, withdraw
         self.want, self.aborting, self.aborted, self.halt, self.lock = None, False, None, None, threading.Lock()
         self.by = f"s14 {me}" if ATTENDED else me
 
@@ -1169,7 +1171,7 @@ class Monitor:
                     "crit": Sampler(critical, 2, on), "vm": Sampler(guest, 5, on), "host": Sampler(host, 2, on)}
         self.qs = {k: s.subscribe() for k, s in self.src.items()}
         self.enf = Enforcer(me, self.src["fan"].subscribe(), self.src["temp"].subscribe(), Capper(self.crew))
-        self.act = Act(me, self.crew, self.enf.owe, self.enf.owing)
+        self.act = Act(me, self.crew, self.enf.owe, self.enf.owing, self.enf.withdraw)
         self.crit, self.ask_at, self.logged, self.reserve = None, None, (None, 0), None
 
     def start(self):

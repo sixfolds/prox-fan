@@ -294,7 +294,6 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "    enf.adopt(left)\n", ""),
  (P, "\n                and {d[\"file\"] for d in self.enf.left} <= set(r.get(\"owed\") or ())", ""),
  (P, "            if mine is not None and mine.get(\"of\") != of:", "            if False:"),
- (P, "        if self.nameless is not None:\n", "        if False:\n"),
  (S, "return all(map(a_name, names)) and names[0]", "return names[0]"),
  (S, "(a_name(c) and a_name(y[\"reason\"])", "(a_name(y[\"reason\"])"),
  (S, "any(run[-1][k] - r[k] > 2.5 for k in apart)", "False"),
@@ -319,16 +318,18 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "crew.send((\"relief\",), lambda: seen.update(reserve=rj(f\"{RUN}/reserve.json\")), most=1, here=False)", "seen.update(reserve=rj(f\"{RUN}/reserve.json\"))"),
  (P, "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False)", "seen.update(retired=retired(name, env(\"INVOCATION_ID\")))"),
  (P, "return self._whole(self._whole(known, self.said), self.run)", "return self._whole(known, self.said)"),
- (P, "        of = self._learn(known)\n", "        of = self._of(known[\"invocation\"])\n"),
- (P, "if gen is None and mine and now - at < self.OPEN_S:", "if gen is None and mine:"),
- (P, "if gen is None and mine and now - at < self.OPEN_S:", "if gen is None and now - at < self.OPEN_S:"),
- (P, "if gen is not None and gen <= last:", "if False:"),
- (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, now, why, known)"),
- (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, at, why)"),
  (P, "        self._last_word(clock())\n", ""),
  (P, "os.link(tmp, path)", "os.replace(tmp, path)"),
  (P, "((\"record\",), create, d[\"file\"],", "((\"record\",), pf.write_json_atomic, d[\"file\"],"),
- (P, "known[\"invocation\"] == self.inv, self._learn(known), \"a", "known[\"invocation\"] == self.inv, known, \"a")]
+ (P, "            end[0] = of = self._learn(end[0])\n", "            end[0] = of = self._of(end[0][\"invocation\"])\n"),
+ (P, "if of[\"gen\"] <= end[3]:", "if False:"),
+ (P, "if known[\"gen\"] is None or known[\"gen\"] > last:", "if True:"),
+ (P, "if known[\"gen\"] is None or known[\"gen\"] > last:", "if known[\"gen\"] is not None and known[\"gen\"] > last:"),
+ (P, "or self.inv == self.heard or", "or"),
+ (P, "known, last)\n", "known)\n"),
+ (P, "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied()", "        self.copied()"),
+ (P, "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied()", "        self.capper.crew.send((\"record\",), pf.remove, f)"),
+ (P, "self.est_at, self.heard = False, inv, inv, at, None, inv", "self.est_at = False, inv, inv, at, None")]
 
 RUNNER = """
 import io, json, sys, unittest

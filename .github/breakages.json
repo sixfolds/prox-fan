@@ -903,9 +903,6 @@
  "            if mine is not None and mine.get(\"of\") != of: ->             if False:": [
   "test_a_name_that_comes_later_changes_no_deadline"
  ],
- "        if self.nameless is not None:\n ->         if False:\n": [
-  "test_the_name_of_a_start_from_the_record_of_its_run"
- ],
  "return all(map(a_name, names)) and names[0] -> return names[0]": [
   "test_a_start_without_a_name_proves_nothing"
  ],
@@ -978,24 +975,6 @@
  "return self._whole(self._whole(known, self.said), self.run) -> return self._whole(known, self.said)": [
   "test_a_name_that_comes_after_the_answer"
  ],
- "        of = self._learn(known)\n ->         of = self._of(known[\"invocation\"])\n": [
-  "test_a_name_that_comes_after_the_answer"
- ],
- "if gen is None and mine and now - at < self.OPEN_S: -> if gen is None and mine:": [
-  "test_a_return_that_nobody_saw"
- ],
- "if gen is None and mine and now - at < self.OPEN_S: -> if gen is None and now - at < self.OPEN_S:": [
-  "test_a_return_that_nobody_saw_and_another_controller"
- ],
- "if gen is not None and gen <= last: -> if False:": [
-  "test_a_return_that_nobody_saw"
- ],
- "self._ended(self.inv, at, why, known) -> self._ended(self.inv, now, why, known)": [
-  "test_a_return_that_nobody_saw"
- ],
- "self._ended(self.inv, at, why, known) -> self._ended(self.inv, at, why)": [
-  "test_a_return_that_nobody_saw"
- ],
  "        self._last_word(clock())\n -> ": [
   "test_a_return_that_nobody_saw"
  ],
@@ -1005,7 +984,31 @@
  "((\"record\",), create, d[\"file\"], -> ((\"record\",), pf.write_json_atomic, d[\"file\"],": [
   "test_the_first_record_of_a_duty_comes_after_its_name"
  ],
- "known[\"invocation\"] == self.inv, self._learn(known), \"a -> known[\"invocation\"] == self.inv, known, \"a": [
+ "            end[0] = of = self._learn(end[0])\n ->             end[0] = of = self._of(end[0][\"invocation\"])\n": [
   "test_a_return_that_nobody_saw"
+ ],
+ "if of[\"gen\"] <= end[3]: -> if False:": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "if known[\"gen\"] is None or known[\"gen\"] > last: -> if True:": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "if known[\"gen\"] is None or known[\"gen\"] > last: -> if known[\"gen\"] is not None and known[\"gen\"] > last:": [
+  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+ ],
+ "or self.inv == self.heard or -> or": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "known, last)\n -> known)\n": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied() ->         self.copied()": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied() ->         self.capper.crew.send((\"record\",), pf.remove, f)": [
+  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+ ],
+ "self.est_at, self.heard = False, inv, inv, at, None, inv -> self.est_at = False, inv, inv, at, None": [
+  "test_the_last_word_after_an_end_that_was_seen"
  ]
 }

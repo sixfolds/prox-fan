@@ -610,7 +610,7 @@ class JudgeTest(Base):
         """Its duties go to a real Enforcer, which reads what the machine of this test shows; one second of both."""
         fan = collections.deque()
         enf = pr.Enforcer("watcher", fan, collections.deque(), FakeCapper())
-        self.a.owe, self.a.owing = enf.owe, enf.owing
+        self.a.owe, self.a.owing, self.a.withdraw = enf.owe, enf.owing, enf.withdraw
 
         def second(n=1):
             for _ in range(n):
@@ -638,45 +638,69 @@ class JudgeTest(Base):
             second(2)
             self.assertEqual((enf.left, pr.duties(), self.ends()), ([], [], [dict(d, of=of)]))
 
-    def test_a_return_that_nobody_saw(self):
-        """Reviews 50 and 51, 408: it was over between two looks, and its last word names no start; the controller's own record does, now or later, maybe when that word is gone. If
-        nothing does, it was one: owed for by the time of that word, and named when that is known."""
-        for late, gone in ((0, False), (2, False), (2, True), (8, True)):
-            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, None)):
-                with self.subTest(late=late, gone=gone, record=record):
-                    self.setUp()
-                    self.curve()
-                    self.s.valid, self.s.ovr, self.s.rpm = False, True, 5600
-                    self.rests("boost", 1, 5, nonce="n")
-                    self.assertEqual(self.j.rest, True)
-                    enf, second = self.enforced()
-                    self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
-                    at = self.clock() + 1
-                    second(late)
-                    self.assertEqual(len(self.ends()), int(late > self.j.OPEN_S))
-                    self.s.record = dict(record, invocation=INV)
-                    if gone:
-                        self.s.status = {}
-                    second(8)
-                    of = {"invocation": INV, "nonce": "n", "gen": None} if n is None else dict(record, invocation=INV)
-                    self.assertEqual(([(x["of"], x["since"], x["by"]) for x in self.ends()], enf.left, pr.duties()), ([] if n == 0 and not late > self.j.OPEN_S else [(of, at, at + pr.ANSWER_S)], [], []))
-                    self.assertEqual([x["late"] for f in pr.glob.glob(pr.RUN + "/duty/*-full-end.json") for x in pr.met(f).values()], [False] * len(self.ends()))
-                    self.assertEqual((self.a.trips, self.j.on), ([], False))
-
-    def test_a_return_that_nobody_saw_and_another_controller(self):
-        """Review 51, 408: the end that is still open is owed for as soon as another one is there, whose own ends are its own."""
+    def rested(self):
+        """Its first start was over after heat, and that is owed for and answered."""
+        self.setUp()
         self.curve()
         self.s.valid, self.s.ovr, self.s.rpm = False, True, 5600
         self.rests("boost", 1, 5, nonce="n")
-        self.a.owed.clear()
-        self.a.ofs.clear()
-        self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
-        self.s.run(1)
-        at = self.clock()
-        self.s.ctl, self.s.inv, self.s.status = "active", INV2, {}
-        self.s.run(2)
-        self.assertEqual((self.a.owed, self.a.ofs), ([("full", "end", at, at + pr.ANSWER_S)], [{"invocation": INV, "nonce": "n", "gen": None}]))
-        self.assertEqual((self.j.on, self.j.inv, self.j.open), (True, INV2, None))
+        self.assertEqual(self.j.rest, True)
+        return self.enforced()
+
+    def test_a_return_that_nobody_saw(self):
+        """Reviews 50 to 52, 408: it was over between two looks, and its last word names no start. It is owed for at once, by the time of that word; the controller's own record says now or
+        later which one it was, maybe when that word is gone or another controller is there. If it was the one before, nothing more is owed, also when that record cannot be read again."""
+        for late, then in ((0, "same"), (2, "same"), (2, "gone"), (8, "gone"), (2, "another"), (8, "another")):
+            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, None)):
+                with self.subTest(late=late, then=then, record=record):
+                    enf, second = self.rested()
+                    open_ = {"invocation": INV, "nonce": "n", "gen": None}
+                    self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
+                    at = self.clock() + 1
+                    if late:
+                        second(1)
+                        self.assertEqual([(d["since"], d["by"], d["of"]) for d in enf.left], [(at, at + pr.ANSWER_S, open_)])
+                        if then == "another":
+                            self.s.ctl, self.s.inv = "active", INV2
+                        if then != "same":
+                            self.s.status = {}
+                        second(late - 1)
+                        self.assertEqual([x["of"] for x in self.ends()], [open_])
+                    self.s.record = dict(record, invocation=INV)
+                    second(6)
+                    self.s.record = None
+                    second(7)
+                    of = open_ if n is None else dict(record, invocation=INV)
+                    self.assertEqual(([(x["of"], x["since"], x["by"]) for x in self.ends()], enf.left, pr.duties()), ([] if n == 0 else [(of, at, at + pr.ANSWER_S)], [], []))
+                    self.assertEqual([x["late"] for f in pr.glob.glob(pr.RUN + "/duty/*-full-end.json") for x in pr.met(f).values()], [False] * len(self.ends()))
+                    self.assertEqual((self.j.on, self.j.inv), (then == "another", INV2 if then == "another" else INV))
+                    if then != "another":  # that one reports nothing here
+                        self.assertEqual(self.a.trips, [])
+
+    def test_an_end_without_its_name_goes_to_the_reserve_at_once(self):
+        """Review 52, 418: with its own deadline, whatever becomes of this process; and it is taken back there as well."""
+        enf, second = self.rested()
+        told = []
+        enf.copied = lambda: told.append([(d["since"], d["by"]) for d in enf.left])
+        self.s.ctl, self.s.status, self.s.rpm = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}, 3000
+        second(1)
+        t = self.clock()
+        self.assertEqual(told, [[(t, t + pr.ANSWER_S)]])
+        self.s.record = {"invocation": INV, "nonce": "n", "gen": 1}
+        second(1)
+        self.assertEqual((told[1:], enf.left, self.ends()), ([[]], [], []))
+
+    def test_the_last_word_after_an_end_that_was_seen(self):
+        """It says nothing new, although it names no start."""
+        self.curve()
+        self.s.valid = False
+        self.rests("curve", 1, nonce="n")
+        enf, second = self.enforced()
+        self.s.ctl, self.s.ovr, self.s.rpm = "inactive", True, 5600
+        second(2)
+        self.s.status = {"mode": "stopped", "by": INV, "mono": self.clock()}
+        second(3)
+        self.assertEqual([x["of"] for x in self.ends()], [{"invocation": INV, "nonce": "n", "gen": 1}])
 
     def test_a_return_that_systemd_already_stops(self):
         """Review 46, 294: whatever comes first, systemd's answer or the record, and whether or not the override was seen off."""

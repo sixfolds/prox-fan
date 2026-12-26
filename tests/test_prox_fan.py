@@ -1860,7 +1860,18 @@ class TestEveryday(FakeTime):
             c.start()
 
     def test_a_write_that_makes_the_cycle_invalid_restarts_the_30_s(self):
-        """Review 33, 267: the override cannot be read under the lock, at the manual reassertion."""
+        """Review 33, 267: the override cannot be read under the lock, at the manual reassertion. Review 52, 419: nor do the 10 s go on."""
+        c = self.begun()
+        self.hw.temp_c = 91
+        self.sec(c, 5)
+        c.manual_at = -1e9
+        with mock.patch.object(pf, "guarded_write", lambda *a, **k: False):
+            self.sec(c)
+        self.assertEqual((c.valid, c.hot_since), (False, None))
+        self.sec(c, 10)
+        self.ends(pf.Yield, "hot_c", c)
+        self.tearDown()
+        self.setUp()
         c = self.begun()
         self.hw.temp_c = 86
         self.sec(c, 10)
@@ -1953,7 +1964,7 @@ class TestEveryday(FakeTime):
             c.start()
         with self.assertRaisesRegex(pf.Refuse, "another configuration"):
             pf._experiment_pre(self.hw, cfg(require_guard=False), IDENT)
-        with mock.patch.object(pf, "other_guard", lambda c: False), self.assertRaisesRegex(pf.Refuse, "not healthy"):
+        with mock.patch.object(pf, "other_guard", lambda c: False), self.assertRaisesRegex(pf.Refuse, "not running healthy"):
             c = pf.Controller(self.hw, cfg(require_guard=True), IDENT)  # and again under the lock
             c.start()
         self.guard(everyday=False, policy="any other test configuration")
@@ -2407,9 +2418,11 @@ class TestAlways(FakeTime):
         self.assertEqual(self.hw.writes(), [])
 
     def test_a_record_of_the_guard_that_cannot_be_read_is_no_heat(self):
-        """Review 51, 413: whatever the next one says."""
+        """Reviews 51 and 52, 413: whatever the next one says, and one of other settings is no guard of this start either."""
+        ok = {"healthy": True, "temp_c": 60}
         for back in (False, True):
-            for bad, kind, why in ((OSError("x"), pf.Refuse, "not running healthy"), ({}, pf.Refuse, "not running healthy"), ({"emergency": "x"}, pf.Fault if back else pf.Refuse, "emergency: x" if back else "not running healthy")):
+            for bad, kind, why in ((OSError("x"), pf.Refuse, "not running healthy"), ({}, pf.Refuse, "not running healthy"), ([], pf.Refuse, "not running healthy"), (dict(ok, policy="x"), pf.Refuse, "not running healthy"), (dict(ok, policy=None), pf.Refuse, "not running healthy"),
+                                   (dict(ok, everyday=False), pf.Refuse, "not running healthy"), ({"emergency": "x"}, pf.Fault if back else pf.Refuse, "emergency: x" if back else "not running healthy")):
                 with self.subTest(bad, back=back):
                     self.guard(healthy=False, pending=False, owes={}, temp_c=95, full_since=1.0)
                     self.beat()
@@ -2422,7 +2435,7 @@ class TestAlways(FakeTime):
                             v = first.pop()
                             if isinstance(v, OSError):
                                 raise v
-                            return dict(real(path), **v) if v else {}
+                            return dict(real(path), **v) if v else v
                         return real(path)
                     kw = {"again": lambda: self.fail("asked"), "guard": "GUARDINV"} if back else {}
                     with mock.patch.multiple(pf, read_json=once, other_guard=lambda c: False), self.assertRaisesRegex(pf.Refuse if kind is pf.Refuse else pf.Fault, why) as cm:
@@ -2781,6 +2794,35 @@ class TestBoost(FakeTime):
                     rc, rec = self.go(self.heat, until=1500, each=each)
                 self.assertEqual((rc, rec["end"], len(self.offs), len(failed), pf.read_json(pf.RETURNED)["returns"], os.path.exists(pf.INHIBIT)), (pf.EXIT_YIELD, pf.EXIT_YIELD, 1, 1, [], False))
                 self.assertIn("record of earlier returns cannot be used", rec["reason"])
+
+    def test_the_authorization_that_was_used_up_is_that_of_the_run(self):
+        """Review 52, 417: although the look at it before the start failed."""
+        real, failed, seen = pf.read_json, [], set()
+
+        def once(path):
+            if path == pf.RESUME_AUTH and not failed:
+                failed.append(1)
+                raise OSError("x")
+            return real(path)
+
+        def each(t):
+            if os.path.exists(pf.STATUS):
+                st = real(pf.STATUS)
+                seen.add((st["mode"], st["gen"], st["nonce"], real(pf.EVERYDAY_RUN)["nonce"]))
+        with mock.patch.object(pf, "read_json", once):
+            rc, rec = self.go(self.heat, until=900, each=each)
+        self.assertEqual((rc, failed, len(self.offs), rec["nonce"], real(pf.STATUS)["nonce"]), (pf.EXIT_STOPPED, [1], 2, "n", "n"))
+        self.assertEqual({x[2:] for x in seen}, {("n", "n")})
+        self.assertLessEqual({("curve", 1), ("boost", 1), ("curve", 2)}, {x[:2] for x in seen})
+
+    def test_an_authorization_without_a_nonce_starts_nothing(self):
+        for nonce in (None, ""):
+            self.hw.ovr = True
+            self.guard()
+            pf.write_json_atomic(pf.RESUME_AUTH, {"wall": time.time(), "nonce": nonce})
+            with self.assertRaisesRegex(pf.Refuse, "no nonce"):
+                pf.Controller(self.hw, dict(self.c0), IDENT).start()
+            self.assertEqual(self.hw.writes(), [])
 
     def test_changed_settings_end_it(self):
         other = dict(self.c0, curve=[[40, 2000], [70, 4000]])

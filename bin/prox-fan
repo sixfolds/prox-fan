@@ -1040,7 +1040,7 @@ def _start_of(inv):
 def guard_full_at():
     """When the guard last had full speed verified (three readings), on the clock all processes share; None if it never had."""
     try:
-        at = read_json(GUARD_STATUS)["full_at"]
+        at = read_guard()["full_at"]
         return at if at <= clock() else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -1264,6 +1264,13 @@ def current(rec, inv):
             and (fresh(rec) or (rec.get("mode") in ("ending", "recovering") and pid_alive(rec.get("pid")))))
 
 
+def read_guard():
+    g = read_json(GUARD_STATUS)
+    if not isinstance(g, dict):
+        raise ValueError(f"no record of a guard: {g!r}")
+    return g
+
+
 def guard_healthy(inv=None):
     return healthy_guard(inv) is not None
 
@@ -1274,7 +1281,7 @@ def healthy_guard(inv=None):
     try:
         if inv is None:
             inv = unit_invocation("prox-fan-guard.service")
-        g = read_json(GUARD_STATUS)
+        g = read_guard()
         return g if good_guard(g, inv) else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -1322,7 +1329,7 @@ def other_guard(cfg):
     if guard_down():
         return False
     try:
-        inv, g = unit_invocation("prox-fan-guard.service"), read_json(GUARD_STATUS)
+        inv, g = unit_invocation("prox-fan-guard.service"), read_guard()
         return not (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return True
@@ -1446,8 +1453,9 @@ class Controller:
             if guard is not None and ginv != guard:
                 raise Refuse("not the prox-fan-guard that this run began with")
             try:  # one record, read once, decides: one that cannot be read is no heat, whatever the next one says (413)
-                g = read_json(GUARD_STATUS)
-                good, emergency = good_guard(g, ginv), g["invocation"] == ginv and g["emergency"]
+                g = read_guard()
+                emergency = g["invocation"] == ginv and g["emergency"]
+                good = not emergency and good_guard(g, ginv) and guard_matches(g, c)
             except (OSError, ValueError, KeyError, TypeError) as e:
                 raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
             if emergency and again is not None:
@@ -1479,6 +1487,8 @@ class Controller:
                     raise Refuse("no resume authorisation; start with `prox-fan resume`")
                 if not 0 <= age <= auth_max_age_s:
                     raise Refuse("resume authorisation is stale")
+                if c["heat_yields"] and not auth.get("nonce"):  # by it everybody else knows the starts of this run
+                    raise Refuse("the resume authorisation has no nonce")
                 self.nonce = auth.get("nonce")
                 _leased[0] = _leased[0] or auth.get("leased") is True  # it was submitted as an attended run: without its lease it does not go on
             if c["heat_yields"]:  # the guard, and the stop hook, must know of this start before the override goes off
@@ -1539,7 +1549,7 @@ class Controller:
         g, seen, hot = None, None, None
         if ginv is not None:
             try:
-                g = read_json(GUARD_STATUS)
+                g = read_guard()
             except (OSError, ValueError):
                 pass
         if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
@@ -1649,6 +1659,8 @@ class Controller:
             self.wfail_since = None
             return True
         self.valid, self.th_run_since = False, None
+        if self.cfg["heat_yields"]:
+            self.hot_since = None  # the 10 s are those of complete cycles (419)
         self.wfail_since = self.wfail_since if self.wfail_since is not None else self.now
         if self.now - self.wfail_since >= self.cfg["ovr_timeout_s"]:
             raise Fault("FanCtrlOvrd unreadable at write time")
@@ -1729,7 +1741,7 @@ class Controller:
         records never GUARD_LOST_S apart by their own time. Returns the reason to yield when it has seen heat for HEAT_ASK_S without an answer."""
         ask = None
         try:
-            g = read_json(GUARD_STATUS)
+            g = read_guard()
             if g.get("invocation") == self.ginv and guard_matches(g, self.cfg):
                 if g.get("emergency") is not None:
                     raise Fault("guard emergency")
@@ -2194,7 +2206,7 @@ def guard_hot():
     """only_hot() of the guard that runs now."""
     try:
         cfg, inv = load_config(), unit_invocation("prox-fan-guard.service")
-        return only_hot(read_json(GUARD_STATUS), inv, cfg)  # read after the manager answered
+        return only_hot(read_guard(), inv, cfg)  # read after the manager answered
     except (OSError, ValueError):
         return False
 
@@ -2207,7 +2219,7 @@ def no_guard():
 def guard_calm(ginv):
     """By its record alone: this guard is healthy, waits for nothing and has seen the machine cool at full speed for long enough."""
     try:
-        g = read_json(GUARD_STATUS)
+        g = read_guard()
         return good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -2217,7 +2229,7 @@ def guard_admits(ginv, cfg):
     """The guard's last word on a return: None, or why it is too early, by its own good record that the machine is not cool enough. One that is missing, or is not of a guard at rest, is a
     refusal, and its emergency a fault (413)."""
     try:
-        g = read_json(GUARD_STATUS)
+        g = read_guard()
         rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {}
         cool, emergency = g["cool"], g["invocation"] == ginv and g["emergency"]
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -2439,7 +2451,10 @@ def run():
     try:
         acquire_lock()
         me.ctl = Controller(hw, cfg, identity(hw))
-        me.ctl.start()
+        try:
+            me.ctl.start()
+        finally:
+            me.nonce = me.ctl.nonce or me.nonce  # the one that was used up under the lock counts, whatever the look before it saw (417)
     except Refuse as e:
         log(f"refused: {e}")
         if cfg["heat_yields"]:  # Refuse is raised only before the override is touched
@@ -2838,7 +2853,7 @@ def abort(reason, hw=None, progress=None, by=None, note=lambda by, cool=False, a
 def guard_left_due():
     """In the stop hook of a guard that died: when the caps were due by its last record, else None."""
     try:
-        g = read_json(GUARD_STATUS)
+        g = read_guard()
         return g.get("caps_due") if g["invocation"] == os.environ["INVOCATION_ID"] else None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -3407,7 +3422,7 @@ def guard_ack(hw=None):
         remove(DISARM_USED)
         if u["invocation"] != os.environ.get("INVOCATION_ID"):
             return 1
-        write_json_atomic(GUARD_STATUS, dict(read_json(GUARD_STATUS), caps_due=fb.by))  # for guard_left_due()
+        write_json_atomic(GUARD_STATUS, dict(read_guard(), caps_due=fb.by))  # for guard_left_due()
         if not (wait_rpm(hw, FULL_RPM_MIN, 10, each=fb.poll)[0] and hw.get_ovr() is True and fb.settle(True)):
             return 1
         write_json_atomic(DISARM_ACK, {"invocation": u["invocation"], "nonce": u["nonce"], "wall": time.time()})
@@ -3427,7 +3442,7 @@ def load_ok(running=False):
         ginv, cinv = unit_invocation("prox-fan-guard.service"), unit_invocation("prox-fan.service")
         if ginv is None or cinv is None:
             return 1
-        s, g = read_json(STATUS), read_json(GUARD_STATUS)  # every record judged after the blocking manager calls
+        s, g = read_json(STATUS), read_guard()  # every record judged after the blocking manager calls
         return 0 if load_records_ok(s, g, cinv, ginv, running) and not blocked() else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
