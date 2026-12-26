@@ -629,6 +629,7 @@ class JudgeTest(Base):
         self.s.status = {"mode": "stopped", "by": INV, "nonce": "n", "mono": self.clock()}
         enf, second = self.enforced()
         second(6)
+        self.assertEqual(len(self.ends()), 1)
         (d,), whole = self.ends(), {"invocation": INV, "nonce": "n", "gen": 1}
         self.assertEqual((enf.left, pr.duties(), d["of"]), ([], [], dict(whole, gen=None)))
         self.s.status = {}  # what was known of it stays known
