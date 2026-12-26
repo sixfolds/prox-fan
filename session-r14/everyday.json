@@ -1,19 +1,28 @@
 {
  "config": {
+  "auto_return": false,
   "calib_abort_c": 85,
   "calib_high_match": 0.15,
   "calib_max_start_c": 60,
   "calib_min_separation_rpm": 300,
   "calib_settle_s": 20,
   "crit_c": 95,
-  "crit_enter_n": 2,
+  "crit_enter_n": 3,
   "curve": [
    [
-    45,
-    3000
+    55,
+    1500
    ],
    [
-    60,
+    70,
+    2000
+   ],
+   [
+    80,
+    3200
+   ],
+   [
+    86,
     4017
    ]
   ],
@@ -21,7 +30,7 @@
   "ec_auto_rpm": 1910,
   "ema_tau_s": 30,
   "floor_s": 3,
-  "guard_abort_c": 85,
+  "guard_abort_c": 90,
   "guard_max_w": null,
   "guard_min_rpm": 700,
   "guard_min_rpm_s": 5,
@@ -31,7 +40,7 @@
   "handback_tolerance": 0.3,
   "heat_yields": true,
   "high_confirm_s": 20,
-  "hot_c": 80,
+  "hot_c": 90,
   "hot_hold_s": 10,
   "levels": [
    [
@@ -61,16 +70,16 @@
   "shortfall_s": 20,
   "slew_down_rpm_s": 50,
   "slew_up_rpm_s": 500,
-  "start_max_c": 65,
+  "start_max_c": 75,
   "step_hyst_rpm": 100,
   "temp_timeout_s": 3,
   "thermal_enter_n": 2,
-  "thermal_high_c": 70,
-  "thermal_release_c": 67,
+  "thermal_high_c": 85,
+  "thermal_release_c": 81,
   "thermal_release_s": 5,
   "tick_s": 1.0,
   "valid_timeout_s": 5,
   "zero_rpm_reads": 2
  },
- "policy": "bf276de1a77055db"
+ "policy": "cbf2ecdec32a3d44"
 }

@@ -434,9 +434,6 @@
  "set(self.workers) - set(pf.OWNER_UNITS))}) -> ())})": [
   "test_attendance_and_vm"
  ],
- "why = \"85 C for 15 s and control goes on\" -> pass": [
-  "test_heat"
- ],
  "full is not None and now - full <= 5 -> True": [
   "test_retirement"
  ],
@@ -550,10 +547,6 @@
  ],
  "(\"rpm\", 3), (\"ovr\", 3), (\"power\", -> (\"power\",": [
   "test_no_retirement_by_old_readings_or_at_other_power"
- ],
- "            if on:\n                self.halted.add(self.inv)\n -> ": [
-  "test_a_stop_is_on_record_before_it_is_made",
-  "test_heat"
  ],
  "        self.halt = reason\n\n ->         self.halt = reason\n        self.dispatch()\n\n": [
   "test_a_stop_is_on_record_before_it_is_made"
@@ -717,9 +710,6 @@
  "if got != found or late: -> if got != found:": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
- "    files = pf.inhibits()\n    lines = ->     files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines =": [
-  "test_a_reason_written_without_the_lock_is_not_lost"
- ],
  "    for f in files:\n        if f != pf.INHIBIT: ->     for f in pf.inhibits():\n        if f != pf.INHIBIT:": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
@@ -751,9 +741,6 @@
   "test_the_power_of_the_last_minute",
   "test_what_was_never_read_has_no_time"
  ],
- "        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED): ->         if False:": [
-  "test_an_inhibit_without_a_reason_blocks_as_well"
- ],
  "under = not halted(c) and under_load( -> under = under_load(": [
   "test_a_yield_counts_for_the_load_it_was_decided_under"
  ],
@@ -771,5 +758,51 @@
  ],
  "if self.watts is not None: -> if self.watts is not None or self._read(\"energy\", now, now) or setattr(self, \"energy_to\", now):": [
   "test_energy_has_its_own_time"
+ ],
+ "why = f\"{HOT_C} C for 15 s and control goes on\" -> pass": [
+  "test_heat"
+ ],
+ "            if on or self.rest:\n                self.halted.add(self.inv)\n -> ": [
+  "test_a_stop_is_on_record_before_it_is_made",
+  "test_heat"
+ ],
+ "    files = pf.inhibits(raw=False)\n    lines = ->     files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines =": [
+  "test_a_reason_written_without_the_lock_is_not_lost"
+ ],
+ "            self.ended_inv = None  # the same unit is in control again\n -> ": [
+  "test_the_rest_after_heat"
+ ],
+ "if self.rest and (self.on or begun): -> if self.rest and self.on:": [
+  "test_a_return_that_was_over_before_it_was_seen"
+ ],
+ " and not (self.rest and why) -> ": [
+  "test_a_stop_reaches_a_controller_that_rests"
+ ],
+ "for _, _, j in self.parts) / self.SPAN_S, -> for _, _, j in self.parts) / (b - self.parts[0][0]),": [
+  "test_the_power_of_the_last_minute"
+ ],
+ "        \"\"\"The counter gave nothing usable.\"\"\"\n        self.parts = [] ->         \"\"\"The counter gave nothing usable.\"\"\"": [
+  "test_the_power_of_the_last_minute"
+ ],
+ "        raise Stop(f\"the history of this session cannot be read ({name}): {e!r}\") ->         return {\"controller\": None, \"list\": []}": [
+  "test_a_history_that_cannot_be_read_is_no_empty_one"
+ ],
+ "x for x in pf.inhibit_lines(f) if -> x for x in rd(f).splitlines() if": [
+  "test_an_empty_file_is_not_lost_among_reasons"
+ ],
+ "pf.inhibits(raw=False) -> pf.inhibits()": [
+  "test_a_file_of_the_last_resort_stays_for_the_operator"
+ ],
+ "auto_return=False))) == want, \"the curve -> auto_return=False))) != 0, \"the curve": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "        admit(False)\n        approved_settings()\n ->         admit(False)\n": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "need((rj(pf.GUARD_STATUS) or {}).get(\"policy\") == policy and -> need(": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "\"temp_mono\", least=3) -> \"temp_mono\", least=2)": [
+  "test_trigger"
  ]
 }

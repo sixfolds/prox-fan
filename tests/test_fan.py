@@ -275,7 +275,8 @@ class FanTest(unittest.TestCase):
         saved = pf.load_config(pf.CONF)
         self.assertEqual(saved, pf.everyday(saved))
         self.assertEqual((saved["heat_yields"], saved["guard_max_w"], saved["curve"], saved["levels"]),
-                         (True, None, [[45, 3000], [60, 4017]], CONFIG["levels"]))
+                         (True, None, [[55, 1500], [70, 2000], [80, 3200], [86, 4017]], CONFIG["levels"]))
+        self.assertIs(saved["auto_return"], True)
         rc, out = self.run_fan("set", "ema_tau_s", "15")  # refused while the guard runs, and afterwards as not qualified
         self.assertIn("running", out)
         self.units = []
@@ -284,7 +285,7 @@ class FanTest(unittest.TestCase):
         self.assertIn("qualified everyday settings", out)
 
     def test_the_operators_own_curve(self):
-        for bad, why in ((("45:2000", "70:4017"), "must not be slower"), (("45:3000", "60:5000"), "calibrated levels"), (("45",), "curve must be")):
+        for bad, why in ((("60:2000", "90:4017"), "must not be slower"), (("45:3000", "60:5000"), "calibrated levels"), (("45",), "curve must be")):
             self.refused(why, "curve", *bad)
         self.units = ["prox-fan-guard.service"]
         self.refused("running", "curve", "45:2500", "65:4017")
@@ -297,6 +298,11 @@ class FanTest(unittest.TestCase):
         self.assertEqual(self.run_fan("on")[0], 0)
         self.assertEqual((calls[-1], pf.load_config(pf.CONF)), (("resume",), saved))  # kept by every later start
         self.assertEqual(self.run_fan("curve")[0], 2)
+        self.units = []
+        for arg, value in (("off", False), ("on", True)):
+            self.assertEqual(self.run_fan("return", arg)[0], 0)
+            self.assertEqual(pf.load_config(pf.CONF), dict(saved, auto_return=value))
+        self.assertEqual(self.run_fan("return", "maybe")[0], 2)
 
     def test_a_reason_beside_the_inhibit_blocks_as_well(self):
         with open(pf.INHIBIT + ".late-1-1", "w") as f:
@@ -384,14 +390,16 @@ class FanTest(unittest.TestCase):
         policy = pf.policy(pf.load_config(pf.CONF))
 
         def put(path=pf.STATUS, **kw):
-            rec = {"mode": "curve", "valid": True, "policy": policy, "everyday": True, "invocation": "INV", "pid": 1, "mono": time.monotonic()}
+            rec = {"mode": "curve", "valid": True, "policy": policy, "everyday": True, "ovr": False, "invocation": "INV", "pid": 1, "mono": time.monotonic()}
             pf.write_json_atomic(path, dict(rec, **kw))
         put(pf.GUARD_STATUS)
         put()
         rc, out = self.run_fan("on")
         self.assertEqual((rc, calls), (0, []), out)
         self.assertIn("already on", out)
-        for bad in ({"policy": "other"}, {"mode": "ending"}, {"mode": "verifying"}, {"valid": False}, {"mono": time.monotonic() - 9}):
+        put(mode="boost", ovr=True)
+        self.assertIn("rests at full speed after heat", self.run_fan("on")[1])
+        for bad in ({"policy": "other"}, {"mode": "ending"}, {"mode": "verifying"}, {"mode": "boost"}, {"ovr": True}, {"mode": "recovering"}, {"valid": False}, {"mono": time.monotonic() - 9}):
             with self.subTest(bad):
                 put(**bad)
                 self.assertEqual(self.run_fan("on")[0], 1)
@@ -405,7 +413,7 @@ class FanTest(unittest.TestCase):
         self.assertEqual(self.run_fan("on")[0], 1)
         put(pf.GUARD_STATUS)
         self.assertEqual(self.run_fan("on")[0], 0)
-        self.switch(load_ok=1)  # starting, ending, not valid or without a healthy guard
+        self.switch(healthy=False)
         self.assertEqual(self.run_fan("on")[0], 1)
         self.units, self.jobs = [], ["prox-fan.service"]
         self.assertEqual(self.run_fan("on")[0], 1)
@@ -439,6 +447,12 @@ class FanTest(unittest.TestCase):
         self.assertIn("STALE", self.status())
         for by, text in (("INV", "its stop hook checks"), ("OLD", "STALE")):  # review 34, 284: the recovery is over, the unit still deactivates
             pf.write_json_atomic(pf.STATUS, {"mode": "stopped", "by": by, "recovered": True})
+            self.assertIn(text, self.status())
+
+    def test_status_after_heat(self):
+        self.units = ["prox-fan.service"]
+        for mode, age, text in (("recovering", 20, "heat, going to full speed (critical 96C); it comes back"), ("boost", 1, "resting at full speed after heat (critical 96C)"), ("boost", 20, "STALE")):
+            pf.write_json_atomic(pf.STATUS, {"mode": mode, "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic() - age})
             self.assertIn(text, self.status())
 
     def test_a_guard_that_declines_leaves_the_curve_off(self):

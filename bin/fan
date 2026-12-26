@@ -2,18 +2,20 @@
 """fan: see what the fan is doing, turn the curve on or off, or change a curve setting.
 
   fan                      current status
-  fan on                   quiet fan curve on, with its guard (the CPU must be at or under 55 C)
+  fan on                   quiet fan curve on, with its guard (the CPU must be at or under 65 C)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
-  fan curve T:RPM ...      set your own everyday curve   fan curve 45:3000 60:4017
+  fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 70:2000 80:3200 86:4017
+  fan return on|off        after heat, does the curve come back by itself? (used from the next `fan on`)
   fan settings             the settings you can change, with their allowed range
   fan set NAME VALUE       change one setting            fan set ema_tau_s 15
   fan help                 this text
 
-Heat turns the curve off by itself: the fan goes to full speed and stays there until the next `fan on`. After a
-fault, `fan on` refuses until the reason has been reviewed.
+Heat that lasts sends the fan to full speed by itself. It rests there for at least five minutes and until the CPU is cool,
+then the curve comes back; with `fan return off` it stays at full speed until the next `fan on`. After a fault, `fan on`
+refuses until the reason has been reviewed.
 
-`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. Only its curve is yours to choose, with
-`fan curve`: never slower than 45:2200 70:<the top level>, and used from the next `fan on`. `fan set` is for the test configuration:
+`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. Only its curve and its return are yours to choose:
+the curve never slower than 60:<the low level> 75:2000 86:<the top level>, and used from the next `fan on`. `fan set` is for the test configuration:
 it refuses while any prox-fan unit runs, and any change that everyday use is not qualified for. This command never writes
 to the fan, the BIOS override or the power limits itself, and it cannot change safety limits or calibration results. It
 uses the prox-fan installed beside it for every check and every start.
@@ -119,6 +121,10 @@ def status(hw=None):
             control = f"ending, going to full speed ({ctl.get('reason')})"
         elif ctl.get("mode") == "stopped":
             control = "ending; its stop hook checks the full speed once more"
+        elif ctl.get("mode") == "recovering":
+            control = f"heat, going to full speed ({ctl.get('reason')}); it comes back by itself"
+        elif ctl.get("mode") == "boost":
+            control = f"resting at full speed after heat ({ctl.get('reason')}); it comes back by itself when the CPU is cool"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
         elif ctl.get("valid") is not True:
@@ -189,13 +195,18 @@ def save(raw):
 
 
 def curve_on(cfg, units):
-    """The everyday curve runs verified, with its own guard, and nothing is queued to change that; judged from one record."""
+    """The everyday curve runs verified, or rests after heat, with its own guard, and nothing is queued to change that; judged from one record."""
     a = pf.systemctl("is-active", "prox-fan.service")
     if (a is None or a.stdout.strip() != "active" or any(u.startswith("prox-fan") and u.endswith("(queued)") for u in units)
-            or not cfg["heat_yields"] or pf.load_ok() != 0 or pf.other_guard(cfg)):
+            or not cfg["heat_yields"] or pf.blocked() or not pf.guard_healthy() or pf.other_guard(cfg)):
         return False
     s = attempt(lambda: live(pf.STATUS, pf.unit_invocation("prox-fan.service")))
-    return s is not None and s.get("mode") == "curve" and s.get("valid") is True and s.get("policy") == pf.policy(cfg)
+    return (s is not None and (s.get("mode"), s.get("ovr")) in (("curve", False), ("boost", True)) and s.get("valid") is True and pf.fresh(s)
+            and s.get("policy") == pf.policy(cfg))
+
+
+def resting():
+    return (attempt(lambda: pf.read_json(pf.STATUS)) or {}).get("mode") == "boost"
 
 
 def turn_on(hw, curve=True):
@@ -209,7 +220,7 @@ def turn_on(hw, curve=True):
         cfg = pf.load_config(pf.CONF)
         if any(u.startswith("prox-fan.service") for u in units):
             if curve_on(cfg, units):
-                print("The fan curve is already on.")
+                print("The fan curve is already on" + ("; it rests at full speed after heat." if resting() else "."))
                 return 0
             raise ValueError("prox-fan is running, but not as the verified everyday curve; `fan` shows the state")
         # everything that would refuse the start, before the config is changed or a guard is started
@@ -244,7 +255,7 @@ def turn_on(hw, curve=True):
         raise ValueError(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
     if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
-    print("The fan curve is on.")
+    print("The fan curve is on" + ("; it rests at full speed after heat." if resting() else "."))
     return 0
 
 
@@ -284,16 +295,15 @@ def change(key, args):
     return 0
 
 
-def set_curve(args):
-    """The operator's own everyday curve, whatever configuration was there."""
-    curve = parse("curve", args)
+def set_everyday(key, value):
+    """The operator's own everyday curve, or whether it returns after heat, whatever configuration was there."""
     check_idle()
     with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
         cfg = pf.load_config(pf.CONF)
         if cfg["levels"] is None:
             raise ValueError("the fan is not calibrated")
-        save(dict(pf.everyday(cfg), curve=curve))
-    print(f"curve: {show('curve', curve)}\nSaved. Used from the next `fan on`.")
+        save(dict(pf.everyday(cfg), **{key: value}))
+    print(f"{key}: {show(key, value)}\nSaved. Used from the next `fan on`.")
     return 0
 
 
@@ -306,7 +316,9 @@ def main(argv):
             with pf.admission():  # the whole command: no other start or stop in between
                 return turn_on(pf.Hw(), not args) if cmd == "on" else turn_off(pf.Hw())
         if cmd == "curve" and args:
-            return set_curve(args)
+            return set_everyday("curve", parse("curve", args))
+        if cmd == "return" and args in (["on"], ["off"]):
+            return set_everyday("auto_return", args == ["on"])
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:

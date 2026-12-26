@@ -145,7 +145,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "and self.workers == [] and not self.loads", "and not self.loads"),
  (P, "c.get(\"ActiveState\") in (\"inactive\", \"failed\") and c.get(\"Job\")", "c.get(\"Job\")"),
  (P, "set(self.workers) - set(pf.OWNER_UNITS))})", "())})"),
- (P, "why = \"85 C for 15 s and control goes on\"", "pass"),
+ (P, "why = f\"{HOT_C} C for 15 s and control goes on\"", "pass"),
  (P, "full is not None and now - full <= 5", "True"),
  (P, "j.t0[k] > asked and now - j.at[k] <= most", "now - j.at[k] <= most"),
  (P, "j.t0[k] > asked and now - j.at[k] <= most", "j.t0[k] > asked"),
@@ -184,7 +184,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "if old or here is None or here > pr.ATTEND_S:", "if old:"),
  (P, "[(began, ra, oa)]", "[(ra, ra, oa)]"),
  (P, "(\"rpm\", 3), (\"ovr\", 3), (\"power\",", "(\"power\","),
- (P, "            if on:\n                self.halted.add(self.inv)\n", ""),
+ (P, "            if on or self.rest:\n                self.halted.add(self.inv)\n", ""),
  (P, "        self.halt = reason\n\n", "        self.halt = reason\n        self.dispatch()\n\n"),
  (P, "            self._read(\"energy\", began, ended)", "            self._read(\"energy\", began, now)"),
  (P, "t if k in j.read else None", "t"),
@@ -239,7 +239,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "and bool(load[\"workers\"]) and pf.is_num", "and pf.is_num"),
  (S, "or m[\"watts\"] > QUIET_W:", "or False:"),
  (S, "if got != found or late:", "if got != found:"),
- (S, "    files = pf.inhibits()\n    lines =", "    files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines ="),
+ (S, "    files = pf.inhibits(raw=False)\n    lines =", "    files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines ="),
  (S, "    for f in files:\n        if f != pf.INHIBIT:", "    for f in pf.inhibits():\n        if f != pf.INHIBIT:"),
  (S, "gather(pf.INHIBIT + CLAIMED, f\"{of}/inhibit\")", "gather()"),
  (S, "    account()\n    unsettled()\n", "    account()\n"),
@@ -249,8 +249,19 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "not 0 <= now - m[\"to\"] <= LONGEST[\"energy\"] + 1 or ", ""),
  (P, "if self.parts and self.parts[-1][1] != began or done - began > self.GAP_S:", "if False:"),
  (P, "self.parts[-1][1] - self.parts[0][0] < self.SPAN_S:", "False:"),
- (S, "        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED):", "        if False:"),
- (S, "run.get(\"confirmed\") is True and run.get(\"end\") in", "run.get(\"end\") in")]
+ (S, "run.get(\"confirmed\") is True and run.get(\"end\") in", "run.get(\"end\") in"),
+ (P, "            self.ended_inv = None  # the same unit is in control again\n", ""),
+ (P, "if self.rest and (self.on or begun):", "if self.rest and self.on:"),
+ (P, " and not (self.rest and why)", ""),
+ (P, "for _, _, j in self.parts) / self.SPAN_S,", "for _, _, j in self.parts) / (b - self.parts[0][0]),"),
+ (P, "        \"\"\"The counter gave nothing usable.\"\"\"\n        self.parts = []", "        \"\"\"The counter gave nothing usable.\"\"\""),
+ (S, "        raise Stop(f\"the history of this session cannot be read ({name}): {e!r}\")", "        return {\"controller\": None, \"list\": []}"),
+ (S, "x for x in pf.inhibit_lines(f) if", "x for x in rd(f).splitlines() if"),
+ (S, "pf.inhibits(raw=False)", "pf.inhibits()"),
+ (S, "auto_return=False))) == want, \"the curve", "auto_return=False))) != 0, \"the curve"),
+ (S, "        admit(False)\n        approved_settings()\n", "        admit(False)\n"),
+ (S, "need((rj(pf.GUARD_STATUS) or {}).get(\"policy\") == policy and", "need("),
+ (S, "\"temp_mono\", least=3)", "\"temp_mono\", least=2)")]
 
 RUNNER = """
 import io, json, sys, unittest

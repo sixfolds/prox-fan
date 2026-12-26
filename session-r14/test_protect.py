@@ -410,7 +410,7 @@ class JudgeTest(Base):
 
     def test_heat(self):
         t = self.curve()
-        self.s.temp = 86
+        self.s.temp = 91
         self.s.run(1)
         self.assertEqual([x[:2] + (round(x[3] - t),) for x in self.a.owed], [("heat", "hot", 31)])
         self.s.run(12)
@@ -422,7 +422,7 @@ class JudgeTest(Base):
         self.assertLessEqual(self.tripped("stop", 16), 16)
         self.setUp()
         self.curve()
-        self.s.temp = 86
+        self.s.temp = 91
         self.s.run(16)
         self.s.end()
         self.s.ctl, self.s.rpm, self.s.ovr = "inactive", 5600, True
@@ -430,11 +430,11 @@ class JudgeTest(Base):
         self.assertEqual((self.a.trips, len(self.a.stops)), ([], 1))
         self.setUp()
         self.curve()
-        self.s.temp = 86
+        self.s.temp = 91
         self.s.run(3)
         self.s.temp = 80
         self.s.run(30)
-        self.s.temp = 86
+        self.s.temp = 91
         self.s.run(1)
         self.assertEqual((len(self.a.owed), self.a.trips), (2, []))  # answered by 5 s under it, then a new one
         self.setUp()
@@ -442,6 +442,61 @@ class JudgeTest(Base):
         self.s.temp = 97
         self.s.run(60)
         self.assertEqual((self.a.owed, self.a.trips), ([], []))  # at established full speed heat is only watched
+
+    def rests(self, mode, gen, seconds=1, **k):
+        """The controller's own record while it recovers, rests or starts again; the unit stays active."""
+        for _ in range(seconds):
+            self.s.status = dict({"mode": mode, "invocation": INV, "gen": gen, "mono": self.clock(), "valid": True, "policy": "p"}, **k)
+            self.s.run(1)
+
+    def test_the_rest_after_heat(self):
+        self.curve()
+        self.s.valid = False  # the records are those of rests()
+        self.rests("curve", 1, exp_rpm=2400)
+        self.a.owed.clear()
+        for gen in (1, 2):
+            self.s.ovr, self.s.rpm = True, 5600
+            self.rests("recovering", gen, 3)
+            self.assertEqual((self.j.on, self.j.rest, [x[:2] for x in self.a.owed]), (False, True, [("full", "end")]))
+            self.s.temp = 97
+            self.rests("boost", gen, 60)
+            self.s.temp = 50.0
+            self.assertEqual((self.j.on, self.a.trips, self.a.stops, len(self.a.owed)), (False, [], [], 1))
+            self.assertIsNotNone(self.j.est_at)
+            self.a.owed.clear()
+            self.s.ovr, self.s.rpm = False, 2400
+            self.rests("verifying", gen + 1, 3)
+            self.assertEqual((self.j.on, self.j.rest), (True, False))
+            self.rests("curve", gen + 1, 30, exp_rpm=2400)
+            self.assertEqual((self.j.on, self.a.trips, self.a.stops, self.a.owed), (True, [], [], []))
+
+    def test_a_return_that_was_over_before_it_was_seen(self):
+        self.curve()
+        self.s.valid = False
+        self.s.ovr, self.s.rpm = True, 5600
+        self.rests("recovering", 1, 5)
+        self.a.owed.clear()
+        self.rests("recovering", 2, 5)
+        self.assertEqual([x[:2] for x in self.a.owed], [("full", "end")])
+
+    def test_full_speed_is_owed_all_through_the_rest(self):
+        self.curve()
+        self.s.valid = False
+        self.s.ovr, self.s.rpm = True, 5600
+        self.rests("boost", 1, 10)
+        self.s.ovr = False
+        self.rests("boost", 1, 3)
+        self.assertIn("full-lost", self.a.keys())
+
+    def test_a_stop_reaches_a_controller_that_rests(self):
+        """It would come back otherwise, unattended."""
+        self.curve()
+        self.s.valid = False
+        self.s.ovr, self.s.rpm = True, 5600
+        self.rests("boost", 1, 5)
+        self.s.attend = 99.0
+        self.rests("boost", 1, 3)
+        self.assertEqual((len(self.a.stops), self.a.trips, self.j.halted), (1, [], {INV}))
 
     def test_power(self):
         for state, mode, key, capped, owed in (("other", "stock", "power", 0, 1), ("capped", "stock", "capped", 1, 0), ("low", "stock", "capped", 1, 0), ("stock", "capped", "power", 0, 1),
@@ -917,6 +972,12 @@ class CapperTest(Base):
         self.assertEqual(m.mean(), {"watts": 20.0, "from": 101.0, "to": 161.0})  # only the last minute
         m.add(20.0, at + 1, at + 2)  # a second is missing
         self.assertIsNone(m.mean())
+        m, at = fed((20.0, 6.0), *[(36.0, 1.0)] * 59)  # review 44, 368: the minute begins within the first interval, which counts whole
+        self.assertEqual(m.mean(), {"watts": 37.4, "from": 5.0, "to": 65.0})
+        self.assertAlmostEqual(fed((90.0, 1.5), *[(20.0, 1.5)] * 39, (20.0, 0.75))[0].mean()["watts"], (90 * 1.5 + 20 * 59.25) / 60)
+        m.lost()
+        m.add(20.0, at, at + 1)
+        self.assertIsNone(m.mean())  # the counter wrapped or could not be read: from the beginning
         self.assertIsNone(fed(*[(20.0, 1.0)] * 40, (20.0, 6.5), *[(20.0, 1.0)] * 59)[0].mean())  # too long an interval
 
     def test_the_guest_answers(self):

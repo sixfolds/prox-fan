@@ -143,20 +143,18 @@ guard's temperature rules end control with an inhibit: safe, but the first real 
 The operator's rule stands: heat never lowers power, the fan answers it.
 
 **What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
-until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
+until the CPU has been cool for long enough (point 9), or with `fan return off` until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
 controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 35 read the code and required more (240-287 built since; 288-295 open, below). Review 36 approved the code for planning the session, with one more change (296, built).
 
-**Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
-would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator
-may still ask for it; nothing below stands in its way.
+**Return after heat.** The operator asked for it on 2026-12-26 (review 44 agreed the design with changes: point 9). The stock-power session runs without it.
 
 1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
-   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
-   `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95 (two readings), a mandatory guard and no guard power limit (235). Both processes publish the hash of
+   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, by default), thermal priority 85/81 C (two readings),
+   `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 (three readings in a row; a test configuration allows one only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
-   The curve is the operator's (`fan curve`), by default 45 C 3,000 RPM to 60 C the calibrated top, and at no temperature slower than
-   revision 13's, 45 C 2,200 RPM to 70 C the top. It is part of the policy hash.
-2. **Yield** (`Controller._heat`): `crit_c` (two readings in a row), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 70 C for 30 s
+   The curve is the operator's (`fan curve`), by default 55 C 1,500, 70 C 2,000, 80 C 3,200 and 86 C 4,017 RPM: about 80 C under load is its aim, not a promise, since
+   at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
+2. **Yield** (`Controller._heat`): `crit_c` (three readings in a row), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
 3. **The end of a run** (242): an everyday start records its invocation and nonce before the override goes off, or refuses (249); its end is recorded when its own
@@ -164,13 +162,13 @@ may still ask for it; nothing below stands in its way.
    Only this hook confirms an end, with full speed verified again and no inhibit, and only then does `fan` show heat as the reason. `resume` does not abort a start whose own confirmed end
    is a refusal, a yield or a stop from outside, once the stop hook has left (265, 275). A stop signal is only noted and looked at between two cycles and before each step of a start, so it cannot replace a fault and a start asked to stop takes no further control (263, 283). A test run ends as in revision 13.
 4. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
-   - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. A reading that is still hot 10 s after the first makes it ask the controller to yield.
+   - *heat* at or above 90 C: answered by verified full speed or 5 s of cooler readings without a gap. A reading that is still hot 10 s after the first makes it ask the controller to yield.
    - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
      4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
    An answer after its 30 s is an emergency all the same (240). Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower
    fan after 5 s, an unreadable override after 10 s. The controller publishes its record before it turns the override off, and an `ending` record as soon as it ends.
 5. **Health and readiness** (234, 247, 248): with nobody in control, `healthy` needs the full speed of this very observation, so one bad reading ends a start or a disarm.
-   Heat at verified full speed is neither an emergency nor pending, and does not keep a guard from starting; `healthy` still needs under 85 C. The controller faults when
+   Heat at verified full speed is neither an emergency nor pending, and does not keep a guard from starting; `healthy` still needs under 90 C. The controller faults when
    its guard has an emergency or its records are 5 s apart by their own time, the start included (276). Test and everyday mode refuse each other's guard, whether or not they require one: a guard unit that is not
    known to be down must show its mode by a fresh record of its own (253, 269, 282).
 6. **Power caps as the last resort** (233, 243-246): `cap_power` lowers both limits of every enabled package zone to 30 W. It lowers only what it could read, so it cannot raise
@@ -186,6 +184,13 @@ may still ask for it; nothing below stands in its way.
    that allows it and while the asking process holds the lock of this one request (281); otherwise it goes on, and `fan off` says that the curve is off and the guard stays (262, 264). Its stop hook verifies full speed once more before it acknowledges, with its own caps armed first (277).
 8. **After a reboot** the calibration of this boot is gone and `fan on` refuses. The override is expected to be Enabled then, but a reset while the
    curve runs may leave it Disabled with the firmware's own fan control: check with `fan` (237).
+9. **The boost** (`Run`, `Rest`; `auto_return`, by default on). After a yield the same process goes through the same recovery, but does not end: `recovering` is published before control is
+   released and `boost` only after full speed was verified. In the boost it owns nothing and commands nothing; heat is no fault there. Lost full speed, a silent or changed guard, unreadable
+   sensors or an inhibit are faults as in control. It takes control again, with a new `Controller` and every check of an ordinary start, when at least 5 minutes at verified full speed have passed, the mean of the
+   last complete minute is at or under 65 C, the last two readings are under `start_max_c`, and the guard waits for nothing. Right before the override goes off, full speed is read once more and the return is
+   reserved: at most 4 in any hour and 24 in any day, kept on disk over restarts and boots, and counted against a clock that was set back. Refused for heat or for want of an allowance, it tries again a minute later; any other
+   refusal (changed settings, an unusable record of returns) ends the run as an ordinary yield. A stop ends it at any stage. Nothing returns after the process has died.
+   Each start has a number (`gen`), published with every record, so that guard and watcher owe every one of its ends their 30 s, also of a start they never saw (294).
 
 **Changed in the test configuration too:** the power caps of 6 and their 30 s; the admission lock; the disarm is taken by the running guard instead of its stop signal handler, needs its live requester and ends with one more look at the fan; any `systemctl stop` of the guard aborts; a stop of the
 controller is looked at between two cycles; the guard's 8 h limit moved from the
@@ -196,11 +201,10 @@ clean stop at verified full speed; the experiment then refuses and leaves this b
 
 **Needed before unattended use:** something that watches the fan after the guard itself has died. Its stop hook establishes full speed or caps the power, but nothing observes the host after that hook (243).
 Review 35 adds what the same independent process should take over, because it does not depend on the guard's loop, threads or lifetime: an observation that hangs while an earlier cap still hangs (288),
-a cap that is due before the next abort (289), a cap retry that must outlive its command (290), no thread to be had (291). Also open: a disarm request replaced between check and use (292), a stop during the start
-that hides a late acquisition fault or passes one more write (293) or that the guard takes for lost full speed (294), guard health changing during slow manager answers before a probe or calibration (295). In an attended
+a cap that is due before the next abort (289), a cap retry that must outlive its command (290), no thread to be had (291). Built since review 44: 292 (a disarm is taken aside and judged again), 293 (faults before the stop, which is looked at once more between the last two writes), 294 (a start that was over when first seen) and 295 (the guard is judged once more under the hardware lock). In an attended
 session the independent watcher does this, with its own caps.
 
-**Not in this revision:** automatic return, start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
+**Not in this revision:** start at boot, any change to the driver, the control law or the T6 limits. For 217 and 218 the
 candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
 
 **Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power, as outlined by reviews 31 and 32: exact files and configuration; a watcher
@@ -228,7 +232,7 @@ to report, not an emergency. A restoration that could still write keeps every la
 
 - **What is owed is kept in each process's own memory**, and shared as `duty/*.json` so that the others take it over. It is due 30 s after the first
   evidence. Neither the disk nor another process can discharge it: each process needs its own three full-speed readings (at least 4,500 RPM, each followed by
-  Enabled), begun after what they answer and complete in time; heat may also be answered by 5 s below 85 C. A missed deadline means the caps. The disk is read in a thread of its own: one that
+  Enabled), begun after what they answer and complete in time; heat may also be answered by 5 s below 90 C. A missed deadline means the caps. The disk is read in a thread of its own: one that
   hangs holds up no deadline that is known. What the guard waits for is taken over by kind (`owes` in its record): cooler readings answer heat, nothing else.
 - **Without a curve there is always either established full speed or a duty to establish it.** A controller that has turned the override off must report a valid
   cycle within 5 s, whatever the override does meanwhile.
@@ -238,7 +242,7 @@ to report, not an emergency. A restoration that could still write keeps every la
 - **Heat never lowers power.** 30 W comes only when the cooling is not verified in time or the power state itself is wrong or unreadable.
 - **A loss is a trip each time it begins**, however soon after the last one, and every minute while it stays. A loss during an abort is followed by another abort.
 - **Stops without a trip** (curve and load end normally, full speed): attendance silent for 15 s, VM 100's guest agent silent for 25 s, the host's memory and
-  pressure unreadable for 10 s, under the memory limit, the VM's CPU pressure too high in three samples, or 85 C for 15 s while control goes on (the heat's own 30 s run on
+  pressure unreadable for 10 s, under the memory limit, the VM's CPU pressure too high in three samples, or 90 C for 15 s while control goes on (the heat's own 30 s run on
   beside it). Not obeyed within 15 s: a trip; that time runs on over a new controller, a queued load and workers that nobody can see, until readings that began after the
   request show the controller ended with no job and no process of either left. The watcher's own record names that controller
   before the stop is made, and no end of it counts as a yield under load any more, whether or not the note about the stop could be written.

@@ -26,7 +26,8 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 fan                      current status (temperature, fan speed, curve, guard, power, any block)
 fan settings             the settings you can change, with their allowed range
 fan set NAME VALUE       change one setting, for example: fan set ema_tau_s 15
-fan curve T:RPM ...      your own everyday curve, for example: fan curve 45:3000 60:4017
+fan curve T:RPM ...      your own everyday curve, for example: fan curve 55:1500 70:2000 80:3200 86:4017
+fan return on|off        after heat, does the curve come back by itself?
 ```
 
 `watch fan` refreshes the status every 2 seconds. A change is checked by the controller's own validation before it

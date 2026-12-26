@@ -60,7 +60,7 @@ CTL, GUARD, VM = "prox-fan.service", "prox-fan-guard.service", "100"
 LOADS = [f"prox-fan-load@{n}.service" for n in (4, 8, 16)]
 UNITS = [CTL, GUARD, "prox-fan-probe.service", "prox-fan-calibrate.service", *LOADS]
 ON = ("active", "activating", "reloading")
-FULL_RPM, CAP_W, HOT_C, ANSWER_S = 4500, 30, 85, 30
+FULL_RPM, CAP_W, HOT_C, ANSWER_S = 4500, 30, 90, 30
 RETIRE_S = 25  # an acknowledged retirement asked for longer ago is refused
 BEAT_S, ATTEND_S, VM_S, HOST_S, MOVING_S = 6, 15, 25, 10, 20  # longest silence of a process, of the attendance, of VM 100, of the host's figures; longest power restoration
 MIN_FREE_KB, MAX_PRESSURE = 2 * 1024 * 1024, 20.0  # host memory; share of 10 s in which a thread of VM 100 waited for a CPU
@@ -221,8 +221,9 @@ class Meter:
 
 
 class Minute:
-    """The mean package power of the last minute, from the counter's own intervals: each once, by its own length, each beginning where the one before it
-    ended and at most GAP_S long. Anything else starts it again."""
+    """The package energy of the 60 s that end at the counter's last reading, as a mean power: from the counter's own intervals, each once, each beginning
+    where the one before it ended and at most GAP_S long. Anything else starts it again. The interval in which that minute begins counts whole:
+    nothing says when in it its energy was used, so the mean is never too low."""
     SPAN_S, GAP_S = 60, 6
 
     def __init__(self):
@@ -236,12 +237,16 @@ class Minute:
         while len(self.parts) > 1 and self.parts[-1][1] - self.parts[1][0] >= self.SPAN_S:
             self.parts.pop(0)
 
+    def lost(self):
+        """The counter gave nothing usable."""
+        self.parts = []
+
     def mean(self):
         """{"watts", "from", "to"}, or None until it covers SPAN_S."""
         if not self.parts or self.parts[-1][1] - self.parts[0][0] < self.SPAN_S:
             return None
-        a, b = self.parts[0][0], self.parts[-1][1]
-        return {"watts": sum(j for _, _, j in self.parts) / (b - a), "from": a, "to": b}
+        b = self.parts[-1][1]
+        return {"watts": sum(j for _, _, j in self.parts) / self.SPAN_S, "from": b - self.SPAN_S, "to": b}
 
 
 def critical():
@@ -658,6 +663,7 @@ class Judge:
         self.temp = self.rpm = self.ovr = self.units = self.watts = self.state = self.vm = None
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
+        self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
         self.est_at = None        # full speed established since control ended, and not lost again
         self.took = None          # when this controller was first seen with the override off
         self.dis_at = self.low = self.under = self.short = self.hot = self.valid_at = self.exp = None
@@ -707,6 +713,7 @@ class Judge:
         if on and inv != self.ended_inv:
             if self.on is not True or inv != self.inv:
                 self._started(inv, at)
+                self.gen = None
         elif self.on is not False:
             if self.on is None:
                 self.on, self.inv, self.ended_inv = False, inv, inv  # as found at the start: owed already
@@ -718,9 +725,26 @@ class Judge:
             self._lost("FanCtrlOvrd Disabled", self.dis_at)
         if g["ActiveState"] in ON and (g["InvocationID"], self.gstate in ON) != (self.ginv, True):
             self.guard_at = max(self.guard_at, at)  # a guard that has just started gets its time to report
+        self.rest = self.rest and on and inv == self.inv
         self.ginv, self.gstate = g["InvocationID"], g["ActiveState"]
         if self.gstate in ON:
             self.lived.add(self.ginv)
+
+    def _boost(self, s, now):
+        """A controller that yields to heat goes on without control and may take it again: each start of it has a number of its own (`gen`), published before the
+        override goes off, and each end is owed full speed like any other."""
+        mode, gen = s.get("mode"), s.get("gen")
+        if self.units is None or self.units[CTL]["ActiveState"] not in ON or not self.inv or s.get("invocation") != self.inv or not pf.is_num(gen):
+            return
+        self.rest = mode in ("recovering", "boost")
+        begun = self.gen is None or gen > self.gen
+        if self.rest and (self.on or begun):
+            self._ended(self.inv, now, "heat, the controller rests")
+        elif mode in ("verifying", "curve") and not self.on and begun and self.gen is not None:
+            self._started(self.inv, now)
+            self.ended_inv = None  # the same unit is in control again
+        if self.rest or mode in ("verifying", "curve", "ending"):
+            self.gen = gen
 
     def _read(self, key, t0, at):
         self.at[key], self.t0[key] = at, t0
@@ -762,6 +786,8 @@ class Judge:
             self._read("energy", began, ended)
             self.energy_to = done
             self.minute.add(self.watts, began, done)
+        else:
+            self.minute.lost()
         good = mode == "moving" or state == mode or (mode, state) == ("capped", "low")
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
@@ -781,6 +807,7 @@ class Judge:
                 self._manager(t0, at, v)
         s, g = o["status"] or {}, o["guard"] or {}
         now = clock()
+        self._boost(s, now)
         if self.on:
             if s.get("mode") == "ending" and s.get("invocation") == self.inv or s.get("mode") == "stopped" and s.get("by") == self.inv:
                 self._ended(self.inv, now, s["mode"])
@@ -857,17 +884,17 @@ class Judge:
             self._once(f"keeper-{peer[:8]}", peer, "the keeper is silent", now)
         why = self.unwell(o["attend_age"], now)
         if why is None and self.hot is not None and on and now - self.hot >= 15:  # the deadline of the heat itself goes on beside it
-            why = "85 C for 15 s and control goes on"
+            why = f"{HOT_C} C for 15 s and control goes on"
         c = (self.units or {}).get(CTL, {})
         gone = (c.get("ActiveState") in ("inactive", "failed") and c.get("Job") in ("", "0") and self.workers == [] and not self.loads
                 and min(self.t0["mgr"], self.t0["host"]) > (self.stop_since or 0))  # all of it read by what began after the request
-        if not on and (gone if self.stop_since is not None else not self.loads):
+        if not on and (gone if self.stop_since is not None else not self.loads and not (self.rest and why)):
             self.stop_since = None
         elif self.stop_since is not None:  # asked for: whatever became of the reason, it must have stopped
             self._while("stop", now - self.stop_since >= 15, "curve or load not stopped after it was asked for", now)
         elif why:
             self.stop_since = now
-            if on:
+            if on or self.rest:
                 self.halted.add(self.inv)
             A.stop(why)
 
@@ -1026,7 +1053,7 @@ class Monitor:
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
         state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": None if j.watts is None else round(j.watts, 1), "minute": j.minute.mean(), **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
                  "at": {k: t if k in j.read else None for k, t in j.at.items()}, "halted": sorted(j.halted),
-                 "power": j.state, "mode": o["mode"][0], "on": j.on, "controller": j.inv, "guard": j.ginv, "guard_state": j.gstate,
+                 "power": j.state, "mode": o["mode"][0], "on": j.on, "rest": j.rest, "gen": j.gen, "controller": j.inv, "guard": j.ginv, "guard_state": j.gstate,
                  "full_since": j.est_at, "loads": j.loads, "owed": [d["name"] for d in self.enf.left], "unwell": j.unwell(o["attend_age"], now),
                  "vm_ms": j.vm, "free_kb": j.mem, "pressure": j.pressure, "inhibit": o["inhibit"], "caps": self.enf.capper.tries, "lost_lines": log.lost,
                  "critical": self.crit and self.crit[0], "critical_log": self.crit and len(self.crit[1])}

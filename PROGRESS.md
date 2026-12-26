@@ -141,6 +141,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 41 | CHANGES REQUIRED | the code against that list: 13 of 23 points met, ten open, and two new (365, 366); all made offline |
 | 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline |
 | 43 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS | seven of nine met, 360 and 366 open, new 368-370; and one watched run of the everyday curve, ten minutes at most, one start |
+| 44 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS; three designs agreed with changes | session: 366, 368, 371-375; an hour of the everyday curve with at most six starts; settings for about 80 C; the return after heat; always on. The first three are built, with 292-295 |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -154,11 +155,13 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 
 - 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.
   The test caps go back only when full fan speed (or the power state itself) cannot be verified.
-- Unattended operation stays out of scope until a supervised session passes.
+- 2026-12-26, operator: ignore short spikes; the curve is the operator's to set and aims at about 80 C under load to begin with; it comes back by itself after heat;
+  the software should always run and always log.
+- Unattended operation stays out of scope until the review has approved it (its closed list U1-U11 in review 44).
 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Review of these changes and of the points of review 43, then another watched run.
+2. Review 45: the 80 C settings, the return after heat and the points of review 44; then a longer watched run with them.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
-4. The operator's choice whether the curve should also return by itself after heat. Unattended use comes after that.
+4. Unattended use: 288-291 and 345, a permanent independent watcher, start at boot and the order of shutdown, then their review.
