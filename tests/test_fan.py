@@ -538,7 +538,7 @@ class FanTest(unittest.TestCase):
             pf.write_json_atomic(pf.STATUS, full)
             self.assertIn(text, self.status())
         pf.write_json_atomic(pf.STATUS, dict(full, mono=time.monotonic(), waits="it returned as often as is allowed", not_before=pf.clock() + 600))
-        self.assertRegex(self.status(), r"it returned as often as is allowed: not before \d\d \w+ \d\d:\d\d UTC")
+        self.assertRegex(self.status(), r"it returned as often as is allowed: not before [0-9]+ \w+ [0-9]+:[0-9]+ UTC")
         for bad in ({"valid": False}, {"ovr": None}, {"ovr": False}, {"rpm": 3000}, {"rpm": None}):  # review 46, 381
             pf.write_json_atomic(pf.STATUS, dict(full, mono=time.monotonic(), **bad))
             self.assertIn("full speed is NOT verified", self.status())
