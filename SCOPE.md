@@ -151,10 +151,12 @@ would make it. It is left out: 230 (proof of a yield), 232 (death of the supervi
 may still ask for it; nothing below stands in its way.
 
 1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
-   (45 C 2,200 RPM to 70 C the calibrated top, `ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
-   `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95, a mandatory guard and no guard power limit (235). Both processes publish the hash of
+   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
+   `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95 (two readings), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
-2. **Yield** (`Controller._heat`): `crit_c` (one reading), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 70 C for 30 s
+   The curve is the operator's (`fan curve`), by default 45 C 3,000 RPM to 60 C the calibrated top, and at no temperature slower than
+   revision 13's, 45 C 2,200 RPM to 70 C the top. It is part of the policy hash.
+2. **Yield** (`Controller._heat`): `crit_c` (two readings in a row), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 70 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
 3. **The end of a run** (242): an everyday start records its invocation and nonce before the override goes off, or refuses (249); its end is recorded when its own
@@ -162,7 +164,7 @@ may still ask for it; nothing below stands in its way.
    Only this hook confirms an end, with full speed verified again and no inhibit, and only then does `fan` show heat as the reason. `resume` does not abort a start whose own confirmed end
    is a refusal, a yield or a stop from outside, once the stop hook has left (265, 275). A stop signal is only noted and looked at between two cycles and before each step of a start, so it cannot replace a fault and a start asked to stop takes no further control (263, 283). A test run ends as in revision 13.
 4. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
-   - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. From the second hot reading it asks the controller to yield.
+   - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. A reading that is still hot 10 s after the first makes it ask the controller to yield.
    - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
      4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
    An answer after its 30 s is an emergency all the same (240). Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower

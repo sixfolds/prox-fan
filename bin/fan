@@ -4,15 +4,16 @@
   fan                      current status
   fan on                   quiet fan curve on, with its guard (the CPU must be at or under 55 C)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
+  fan curve T:RPM ...      set your own everyday curve   fan curve 45:3000 60:4017
   fan settings             the settings you can change, with their allowed range
   fan set NAME VALUE       change one setting            fan set ema_tau_s 15
-  fan set curve T:RPM ...  change the fan curve          fan set curve 45:1200 60:2000 75:3200 85:4000
   fan help                 this text
 
 Heat turns the curve off by itself: the fan goes to full speed and stays there until the next `fan on`. After a
 fault, `fan on` refuses until the reason has been reviewed.
 
-`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. `fan set` is for the test configuration:
+`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. Only its curve is yours to choose, with
+`fan curve`: never slower than 45:2200 70:<the top level>, and used from the next `fan on`. `fan set` is for the test configuration:
 it refuses while any prox-fan unit runs, and any change that everyday use is not qualified for. This command never writes
 to the fan, the BIOS override or the power limits itself, and it cannot change safety limits or calibration results. It
 uses the prox-fan installed beside it for every check and every start.
@@ -144,12 +145,9 @@ def status(hw=None):
         print(f"Curve set    {show('curve', pf.load_config(pf.CONF)['curve'])}")
     except (OSError, ValueError) as e:
         print(f"Curve set    CONFIG UNUSABLE: {e}")
-    if os.path.exists(pf.INHIBIT):
+    if pf.blocked():
         print("Start        BLOCKED until reviewed (times UTC):")
-        lines = (attempt(lambda: pf.read(pf.INHIBIT)) or "reason unreadable").splitlines()
-        for f in pf.late_inhibits():
-            lines += [x for x in (attempt(lambda: pf.read(f)) or "").splitlines() if x not in lines]
-        for line in lines:
+        for line in pf.why_blocked().splitlines():
             print(f"             {line}")
     return 0
 
@@ -202,7 +200,7 @@ def curve_on(cfg, units):
 
 def turn_on(hw, curve=True):
     """`curve` False (`fan on guard`): everything but the curve itself, for a supervisor that wants to see the guard at rest first."""
-    if os.path.exists(pf.INHIBIT):
+    if pf.blocked():
         raise ValueError("blocked until reviewed; `fan` shows the reason")
     units = running()
     if units is None:
@@ -286,6 +284,19 @@ def change(key, args):
     return 0
 
 
+def set_curve(args):
+    """The operator's own everyday curve, whatever configuration was there."""
+    curve = parse("curve", args)
+    check_idle()
+    with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
+        cfg = pf.load_config(pf.CONF)
+        if cfg["levels"] is None:
+            raise ValueError("the fan is not calibrated")
+        save(dict(pf.everyday(cfg), curve=curve))
+    print(f"curve: {show('curve', curve)}\nSaved. Used from the next `fan on`.")
+    return 0
+
+
 def main(argv):
     cmd, args = (argv[1] if len(argv) > 1 else "status"), argv[2:]
     try:
@@ -294,6 +305,8 @@ def main(argv):
         if cmd in ("on", "off") and not args or [cmd, *args] == ["on", "guard"]:
             with pf.admission():  # the whole command: no other start or stop in between
                 return turn_on(pf.Hw(), not args) if cmd == "on" else turn_off(pf.Hw())
+        if cmd == "curve" and args:
+            return set_curve(args)
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:

@@ -45,7 +45,7 @@ class StepsBase(Base):
 
     def record(self, **k):
         s = dict({"mono": self.clock(), "on": False, "full_since": 1.0, "rpm": 5600, "ovr": True, "temp": 50.0, "power": "stock", "mode": "stock", "unwell": None, "owed": [],
-                  "controller": INV, "guard": GINV, "loads": [], "critical": [], "halted": [], "vm_ms": 1.0, "free_kb": 14_000_000, "pressure": 0.0, "watts": 20.0, "lost_lines": 0,
+                  "controller": INV, "guard": GINV, "loads": [], "critical": [], "halted": [], "vm_ms": 1.0, "free_kb": 14_000_000, "pressure": 0.0, "watts": 20.0, "minute": {"watts": 20.0, "from": self.clock() - 61, "to": self.clock()}, "lost_lines": 0,
                   "at": dict.fromkeys(steps.LONGEST, self.clock())}, **k)
         pr.pf.write_json_atomic(pr.RUN + "/watcher.json", s)
         return s
@@ -108,25 +108,28 @@ class JudgementTest(StepsBase):
         self.assertFalse(steps.under_load(50.0, None, there()))
 
     def test_whose_yield_it_is(self):
-        rec = {"reason": "hot", "last": {"obs_mono": 50.0}}
+        rec = {"reason": "hot", "last": {"obs_mono": 50.0, "invocation": INV}}
         for ran, under, kind in ((None, False, steps.Failed), ({"end": 49.9}, False, steps.Failed), ({"end": 50.0}, False, steps.Incomplete), ({"end": None}, False, steps.Incomplete),
                                  ({"end": 50.0}, True, None), ({"end": None}, True, None)):
+            steps.put("yields", {"list": [{"controller": INV2, "of": None}, {"controller": INV, "of": None}]})
             if kind:
                 self.stops(steps.belongs, rec, ran, under, kind=kind)
             else:
                 self.assertIsNone(self.got(steps.belongs, rec, ran, under))
+            self.assertEqual([y["of"] for y in steps.get("yields")["list"]], [None, {steps.Failed: "idle", steps.Incomplete: None, None: "load"}[kind]])
 
     def ran_load(self, at, end=290.0, **k):
         """`load 4`, which completed and whose curve yielded, decided at `at`."""
         who = [f"{k}:7" for k in range(4)]
         ran = {"how": "complete", "began": 1.0, "end": end, "alive": end - 0.1, "workers": who, "result": "success", "unit": "prox-fan-load@4.service"}
-        rec = {"reason": "hot", "last": {"obs_mono": at}, "load": {"from": at + 0.01, "to": at + 0.02, "by": {"prox-fan-load@4.service": who if at < end else []}}}
+        rec = {"reason": "hot", "last": {"obs_mono": at, "invocation": INV}, "load": {"from": at + 0.01, "to": at + 0.02, "by": {"prox-fan-load@4.service": who if at < end else []}}}
         self.record()
         shown = {"InvocationID": INV2, "ExecMainStartTimestampMonotonic": "5", "MainPID": "1", "ActiveState": "inactive"}
-        with mock.patch.multiple(steps, running=lambda: {"controller": INV, "nonce": "n"}, last_cycle=lambda c: 1, admit=lambda curve: None, sh=lambda *a, **k: "", watch_rows=lambda t: [{"watts": 20.0}],
+        with mock.patch.multiple(steps, running=lambda: {"controller": INV, "nonce": "n"}, last_cycle=lambda c: 1, admit=lambda curve: None, sh=lambda *a, **k: "",
                                  show=lambda *a: shown, load_ran=lambda x, n: ran, sound_or_yield=lambda c: rec, slow_smm=lambda n: None, covered=lambda t: {"temp": [50, 90]},
-                                 settle_yield=lambda *a: (rec, steps.under_load(at, ran, rec["load"])), D=self.e), \
+                                 settle_yield=lambda *a, **k: (rec, steps.under_load(at, ran, rec["load"])), D=self.e), \
                 mock.patch.multiple(pr.pf, loads_quiet=lambda: True, load_ok=lambda *a: 0), mock.patch.object(steps.subprocess, "run", lambda *a, **k: None):
+            steps.put("yields", {"list": [{"controller": INV, "of": None}]})
             return self.got(steps.load, ["4"])
 
     def test_a_yield_after_the_load_is_one_at_idle_for_the_load_step_too(self):
@@ -134,14 +137,11 @@ class JudgementTest(StepsBase):
         got = self.ran_load(292.0)
         self.assertIsInstance(got, steps.Failed)
         self.assertIn("at idle", str(got))
-        self.assertIsNone(steps.get("load-4") if self.ran_load(292.0) is None else None)
+        self.assertEqual(steps.get("yields")["list"][0]["of"], "idle")
 
-    def test_no_load_on_a_busy_machine(self):
-        for watts, kind in (([20.0, 33.0, 22.0], None), ([20.0, 61.0, 60.0], steps.Kept), ([None], steps.Kept), ([], steps.Kept)):
-            with mock.patch.multiple(steps, running=lambda: {"controller": INV, "nonce": "n"}, watch_rows=lambda t: [{"watts": w} for w in watts], last_cycle=mock.Mock(side_effect=steps.Failed("went on"))), \
-                    mock.patch.multiple(pr.pf, loads_quiet=lambda: True, load_ok=lambda *a: 0), mock.patch.object(steps.subprocess, "run", lambda *a, **k: None):
-                self.record()
-                self.stops(steps.load, ["4"], kind=kind or steps.Failed, why="busy" if kind else "went on")
+    def test_a_load_that_completed_leaves_what_a_later_step_goes_by(self):
+        self.ran_load(289.0)
+        self.assertEqual(steps.rj(self.e + "/ran.json")["end"], 290.0)
 
     def test_whole(self):
         recs = [cycle(n, 60.0, 40.0 + n) for n in range(1, 11)]
@@ -167,17 +167,18 @@ class JudgementTest(StepsBase):
                         "thermal_high": high, "state": state, "guard_asked": None}, **k)
             return steps.trigger({"reason": reason, "last": obs}, recs, c)
         hot, top = "81C >= hot_c: full speed", "71C: at or above thermal_high_c for 30 s in the top state"
-        self.assertIn("95", T("critical 95C", [60.0], 95.0))
+        self.assertIn("95", T("critical 95C", [60.0, 95.0], 95.0))
+        self.assertIsNone(T("critical 95C", [95.0, 60.0], 95.0))  # one reading is a spike
         self.assertIsNone(T("critical 94C", [60.0], 94.0))
         self.assertIsNone(T("critical 95C", [95.0], 60.0))  # it is the last observation that decides
-        self.assertIsNone(T("critical 96C", [60.0], 95.0))
+        self.assertIsNone(T("critical 96C", [60.0, 95.0], 95.0))
         self.assertIsNotNone(T(hot, [60.0] + [81.0] * 10, 81.0))
         self.assertIsNone(T(hot, [60.0] + [81.0] * 9, 81.0))
         self.assertIsNone(T(hot, [81.0] * 6 + [79.0] + [81.0] * 6, 81.0))
         self.assertIsNone(T("79C >= hot_c: full speed", [81.0] * 12, 79.0))
         self.assertIsNone(T(hot, [81.0] * 12, 81.0, end=16.0))  # a gap before it
-        self.assertIsNone(T("critical 95C", [60.0], 95.0, end=9.0))
-        self.assertIsNone(T("critical 95C", [60.0], 95.0, cycle_seq=2))  # a cycle before it is missing
+        self.assertIsNone(T("critical 95C", [60.0, 95.0], 95.0, end=9.0))
+        self.assertIsNone(T("critical 95C", [60.0, 95.0], 95.0, cycle_seq=3))  # a cycle before it is missing
         self.assertIsNone(T(hot, [], 81.0))
         late = [cycle(i, 81.0, i + 1.0 + 3 * (i > 5)) for i in range(12)]  # a gap among the cycles
         obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 81.0, "obs_mono": 16.0, "cycle_seq": 12}
@@ -297,7 +298,7 @@ class JudgementTest(StepsBase):
         pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "emergency": None, "mono": self.clock()})
         last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 3, "thermal_high": False}
         rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 2, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
-        recs = [cycle(1, 60.0, 48.0), cycle(2, 60.0, 49.0)]
+        recs = [cycle(1, 60.0, 48.0), cycle(2, 96.0, 49.0)]
         self.each = self.record
         ran = lambda **k: dict({"how": "protection", "began": 48.5, "end": 50.0, "alive": 49.9, "workers": ["1:7"], "result": "exit-code", "unit": "u"}, **k)
         with mock.patch.multiple(steps, end_of=lambda *a: rec, full_again=lambda t: None, cycles=lambda *a: recs, stock_exact=lambda n: None,
@@ -420,6 +421,10 @@ class JudgementTest(StepsBase):
                 mock.patch.object(pr, "attend_age", lambda: setattr(self.clock, "t", self.clock.t + 0.3) or 1.0):
             runs()
             self.assertEqual(self.got(steps.admit, True)["on"], True)
+            for m in (None, {"watts": 35.1, "from": -60.0, "to": 0.0}, {"watts": 20.0, "from": -70.0, "to": -7.5}):  # not known, busy, old by the time of the start
+                runs()
+                self.record(on=True, full_since=None, ovr=False, rpm=2400, minute=m and dict(m, **{"from": self.clock() + m["from"], "to": self.clock() + m["to"]}))
+                self.stops(steps.admit, True, kind=steps.Kept, why="busy")
             waits = {"healthy": False, "everyday": True, "owes": {"heat": 1}, "temp_c": 86.0, "rpm": 3000}
             for k in (dict(guard=2.9), dict(control=2.9), waits):  # good a moment ago, too old once the rest was read; strict, though a running load may go on
                 runs(**k)
@@ -447,7 +452,7 @@ class JudgementTest(StepsBase):
         def sh(*a, **k):
             did.append(a)
             raise Enough
-        with mock.patch.multiple(steps, running=lambda: {"controller": INV, "nonce": "n"}, last_cycle=lambda c: 1, admit=lambda curve: did.append("admit"), sh=sh, watch_rows=lambda t: [{"watts": 20.0}], state=lambda: {"temp": 50.0},
+        with mock.patch.multiple(steps, running=lambda: {"controller": INV, "nonce": "n"}, last_cycle=lambda c: 1, admit=lambda curve: did.append("admit"), sh=sh, state=lambda: {"temp": 50.0},
                                  keep=lambda *a: did.append("keep")), \
                 mock.patch.object(pr.pf, "loads_quiet", lambda: True), mock.patch.object(steps.subprocess, "run", lambda *a, **k: did.append("run")):
             self.stops(steps.load, ["4"], kind=Enough)
@@ -482,14 +487,15 @@ class JudgementTest(StepsBase):
 
     def test_every_end_of_a_curve_is_accounted_for(self):
         c = {"controller": INV, "nonce": "n", "mono": 900.0}
-        rec, did = {"invocation": INV, "nonce": "n", "end": pr.pf.EXIT_YIELD, "reason": "hot", "last": {"obs_mono": 950.0}, "load": {"from": 950.1, "to": 950.2, "by": {"u": ["1:7"]}}}, []
+        rec, did = {"invocation": INV, "nonce": "n", "end": pr.pf.EXIT_YIELD, "reason": "hot", "last": {"obs_mono": 950.0, "invocation": INV}, "load": {"from": 950.1, "to": 950.2, "by": {"u": ["1:7"]}}}, []
         write = lambda **k: pr.pf.write_json_atomic(pr.pf.EVERYDAY_RUN, dict(rec, **k))
         steps_ = [("load-4", "PASS", self.e + "/001-load-4")]
         os.makedirs(steps_[0][2])
         ran = {"how": "complete", "began": 700.0, "end": 960.0, "alive": 959.0, "workers": ["1:7"], "result": "success", "unit": "u"}
         attempted = lambda **k: pr.pf.write_json_atomic(steps_[0][2] + "/attempted.json", dict({"controller": INV, "nonce": "n", "at": 699.0}, **k))
         self.record()
-        with mock.patch.multiple(steps, settle_yield=lambda *a: did.append(a), end_of=lambda *a: did.append(a), history=lambda: steps_, load_ran=lambda x, name: ran):
+        steps.put("yields", {"list": [{"controller": INV, "of": None}]})
+        with mock.patch.multiple(steps, settle_yield=lambda *a, **k: did.append(a), end_of=lambda *a: did.append(a), history=lambda: steps_, load_ran=lambda x, name: ran):
             steps.account()
             self.assertEqual(did, [])  # no curve yet
             steps.put("control", c)
@@ -525,6 +531,37 @@ class JudgementTest(StepsBase):
             steps.put("last-end", {"kind": "none", "controller": None})
             self.record(on=True)
             self.assertIsNone(self.got(steps.account))  # it still runs
+
+    def test_a_yield_of_unknown_class_is_never_passed_over(self):
+        """Review 43, 360: load 4 completed, later a yield whose load the journal does not know any more."""
+        folder = self.e + "/001-load-4"
+        os.makedirs(folder)
+        rec = {"invocation": INV, "nonce": "n", "end": pr.pf.EXIT_YIELD, "reason": "hot", "last": {"obs_mono": 950.0, "invocation": INV}, "load": {}}
+        pr.pf.write_json_atomic(pr.pf.EVERYDAY_RUN, rec)
+        pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": "n"})
+        lost = {"how": "fault", "began": None, "end": None, "alive": None, "workers": [], "result": "unknown", "unit": "u"}
+        steps.put("control", {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"})
+
+        def settle(c, name, since, ran=None, tried=None):
+            steps.put("last-end", {"kind": "yield", "controller": INV})
+            steps.put("yields", {"list": [{"controller": INV, "reason": "hot", "under_load": False, "of": None, "at": 950.0, "there": {}, "tried": tried, "halted": False, "returned": None}]})
+        gone = mock.Mock(side_effect=steps.Failed("went on"))
+        done = [(n, "PASS", folder) for n in steps.ORDER]
+        self.record()
+        with mock.patch.multiple(steps, settle_yield=settle, history=lambda: done, load_ran=lambda x, name: lost, released=gone, guard_off=lambda x: "guard g acknowledged its disarm",
+                                 show=lambda *a: {"InvocationID": GINV, "ActiveState": "active"}, established=lambda *a: None, finish=lambda x: {}):
+            for _ in range(3):  # the first and every further `on`
+                self.stops(steps.on, [], kind=steps.Incomplete, why="no proof")
+            self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")
+            entry = steps.get("yields")["list"][0]
+            steps.put("yields", {"list": [dict(entry, returned="x", under_load=True)]})
+            self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")  # by its class alone
+            pr.pf.write_json_atomic(folder + "/ran.json", dict(lost, how="complete", began=700.0, end=830.0))  # as the load's own step had verified it
+            self.stops(steps.on, [], kind=steps.Failed, why="at idle")
+            self.assertEqual(steps.get("yields")["list"][0]["of"], "idle")
+            steps.put("yields", {"list": [dict(entry, returned="x", under_load=True, of="load")]})
+            self.stops(steps.on, [], kind=steps.Failed, why="went on")
+            self.assertEqual(self.got(steps.close, None)[1]["overall"], "PASS")
 
     def test_the_short_way_back_only_from_the_demonstration(self):
         did = []
@@ -679,6 +716,13 @@ class JudgementTest(StepsBase):
         self.assertEqual(len(steps.answered(950.0)), 1)
         pr.pf.write_json_atomic(f"{f}.keeper.met", {"how": "ok", "at": 1040.0, "late": True})
         self.stops(steps.answered, 950.0, why="late")  # one process was in time, the other was not
+
+    def test_who_may_have_had_the_fan_last(self):
+        self.assertTrue(steps.handed_back({"invocation": INV}, INV))
+        self.assertFalse(steps.handed_back({"invocation": INV2}, INV) or steps.handed_back({}, INV))
+        for run, good in (({}, True), ({"end": pr.pf.EXIT_STOPPED}, True), ({"end": pr.pf.EXIT_FAULT}, False), ({"confirmed": None}, False), ({"invocation": INV}, False)):
+            pr.pf.write_json_atomic(pr.pf.EVERYDAY_RUN, dict({"invocation": INV2, "end": pr.pf.EXIT_YIELD, "confirmed": True}, **run))
+            self.assertEqual(steps.handed_back({"invocation": INV2}, INV), good, run)
 
     def test_the_approved_settings(self):
         """everyday.json is what the product makes of the calibration on prox; its policy hash is computed here without the product."""
@@ -855,10 +899,10 @@ class RefusalTest(StepsBase):
             real(path, text)
         with mock.patch.object(pr.pf, "write_sync", slow):
             steps.reinstate(self.d)
-        self.assertEqual((sorted(steps.reasons()), len(pr.pf.late_inhibits())), (["a", "b", "c"], 1))
+        self.assertEqual((sorted(steps.reasons()), len(pr.pf.inhibits())), (["a", "b", "c"], 2))
         self.assertTrue(pr.inhibited().endswith(" c"))  # a change for the restoration and the retirement as well
         steps.reinstate(self.d)  # the next one takes it in
-        self.assertEqual((sorted(line.split(" ", 1)[1] for line in steps.rd(pr.pf.INHIBIT).splitlines()), pr.pf.late_inhibits()), (["a", "b", "c"], []))
+        self.assertEqual((sorted(line.split(" ", 1)[1] for line in steps.rd(pr.pf.INHIBIT).splitlines()), pr.pf.inhibits()), (["a", "b", "c"], [pr.pf.INHIBIT]))
         # a review takes it only if it was read
         self.unlocked("d")
         self.stops(steps.claim_inhibit, [r for r in steps.reasons() if r != "d"], why="added during the review")
@@ -874,6 +918,69 @@ class RefusalTest(StepsBase):
         self.assertEqual((sorted(steps.reasons()), os.path.exists(pr.pf.INHIBIT)), (["a", "b", "c", "d", "e"], True))
         steps.claim_inhibit(steps.reasons())
         self.assertIsNone(pr.inhibited())
+
+    def test_a_writer_that_was_held_up_undoes_no_reinstatement(self):
+        """Review 43, 366: it has published its reason; the reinstatement takes that in before the writer goes on."""
+        steps.D = self.d
+        pr.pf.set_inhibit("a")
+        steps.claim_inhibit(["a"])
+        pr.pf.set_inhibit("b")
+        real = pr.pf.write_sync
+
+        def published(path, text):
+            real(path, text)
+            if ".late-" in path:
+                steps.reinstate(self.d)
+        with mock.patch.object(pr.pf, "write_sync", published):
+            self.unlocked("c")
+        self.assertEqual((sorted(steps.reasons()), pr.pf.inhibits()), (["a", "b", "c"], [pr.pf.INHIBIT]))
+
+    def test_gathering_looks_once_and_removes_only_what_it_read(self):
+        pr.pf.set_inhibit("a")
+        self.unlocked("b")
+        both, real = pr.pf.inhibits(), steps.rd
+        with mock.patch.object(pr.pf, "inhibits", mock.Mock(side_effect=[both, OSError("a second look")])):
+            steps.gather()
+        self.assertEqual((sorted(steps.reasons()), pr.pf.inhibits()), (["a", "b"], [pr.pf.INHIBIT]))
+        self.unlocked("c")
+
+        def bad(path):
+            if ".late-" in path:
+                raise OSError("unreadable")
+            return real(path)
+        with mock.patch.object(steps, "rd", bad):
+            self.stops(steps.gather, kind=OSError)
+        with mock.patch.object(os, "listdir", mock.Mock(side_effect=OSError("no"))):
+            self.stops(steps.gather, kind=OSError)
+        self.assertEqual((sorted(steps.reasons()), len(pr.pf.inhibits())), (["a", "b", "c"], 2))
+
+    def test_an_interrupted_claim_and_a_reason_beside_it(self):
+        steps.D = self.d
+        pr.pf.set_inhibit("a")
+        self.record()
+        rename = os.rename
+
+        def killed(a, b):
+            self.unlocked("b")
+            rename(a, b)
+            raise KeyboardInterrupt
+        with mock.patch.object(os, "rename", killed), self.assertRaises(KeyboardInterrupt):
+            steps.claim_inhibit(["a"])
+        self.assertFalse(os.path.exists(pr.pf.INHIBIT))
+        self.assertEqual((pr.pf.blocked(), steps.reasons()), (True, ["b"]))
+        self.stops(steps.sound, False, why="inhibited")
+        steps.reinstate(self.d)
+        self.assertEqual(sorted(steps.reasons()), ["a", "b"])
+
+    def test_an_inhibit_without_a_reason_blocks_as_well(self):
+        steps.D = self.d
+        self.record()
+        with open(pr.pf.INHIBIT, "w"):
+            pass
+        self.assertEqual((pr.inhibited(), steps.reasons()), ("no reason given", ["no reason given"]))
+        self.stops(steps.sound, False, why="inhibited")
+        self.stops(steps.claim_inhibit, ["no reason given"], why="added during the review")
+        self.assertTrue(pr.pf.blocked())  # not lost with the claim
 
     def test_a_repeated_t6_has_its_own_interval(self):
         did, runs = [], [{"controller": INV, "mono": 1.0}, {"controller": INV2, "mono": 2.0}]

@@ -275,13 +275,41 @@ class FanTest(unittest.TestCase):
         saved = pf.load_config(pf.CONF)
         self.assertEqual(saved, pf.everyday(saved))
         self.assertEqual((saved["heat_yields"], saved["guard_max_w"], saved["curve"], saved["levels"]),
-                         (True, None, [[45, 2200], [70, 4017]], CONFIG["levels"]))
+                         (True, None, [[45, 3000], [60, 4017]], CONFIG["levels"]))
         rc, out = self.run_fan("set", "ema_tau_s", "15")  # refused while the guard runs, and afterwards as not qualified
         self.assertIn("running", out)
         self.units = []
         rc, out = self.run_fan("set", "ema_tau_s", "15")
         self.assertEqual((rc, pf.load_config(pf.CONF)), (1, saved), out)
         self.assertIn("qualified everyday settings", out)
+
+    def test_the_operators_own_curve(self):
+        for bad, why in ((("45:2000", "70:4017"), "must not be slower"), (("45:3000", "60:5000"), "calibrated levels"), (("45",), "curve must be")):
+            self.refused(why, "curve", *bad)
+        self.units = ["prox-fan-guard.service"]
+        self.refused("running", "curve", "45:2500", "65:4017")
+        self.units = []
+        rc, out = self.run_fan("curve", "45:2500", "65:4017")
+        self.assertEqual(rc, 0, out)
+        saved = pf.load_config(pf.CONF)
+        self.assertEqual((saved, saved["curve"], saved["heat_yields"]), (pf.everyday(saved), [[45, 2500], [65, 4017]], True))
+        calls = self.switch()
+        self.assertEqual(self.run_fan("on")[0], 0)
+        self.assertEqual((calls[-1], pf.load_config(pf.CONF)), (("resume",), saved))  # kept by every later start
+        self.assertEqual(self.run_fan("curve")[0], 2)
+
+    def test_a_reason_beside_the_inhibit_blocks_as_well(self):
+        with open(pf.INHIBIT + ".late-1-1", "w") as f:
+            f.write("T alone\n")
+        self.switch()
+        self.assertIn("BLOCKED", self.status())
+        self.assertIn("T alone", self.status())
+        self.refused("blocked until reviewed", "on")
+        os.remove(pf.INHIBIT + ".late-1-1")
+        with open(pf.INHIBIT, "w"):
+            pass
+        self.assertIn("no reason given", self.status())
+        self.refused("blocked until reviewed", "on")
 
     def test_on_guard_starts_no_curve(self):
         calls = self.switch()

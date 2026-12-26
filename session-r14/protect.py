@@ -217,7 +217,31 @@ class Meter:
         prev, self.last = self.last, (e, t0, at)
         if prev is None or at <= prev[2]:
             return None, None, None, None
-        return round((e - prev[0]) % rng / 1e6 / (at - prev[2]), 1), prev[2], t0, at
+        return (e - prev[0]) % rng / 1e6 / (at - prev[2]), prev[2], t0, at
+
+
+class Minute:
+    """The mean package power of the last minute, from the counter's own intervals: each once, by its own length, each beginning where the one before it
+    ended and at most GAP_S long. Anything else starts it again."""
+    SPAN_S, GAP_S = 60, 6
+
+    def __init__(self):
+        self.parts = []  # (from, to, J)
+
+    def add(self, watts, began, done):
+        if self.parts and self.parts[-1][1] != began or done - began > self.GAP_S:
+            self.parts = []
+        if 0 < done - began <= self.GAP_S:
+            self.parts.append((began, done, watts * (done - began)))
+        while len(self.parts) > 1 and self.parts[-1][1] - self.parts[1][0] >= self.SPAN_S:
+            self.parts.pop(0)
+
+    def mean(self):
+        """{"watts", "from", "to"}, or None until it covers SPAN_S."""
+        if not self.parts or self.parts[-1][1] - self.parts[0][0] < self.SPAN_S:
+            return None
+        a, b = self.parts[0][0], self.parts[-1][1]
+        return {"watts": sum(j for _, _, j in self.parts) / (b - a), "from": a, "to": b}
 
 
 def critical():
@@ -640,6 +664,7 @@ class Judge:
         self.zeros = self.pbad = 0
         self.ginv, self.gstate, self.loads, self.stop_since, self.inhibit_since = None, None, [], None, None
         self.mem, self.pressure, self.workers, self.squeezed = None, None, [], 0
+        self.minute = Minute()
         self.told, self.live, self.lived = set(), {}, set()  # `lived`: the guards this judge has seen running
         self.halted = set()       # the controllers that were running when a stop was asked for: no end of theirs counts as their own
         act.owe("full", "start", now, ANSWER_S, "the watch starts")
@@ -736,6 +761,7 @@ class Judge:
         if self.watts is not None:  # by the times of the counter itself, not of whoever read it
             self._read("energy", began, ended)
             self.energy_to = done
+            self.minute.add(self.watts, began, done)
         good = mode == "moving" or state == mode or (mode, state) == ("capped", "low")
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
@@ -881,7 +907,7 @@ def retired(name, inv):
 
 def inhibited():
     """Every reason in force, those with a file of their own included, or None."""
-    return "\n".join(rd(f) for f in ([pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []) + pf.late_inhibits()) or None
+    return pf.why_blocked() if pf.blocked() else None
 
 
 def note(name, text):
@@ -986,7 +1012,7 @@ class Monitor:
         if self.judge is None:
             samples = {k: [] for k in samples}  # what was read before is no observation of this watch
             self.judge = Judge(self.act, clock())
-        o = dict(samples, status=rj(pf.STATUS), guard=rj(pf.GUARD_STATUS), mode=power_mode(), expect=rj(f"{RUN}/expect.json"), inhibit=os.path.exists(pf.INHIBIT),
+        o = dict(samples, status=rj(pf.STATUS), guard=rj(pf.GUARD_STATUS), mode=power_mode(), expect=rj(f"{RUN}/expect.json"), inhibit=pf.blocked(),
                  attend_age=attend_age(), peer=peer)
         try:
             return self._round(o)
@@ -998,7 +1024,7 @@ class Monitor:
         j.see(o)
         now, s, g = clock(), o["status"] or {}, o["guard"] or {}
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
-        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": j.watts, **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
+        state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": None if j.watts is None else round(j.watts, 1), "minute": j.minute.mean(), **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
                  "at": {k: t if k in j.read else None for k, t in j.at.items()}, "halted": sorted(j.halted),
                  "power": j.state, "mode": o["mode"][0], "on": j.on, "controller": j.inv, "guard": j.ginv, "guard_state": j.gstate,
                  "full_since": j.est_at, "loads": j.loads, "owed": [d["name"] for d in self.enf.left], "unwell": j.unwell(o["attend_age"], now),
