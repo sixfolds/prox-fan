@@ -919,14 +919,21 @@ class EnforcerTest(Base):
         self.assertEqual(self.capper.calls[:1], [t + 30])
         self.assertEqual(pr.met(pr.duty_file("full", "x", t)), {"other": self.met("x", "other")})
 
+    def stages(self, meanwhile):
+        """`meanwhile`() comes once, after a record was prepared and before it gets its name."""
+        real, once = pr.pf.write_json_atomic, [1]
+
+        def write(*a):
+            real(*a)
+            if once:
+                once.pop()
+                meanwhile()
+        return mock.patch.object(pr.pf, "write_json_atomic", write)
+
     def test_the_first_record_of_a_duty_comes_after_its_name(self):
         """Review 51, 416: it was still on its way to the disk when the name was known; the file keeps the name."""
-        jobs, link, whole, t = [], os.link, {"invocation": INV, "nonce": "n", "gen": 1}, self.clock()
+        jobs, whole, t = [], {"invocation": INV, "nonce": "n", "gen": 1}, self.clock()
         self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
-
-        def last(*a):
-            jobs[1][0](*jobs[1][1])
-            link(*a)
         for by in ("owe", "publish"):
             with self.subTest(by):
                 e = pr.Enforcer("test", self.fan, self.temp, self.capper)
@@ -937,19 +944,26 @@ class EnforcerTest(Base):
                     e.publish()
                 e.owe("full", by, t, 30, "why", whole)
                 self.assertEqual(len(jobs), 2)
-                with mock.patch.object(os, "link", last):
+                with self.stages(lambda: jobs[1][0](*jobs[1][1])):
                     jobs[0][0](*jobs[0][1])
                 self.assertEqual(pr.rj(pr.duty_file("full", by, t)), {"kind": "full", "name": by, "since": t, "by": t + 30, "why": "why", "of": whole})
         self.assertEqual(len(os.listdir(pr.RUN + "/duty")), 2)
 
     def test_a_write_that_comes_after_the_answer_leaves_nothing(self):
-        """Review 53, 421: in permanent use, whatever was still on its way to the disk, and also at the retirement."""
-        jobs, link, t = [], os.link, self.clock()
+        """Reviews 53 and 55, 421 and 424: in permanent use, whatever was still on its way to the disk: not begun, prepared, or about to get its name; and also at the retirement."""
+        jobs, link, t, removal = [], os.link, self.clock(), []
         self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
 
-        def last(*a):  # the answer and its removal come while the first write is about to link its file
+        def answered():
             e._met(e.left[0], "by itself", False)
-            jobs[-1][0](*jobs[-1][1])
+            fn, a = jobs.pop()
+            return fn, a
+
+        def linking(*a):  # the removal, in another thread, has to wait for it
+            fn, args = answered()
+            removal.append(threading.Thread(target=fn, args=args, daemon=True))
+            removal[0].start()
+            removal[0].join(0.3)
             link(*a)
 
         def nap(s):
@@ -958,23 +972,31 @@ class EnforcerTest(Base):
             self.capper.crew.busy = {}
         with mock.patch.object(pr, "ATTENDED", False):
             for by in ("owe", "publish", "name"):
-                for before in (False, True):
-                    with self.subTest(by, before=before):
+                for when in ("before", "prepared", "linking"):
+                    with self.subTest(by, when=when):
                         jobs.clear()
+                        removal.clear()
                         e = pr.Enforcer("test", self.fan, self.temp, self.capper)
                         e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": None})
                         if by == "publish":
                             e.publish()
                         elif by == "name":
                             e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": 1})
-                        if before:
-                            e._met(e.left[0], "by itself", False)
-                            jobs.insert(0, jobs.pop())
+                        if when == "before":
+                            fn, a = answered()
+                            fn(*a)
                             for fn, a in jobs:
                                 fn(*a)
-                        else:
-                            with mock.patch.object(os, "link", last):
+                        elif when == "prepared":
+                            def meanwhile():
+                                fn, a = answered()
+                                fn(*a)
+                            with self.stages(meanwhile):
                                 jobs[0][0](*jobs[0][1])
+                        else:
+                            with mock.patch.object(os, "link", linking):
+                                jobs[0][0](*jobs[0][1])
+                            removal[0].join(10)
                         self.assertEqual((os.listdir(pr.RUN + "/duty"), e.left), ([], []))
             jobs.clear()
             e = pr.Enforcer("test", self.fan, self.temp, self.capper)
@@ -983,6 +1005,21 @@ class EnforcerTest(Base):
             with mock.patch.object(pr, "sleep", nap):
                 pr.settled(e)
             self.assertEqual((jobs, os.listdir(pr.RUN + "/duty")), ([], []))
+
+    def test_a_duty_that_another_process_answers_while_it_is_read(self):
+        """Review 55, 425: it is gone between the look at the folder and at the file, and that is no emergency in permanent use. In a session no file goes away."""
+        real = pr.pf.read_json
+
+        def read(path):
+            if path.endswith("-full-x.json"):
+                pr.pf.remove(path)
+            return real(path)
+        for attended, caps in ((False, 0), (True, 1)):
+            with self.subTest(attended=attended), mock.patch.object(pr, "ATTENDED", attended), mock.patch.object(pr.pf, "read_json", read):
+                self.capper.calls.clear()
+                pr.owe("full", "x", self.clock(), 30, "why")
+                self.run_for(3)
+                self.assertEqual(len(self.capper.calls[:1]), caps)
 
     def test_what_is_kept_for_a_name_has_an_end(self):
         """Review 53, 408: in permanent use the last eight."""
@@ -1588,11 +1625,11 @@ class ActTest(Base):
                     for x in made:
                         x.poll()
 
-                def owe(*a):
+                def owe(*a, **k):
                     did.append("owe")
                 crew = FakeCrew if thread else pr.Crew
                 with mock.patch.dict(os.environ, env), mock.patch.object(pr.Sampler, "_run", lambda s: made.append(s)), mock.patch.multiple(
-                        pr, ATTENDED=False, sleep=sleep, Crew=crew, temp=lambda: 50.0, fan_reading=lambda: (rpm, self.clock(), True, self.clock()), zones=lambda: ["z"], owe=owe,
+                        pr, ATTENDED=False, sleep=sleep, Crew=crew, temp=lambda: 50.0, fan_reading=lambda: (rpm, self.clock(), True, self.clock()), zones=lambda: ["z"], create=owe,
                         lower=lambda z, i: did.append("cap"), caps_bad=lambda: [] if not thread else ["no"], spawn=pr.spawn if thread else mock.Mock(side_effect=RuntimeError("no thread"))), \
                         mock.patch.object(pr.pf, "systemctl", lambda *a, **k: asked.append(a)):
                     pr.pf.write_json_atomic(pr.RUN + "/duty/x-1.json", {"kind": "full", "name": "x", "since": self.clock(), "by": self.clock() + 30, "why": "w"})
@@ -1707,7 +1744,8 @@ class PostTest(Base):
         self.assertTrue(self.did[-1] - t >= 200 and max(b - a for a, b in zip(self.did, self.did[1:])) <= 3.5, self.did)
 
     def test_the_reserve_leaves_no_duty_behind(self):
-        """Review 54, 421: its publication came through after the hook had cleaned up, and its last removals are still on their way when nothing is owed any more."""
+        """Reviews 54 and 55, 421 and 424: its publication came through after the hook had cleaned up, and its last removals are still on their way when nothing is owed any more. A new
+        watcher that looks meanwhile, after the deadline, finds nothing either."""
         t, jobs, made, going, real = self.clock(), [], [], [], pr.settled
         d = {"kind": "full", "name": "end", "since": t - 24, "by": t + 6, "why": "x", "of": None, "file": pr.duty_file("full", "end", t - 24)}
 
@@ -1716,7 +1754,7 @@ class PostTest(Base):
             now = c.send
 
             def send(key, fn, *a, **k):
-                if getattr(fn, "__name__", "") != "_write":
+                if getattr(fn, "__name__", "") not in ("create", "drop"):
                     return now(key, fn, *a, **k)
                 jobs.append((fn, a))
                 c.busy[key] = len(jobs)
@@ -1725,21 +1763,27 @@ class PostTest(Base):
             made.append(c)
             return c
 
+        def later():
+            e = pr.Enforcer("watcher", collections.deque(), collections.deque(), FakeCapper())
+            self.clock.t += 40
+            for _ in range(3):
+                e.step()
+            self.clock.t -= 40
+            return e.left, e.capper.calls
+
         def each():
-            for job in [j for j in jobs if going or j[1][1] is not pr.pf.remove]:
+            if going and not looks:
+                looks.append(later())
+            for job in [j for j in jobs if going or j[0].__name__ == "create"]:
                 job[0](*job[1])
                 jobs.remove(job)
             made[0].busy[("record",)] = len(jobs)
             seen.append(os.path.exists(d["file"]))
-        self.each, self.rpm, seen = each, 5600, []
+        self.each, self.rpm, seen, looks = each, 5600, [], []
         with mock.patch.multiple(pr, Crew=crew, settled=lambda enf: going.append(1) or real(enf)):
             self.assertEqual(self.reserve(owed=[d]), 0)
         self.assertEqual((seen[0], jobs, os.listdir(pr.RUN + "/duty"), self.did), (True, [], [], []))
-        self.clock.t = t + 40
-        later = pr.Enforcer("watcher", collections.deque(), collections.deque(), FakeCapper())
-        for _ in range(3):
-            later.step()
-        self.assertEqual((later.left, later.capper.calls), ([], []))
+        self.assertEqual((looks, later()), ([([], [])], ([], [])))
 
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):

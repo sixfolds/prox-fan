@@ -226,6 +226,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      the disk (421); the last eight answers whose start is not known yet are kept in memory, and the journal says the name, the duty and its answer when it is known (408). An emergency of
      the guard at any look during a return is a fault, by that look alone, whatever else refuses or was asked for (422, 423). The reserve that owes nothing any more
      clears up like the watcher and the hook before it ends (421, review 54).
+   - **Changes of review 55:** the files of answered duties go away at once when a process of the permanent watch ends, before it waits for its own writes, and a write that was prepared
+     earlier cannot bring one back (424). A duty that is gone again between the look at the folder and at the file was answered by another process, and is no unreadable one (425). Every
+     look at the guard's record on the way back to the curve goes through no_emergency(), the one of the boost as well (426).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

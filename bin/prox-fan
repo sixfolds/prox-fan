@@ -1271,6 +1271,12 @@ def read_guard():
     return g
 
 
+def no_emergency(g, inv):
+    """Every look at the guard's record on the way back to the curve: an emergency of the guard `inv` is a fault by that look alone, whatever else it, the next look or a stop says (422, 423, 426)."""
+    if inv is not None and g.get("invocation") == inv and g.get("emergency"):
+        raise Fault(f"guard emergency: {g['emergency']}")
+
+
 def guard_healthy(inv=None):
     return healthy_guard(inv) is not None
 
@@ -1331,8 +1337,8 @@ def other_guard(cfg, back=None):
         return False
     try:
         inv, g = unit_invocation("prox-fan-guard.service"), read_guard()
-        if back is not None and inv == back == g["invocation"] and g.get("emergency"):
-            raise Fault(f"guard emergency: {g['emergency']}")
+        if inv == back:
+            no_emergency(g, back)
         return not (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return True
@@ -1555,8 +1561,8 @@ class Controller:
                 g = read_guard()
             except (OSError, ValueError):
                 pass
-            if self.gen > 1 and g is not None and g.get("invocation") == ginv and g.get("emergency"):  # a return: never an ordinary end, whatever else refuses or was asked for (422)
-                raise Fault(f"guard emergency: {g['emergency']}")
+            if self.gen > 1 and g is not None:  # a return
+                no_emergency(g, ginv)
         if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
             seen = watcher(rest=exc is Refuse)
         now = clock()
@@ -2225,6 +2231,7 @@ def guard_calm(ginv):
     """By its record alone: this guard is healthy, waits for nothing and has seen the machine cool at full speed for long enough."""
     try:
         g = read_guard()
+        no_emergency(g, ginv)
         return good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
     except (OSError, ValueError, KeyError, TypeError):
         return False

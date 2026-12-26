@@ -2991,6 +2991,27 @@ class TestBoost(FakeTime):
         self.assertEqual((rc, len(self.offs)), (pf.EXIT_FAULT, 1))
         self.assertIn("guard emergency: x", rec["reason"])
 
+    def test_an_emergency_that_the_boost_sees_and_a_stop_end_the_run_as_a_fault(self):
+        """Review 55, 426: at its question whether the guard is calm, the last one before a return, and the record cannot be read again."""
+        real, read, asked = pf.guard_calm, pf.read_json, []
+
+        def calm(ginv):
+            self.guard(emergency="x", healthy=False)
+            pf._stop(None, None)
+            asked.append(1)
+            return real(ginv)
+
+        def once(path):
+            if path == pf.GUARD_STATUS and asked:
+                asked.append(1)
+                if len(asked) > 2:
+                    raise OSError("x")
+            return read(path)
+        with mock.patch.multiple(pf, guard_calm=calm, read_json=once):
+            rc, rec = self.go(self.heat, until=900)
+        self.assertEqual((rc, len(self.offs)), (pf.EXIT_FAULT, 1))
+        self.assertIn("guard emergency: x", rec["reason"])
+
     def test_a_return_never_goes_on_from_lost_full_speed(self):
         """Review 45, 379: the override is off, by somebody else, after the reservation."""
         self.hw.ovr, self.hw.temp_c = True, 50

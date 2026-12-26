@@ -319,20 +319,22 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False)", "seen.update(retired=retired(name, env(\"INVOCATION_ID\")))"),
  (P, "return self._whole(self._whole(known, self.said), self.run)", "return self._whole(known, self.said)"),
  (P, "        self._last_word(clock())\n", ""),
- (P, "os.link(tmp, path)", "os.replace(tmp, path)"),
  (P, "            end[0] = of = self._learn(end[0])\n", "            end[0] = of = self._of(end[0][\"invocation\"])\n"),
  (P, "if known[\"gen\"] is None or known[\"gen\"] > last:", "if True:"),
  (P, "if known[\"gen\"] is None or known[\"gen\"] > last:", "if known[\"gen\"] is not None and known[\"gen\"] > last:"),
  (P, "or self.inv == self.heard or", "or"),
  (P, "self.est_at, self.heard = False, inv, inv, at, None, inv", "self.est_at = False, inv, inv, at, None"),
- (P, "(d[\"file\"], create, d[\"file\"],", "(d[\"file\"], pf.write_json_atomic, d[\"file\"],"),
  (P, "self._owe_end(known, now, \"a", "self.est_at = None; self._owe_end(known, now, \"a"),
- (P, "            if f in self.gone:  # looked at", "            if False:  # looked at"),
  (P, "                self.gone.add(d[\"file\"])\n", ""),
  (P, "while enf.capper.crew.busy.get((\"record\",), 0) > 0 and", "while False and"),
  (P, "if ATTENDED or None in (d.get(\"of\") or {}).values():", "if ATTENDED:"),
  (P, "while len(self.kept) > 8:", "while False:"),
- (P, "        if not enf.owed:  # else a later one holds it, and its file\n            settled(enf)\n", "")]
+ (P, "        if not enf.owed:  # else a later one holds it, and its file\n            settled(enf)\n", ""),
+ (P, "(os.replace if over else os.link)(tmp, path)", "os.replace(tmp, path)"),
+ (P, "            if path not in gone:\n", "            if True:\n"),
+ (P, "        with gate or threading.Lock():\n", "        if True:\n"),
+ (P, "        enf.drop(enf.seen)  # at once", "        # at once"),
+ (P, "                if not ATTENDED:\n                    continue\n", "")]
 
 RUNNER = """
 import io, json, sys, unittest
