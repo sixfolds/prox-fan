@@ -216,6 +216,10 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      known by its whole name gets that name afterwards and is not owed again (408). A start is worth another try only when nothing but the heat stands against it (413). The
      10 s at 90 C count by the times of the temperatures, over complete observations without a gap, in the controller and in the evidence alike (412). Whatever keeps the
      units of a session from being listed or read counts as a session that is still there (399).
+   - **Changes of review 51:** the last word of a resting controller that does not say after which start it was is kept with the time it was seen; the record of its run may say
+     it later, and what stays open for 5 s, or until another controller is there, is owed for (408). The first record of a duty never replaces one that is there (416). A start
+     reads the guard's record once for its first decision: one that cannot be read is a refusal and no heat (413). An unusable record of returns ends the authority to return
+     at once, also while it is warm (415).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

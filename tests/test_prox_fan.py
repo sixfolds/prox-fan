@@ -2406,6 +2406,29 @@ class TestAlways(FakeTime):
             pf.Controller(self.hw, dict(self.c0), IDENT).start(again=lambda: self.fail("asked"), guard="GUARDINV")
         self.assertEqual(self.hw.writes(), [])
 
+    def test_a_record_of_the_guard_that_cannot_be_read_is_no_heat(self):
+        """Review 51, 413: whatever the next one says."""
+        for back in (False, True):
+            for bad, kind, why in ((OSError("x"), pf.Refuse, "not running healthy"), ({}, pf.Refuse, "not running healthy"), ({"emergency": "x"}, pf.Fault if back else pf.Refuse, "emergency: x" if back else "not running healthy")):
+                with self.subTest(bad, back=back):
+                    self.guard(healthy=False, pending=False, owes={}, temp_c=95, full_since=1.0)
+                    self.beat()
+                    self.hw = FakeHw(ovr=True, temp=95)
+                    self.authorise()
+                    real, first = pf.read_json, [bad]
+
+                    def once(path):
+                        if path == pf.GUARD_STATUS and first:
+                            v = first.pop()
+                            if isinstance(v, OSError):
+                                raise v
+                            return dict(real(path), **v) if v else {}
+                        return real(path)
+                    kw = {"again": lambda: self.fail("asked"), "guard": "GUARDINV"} if back else {}
+                    with mock.patch.multiple(pf, read_json=once, other_guard=lambda c: False), self.assertRaisesRegex(pf.Refuse if kind is pf.Refuse else pf.Fault, why) as cm:
+                        pf.Controller(self.hw, dict(self.c0), IDENT).start(**kw)
+                    self.assertEqual((type(cm.exception), first, self.hw.writes(), os.path.exists(pf.RESUME_AUTH)), (kind, [], [], True))
+
     def test_control_ends_when_the_watcher_is_silent(self):
         real = self.clock.sleep
 
@@ -2734,6 +2757,30 @@ class TestBoost(FakeTime):
         rc, rec = self.go(self.heat, until=900, each=lambda t: pf.remove(pf.RETURNED) if t > 100 else None)
         self.assertEqual((rc, rec["end"], len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_YIELD, pf.EXIT_YIELD, 1, False))
         self.assertIn("the curve does not return", rec["reason"])
+
+    def test_a_record_of_returns_that_fails_once_ends_it_although_it_is_hot(self):
+        """Review 51, 415: the heat of that moment gives it no second try, by when the record could be read again."""
+        for always in (False, True):
+            with self.subTest(always=always):
+                self.tearDown()
+                self.setUp()
+                os.makedirs(pf.WATCH_RUN)
+                self.c0, real, failed = dict(self.c0, always=always), pf.returns_used, []
+
+                def once(*a):
+                    if not failed:
+                        failed.append(self.clock.t)
+                        self.hw.temp_c = 80
+                        raise OSError("x")
+                    return real(*a)
+
+                def each(t):
+                    pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True})
+                each(0)
+                with mock.patch.object(pf, "returns_used", once):
+                    rc, rec = self.go(self.heat, until=1500, each=each)
+                self.assertEqual((rc, rec["end"], len(self.offs), len(failed), pf.read_json(pf.RETURNED)["returns"], os.path.exists(pf.INHIBIT)), (pf.EXIT_YIELD, pf.EXIT_YIELD, 1, 1, [], False))
+                self.assertIn("record of earlier returns cannot be used", rec["reason"])
 
     def test_changed_settings_end_it(self):
         other = dict(self.c0, curve=[[40, 2000], [70, 4000]])

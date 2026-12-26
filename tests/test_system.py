@@ -344,6 +344,24 @@ def refused(what):
     clear()
 
 
+TEMP, AUTH, RUN_REC = "sys/class/hwmon/hwmon0/temp1_input", "/run/prox-fan/resume-auth", "/run/prox-fan/everyday-run.json"
+
+
+def warmer():
+    """As soon as `fan` has asked systemd for the controller, which reads the temperature itself."""
+    while not os.path.exists(AUTH):
+        time.sleep(0.002)
+    swap(TEMP, "80000")
+
+
+power_on()
+threading.Thread(target=warmer, daemon=True).start()
+ok("warm between the request and the controller's own reading: that refuses", wait(lambda: rj(RUN_REC).get("end") == pf.EXIT_REFUSED, 150) and rj(RUN_REC).get("warm") is True)
+ok("for that alone, at full speed, not inhibited, and the start at boot goes on", wait(lambda: not active("prox-fan"), 30) and full() and get(OVR) == "Enabled" and not inhibited() and active("prox-fan-boot"))
+swap(TEMP, "50000")
+ok("cool again: its next try starts the curve", wait(curve, 150) and not inhibited())
+ok("which stops cleanly", shutdown() == 0 and full() and not inhibited() and not os.path.exists(OPEN))
+
 swap("sys/class/hwmon/hwmon0/temp1_input", "80000")
 power_on()
 said = lambda: sh("journalctl", "--no-pager", "-o", "cat", "-n", "40", "-u", "prox-fan-boot").stdout.rpartition("Starting ")[2]

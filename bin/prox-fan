@@ -1445,10 +1445,16 @@ class Controller:
                 raise Refuse("prox-fan-guard is not running healthy")
             if guard is not None and ginv != guard:
                 raise Refuse("not the prox-fan-guard that this run began with")
-            g = healthy_guard(ginv)
-            if g is not None:
+            try:  # one record, read once, decides: one that cannot be read is no heat, whatever the next one says (413)
+                g = read_json(GUARD_STATUS)
+                good, emergency = good_guard(g, ginv), g["invocation"] == ginv and g["emergency"]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
+            if emergency and again is not None:
+                raise Fault(f"guard emergency: {emergency}")
+            if good:
                 self._follow(g, Fault)  # its records are followed from the first one accepted, by a return from before the heat
-            elif not guard_hot(c, ginv):  # the heat alone waits for the check under the lock, which asks for everything else first
+            elif not only_hot(g, ginv, c):  # the heat alone waits for the check under the lock, which asks for everything else first
                 raise Refuse("prox-fan-guard is not running healthy with these settings")
         self.ginv, back = ginv, again is not None
         warm = self._start_readings(back)
@@ -2184,10 +2190,10 @@ def only_hot(g, inv, cfg):
         return False
 
 
-def guard_hot(cfg=None, inv=None):
+def guard_hot():
     """only_hot() of the guard that runs now."""
     try:
-        cfg, inv = cfg or load_config(), inv or unit_invocation("prox-fan-guard.service")
+        cfg, inv = load_config(), unit_invocation("prox-fan-guard.service")
         return only_hot(read_json(GUARD_STATUS), inv, cfg)  # read after the manager answered
     except (OSError, ValueError):
         return False
@@ -2332,24 +2338,19 @@ class Run:
             if not cool:
                 continue
             rest.waits = None
-            if self.cfg["always"] and self.used_up(rest):
+            try:
+                left = return_wait()
+            except (OSError, ValueError, KeyError, TypeError) as e:  # that is no matter of heat, so the authority to return ends here (415)
+                return f"{why}; the curve does not return: the record of earlier returns cannot be used: {e!r}", EXIT_YIELD
+            if self.cfg["always"] and left > 0:  # waited for at the full speed that is there and without a write; everything else about a return is asked again then
+                rest.again_at, rest.waits = clock() + left, "it returned as often as is allowed in an hour or a day"
+                log(f"boost: {rest.waits}; again in {left / 60:.0f} min")
                 continue
             try:
                 return self.again(why)
             except NotYet as e:
                 log(f"boost: not yet: {e}")
                 rest.later()
-
-    def used_up(self, rest):
-        """With `always` an allowance that is used up is waited for, at the full speed that is there and without a write; everything else about a return is asked again then."""
-        try:
-            left = return_wait()
-        except (OSError, ValueError, KeyError, TypeError):
-            return False  # again() refuses it
-        if left > 0:
-            rest.again_at, rest.waits = clock() + left, "it returned as often as is allowed in an hour or a day"
-            log(f"boost: {rest.waits}; again in {left / 60:.0f} min")
-        return left > 0
 
     def again(self, why):
         """One attempt to take control again, by the authority of the start of this run and by nothing else. None once the curve is back."""

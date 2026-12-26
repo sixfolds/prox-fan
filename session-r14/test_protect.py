@@ -639,10 +639,11 @@ class JudgeTest(Base):
             self.assertEqual((enf.left, pr.duties(), self.ends()), ([], [], [dict(d, of=of)]))
 
     def test_a_return_that_nobody_saw(self):
-        """Review 50, 408: it was over between two looks, and its last word names no start; the controller's own record does, now or later."""
-        for late in (0, 2):
-            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, 0)):
-                with self.subTest(late=late, record=record):
+        """Reviews 50 and 51, 408: it was over between two looks, and its last word names no start; the controller's own record does, now or later, maybe when that word is gone. If
+        nothing does, it was one: owed for by the time of that word, and named when that is known."""
+        for late, gone in ((0, False), (2, False), (2, True), (8, True)):
+            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, None)):
+                with self.subTest(late=late, gone=gone, record=record):
                     self.setUp()
                     self.curve()
                     self.s.valid, self.s.ovr, self.s.rpm = False, True, 5600
@@ -650,11 +651,32 @@ class JudgeTest(Base):
                     self.assertEqual(self.j.rest, True)
                     enf, second = self.enforced()
                     self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
+                    at = self.clock() + 1
                     second(late)
-                    self.assertEqual(self.ends(), [])
+                    self.assertEqual(len(self.ends()), int(late > self.j.OPEN_S))
                     self.s.record = dict(record, invocation=INV)
-                    second(6)
-                    self.assertEqual(([x["of"] for x in self.ends()], enf.left), ([dict(record, invocation=INV)] * n, []))
+                    if gone:
+                        self.s.status = {}
+                    second(8)
+                    of = {"invocation": INV, "nonce": "n", "gen": None} if n is None else dict(record, invocation=INV)
+                    self.assertEqual(([(x["of"], x["since"], x["by"]) for x in self.ends()], enf.left, pr.duties()), ([] if n == 0 and not late > self.j.OPEN_S else [(of, at, at + pr.ANSWER_S)], [], []))
+                    self.assertEqual([x["late"] for f in pr.glob.glob(pr.RUN + "/duty/*-full-end.json") for x in pr.met(f).values()], [False] * len(self.ends()))
+                    self.assertEqual((self.a.trips, self.j.on), ([], False))
+
+    def test_a_return_that_nobody_saw_and_another_controller(self):
+        """Review 51, 408: the end that is still open is owed for as soon as another one is there, whose own ends are its own."""
+        self.curve()
+        self.s.valid, self.s.ovr, self.s.rpm = False, True, 5600
+        self.rests("boost", 1, 5, nonce="n")
+        self.a.owed.clear()
+        self.a.ofs.clear()
+        self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
+        self.s.run(1)
+        at = self.clock()
+        self.s.ctl, self.s.inv, self.s.status = "active", INV2, {}
+        self.s.run(2)
+        self.assertEqual((self.a.owed, self.a.ofs), ([("full", "end", at, at + pr.ANSWER_S)], [{"invocation": INV, "nonce": "n", "gen": None}]))
+        self.assertEqual((self.j.on, self.j.inv, self.j.open), (True, INV2, None))
 
     def test_a_return_that_systemd_already_stops(self):
         """Review 46, 294: whatever comes first, systemd's answer or the record, and whether or not the override was seen off."""
@@ -843,6 +865,29 @@ class EnforcerTest(Base):
         self.run_for(30, rpm=3000)
         self.assertEqual(self.capper.calls[:1], [t + 30])
         self.assertEqual(pr.met(pr.duty_file("full", "x", t)), {"other": self.met("x", "other")})
+
+    def test_the_first_record_of_a_duty_comes_after_its_name(self):
+        """Review 51, 416: it was still on its way to the disk when the name was known; the file keeps the name."""
+        jobs, link, whole, t = [], os.link, {"invocation": INV, "nonce": "n", "gen": 1}, self.clock()
+        self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
+
+        def last(*a):
+            jobs[1][0](*jobs[1][1])
+            link(*a)
+        for by in ("owe", "publish"):
+            with self.subTest(by):
+                e = pr.Enforcer("test", self.fan, self.temp, self.capper)
+                jobs.clear()
+                e.owe("full", by, t, 30, "why", dict(whole, gen=None))
+                if by == "publish":
+                    jobs.clear()
+                    e.publish()
+                e.owe("full", by, t, 30, "why", whole)
+                self.assertEqual(len(jobs), 2)
+                with mock.patch.object(os, "link", last):
+                    jobs[0][0](*jobs[0][1])
+                self.assertEqual(pr.rj(pr.duty_file("full", by, t)), {"kind": "full", "name": by, "since": t, "by": t + 30, "why": "why", "of": whole})
+        self.assertEqual(len(os.listdir(pr.RUN + "/duty")), 2)
 
     def test_without_a_disk(self):
         self.capper.crew.broken = ("record",)

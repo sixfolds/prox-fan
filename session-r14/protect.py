@@ -380,11 +380,21 @@ def duty_file(kind, name, since):
     return f"{RUN}/duty/{int(since * 1000):012d}-{kind}-{name}.json"
 
 
+def create(path, obj):
+    """A new record, whole or not at all, and never over one that is there: that may be a later version, which came while this one waited for the disk (416)."""
+    tmp = f"{path}.{os.urandom(8).hex()}.new"
+    try:
+        pf.write_json_atomic(tmp, obj)
+        os.link(tmp, path)
+    except FileExistsError:
+        pass
+    finally:
+        pf.remove(tmp)
+
+
 def owe(kind, name, since, within, why, of=None):
     """Leave a duty for the protecting processes: each takes it over and answers it itself. `of`: the start of the curve whose end it is."""
-    f = duty_file(kind, name, since)
-    if not os.path.exists(f):
-        pf.write_json_atomic(f, {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of})
+    create(duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of})
 
 
 def duties():
@@ -621,7 +631,7 @@ class Enforcer:
     def publish(self):
         """What is owed here also on the disk, for whoever comes after."""
         for d in self.left:
-            self.capper.crew.send(("record",), lambda d=d: os.path.lexists(d["file"]) or pf.write_json_atomic(d["file"], {k: v for k, v in d.items() if k != "file"}))
+            self.capper.crew.send(("record",), create, d["file"], {k: v for k, v in d.items() if k != "file"})
 
     def _look(self):
         """The disk, in its own thread. What cannot be read changes nothing."""
@@ -708,6 +718,7 @@ class Enforcer:
 class Judge:
     """Everything concluded from observations it is given (so it can be tested). `act` has trip(key, reason, since), stop(reason),
     owe(...) and product_capped(why)."""
+    OPEN_S = 5    # so long an end that does not say after which start it was may still turn out to be one that was owed for already
     AGAIN_S = 60  # a fault that stays is a trip again after this; one that went and came back is one at once
 
     def __init__(self, act, now):
@@ -721,6 +732,7 @@ class Judge:
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.run = {}             # the controller's record of its run, read after the one of this round
         self.nameless = None      # (what is known of it, when, why) of the last end whose start is not known by its whole name yet
+        self.open = None          # (what is known of it, when, the last start that was seen) of a last word that may be about a start that nobody saw
         self.nonce, self.said = None, {}  # of the last such start; the controller's record of this round
         self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
         self.est_at = None        # full speed established since control ended, and not lost again
@@ -741,8 +753,8 @@ class Judge:
         self.took = self.dis_at
         self.guard_at = max(self.guard_at, at)
 
-    def _ended(self, inv, at, why):
-        of = self._of(inv)
+    def _ended(self, inv, at, why, of=None):
+        of = of or self._of(inv)
         self.on, self.inv, self.ended_inv, self.off_since, self.est_at = False, inv, inv, at, None
         self.valid_at = self.exp = self.short = self.took = self.under = None
         self.nameless = (of, at, why) if None in of.values() else None
@@ -751,16 +763,42 @@ class Judge:
     def _name(self):
         """The record that says which start it was may come later than its end: it is bound to the duty that there is (408)."""
         known, at, why = self.nameless
-        of = self._of(known["invocation"], known)
+        of = self._learn(known)
+        self.nameless = (of, at, why)
         if None not in of.values():
             self.nameless = None
             self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
 
-    def _of(self, inv, known=None):
-        """Which start of the curve it was: as followed, or as the record of this round says if it was never seen running, after what is `known` of it already; what that does not know,
-        by the controller's own record of its run, which is written before the override goes off (408)."""
-        followed = {"invocation": inv, "nonce": self.nonce, "gen": self.gen}
-        return self._whole(self._whole(known or {"invocation": inv}, self.said if self.gen is None or inv != self.inv else followed), self.run)
+    def _last_word(self, now):
+        """The last word of a controller that rested, if it does not say after which start: that may have been one that nobody saw. It counts from when it was seen, also if the record of
+        its run says only later which one it was, and although the word itself is gone by then. What stays open for OPEN_S, or until another controller is there, was one (408)."""
+        s = self.said
+        if (self.open is None and self.on is False and self.gen is not None and s.get("mode") == "stopped" and s.get("invocation") == self.inv
+                and s.get("gen") is None and s.get("nonce") in (None, self.nonce)):
+            self.open = ({"invocation": self.inv, "nonce": self.nonce, "gen": None}, now, self.gen)
+        if self.open is None:
+            return
+        known, at, last = self.open
+        mine, known, why = known["invocation"] == self.inv, self._learn(known), "a return that was over when it was first seen"
+        self.open, gen = (known, at, last), known["gen"] if pf.is_num(known["gen"]) else None
+        if gen is None and mine and now - at < self.OPEN_S:
+            return
+        self.open = None
+        if gen is not None and gen <= last:
+            return  # that one is owed for already
+        if mine and self.on is False:
+            self.gen = gen
+            self._ended(self.inv, at, why, known)
+        else:
+            self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", known)
+
+    def _of(self, inv):
+        """Which start of the curve it was: as followed, or as the records say if it was never seen running (408)."""
+        return self._learn({"invocation": inv, "nonce": self.nonce, "gen": self.gen} if self.gen is not None and inv == self.inv else {"invocation": inv})
+
+    def _learn(self, known):
+        """What is `known` of a start, and what is not by the record of this round or by the controller's own of its run, which is written before the override goes off (408)."""
+        return self._whole(self._whole(known, self.said), self.run)
 
     def _whole(self, s, r):
         """The start that `s` names, with what only `r` knows of it, if that is about the same invocation and contradicts nothing."""
@@ -897,10 +935,13 @@ class Judge:
         self.run = o.get("run") or {}
         if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is, but maybe not its last start (408)
             s = dict(s, invocation=s.get("by"))
+            if s["invocation"] == self.inv and self.gen is not None and s.get("nonce") is None:
+                s["nonce"] = self.nonce  # all starts of one controller have the same, and this one was followed
             s.update(self._whole(s, self.run))
         self.said = s
         if self.nameless is not None:
             self._name()
+        self._last_word(clock())
         self._boost(s, clock())  # before systemd's answer: a start that is new here explains why the override is off
         for t0, at, v in o["mgr"]:
             if v is not None:

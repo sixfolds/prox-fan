@@ -312,15 +312,24 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and {d", "{d"),
  (P, "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who", "if False else who"),
  (P, "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who", "if r.get(\"invocation\") == who[\"invocation\"] else who"),
- (P, "else followed), self.run)", "else followed), {})"),
- (P, "self._whole(known or {\"invocation\": inv}, ", "self._whole({\"invocation\": inv}, "),
  (P, " or self.kept.get(f)", ""),
  (P, "s.update(self._whole(s, self.run))", "pass"),
  (P, "\"retired\" in seen or clock() >= now + 2", "\"retired\" in seen"),
  (P, "        if not open_ and seen.get(\"retired\"):\n", "        if False:\n"),
  (P, "        enf.publish()\n", ""),
  (P, "crew.send((\"relief\",), lambda: seen.update(reserve=rj(f\"{RUN}/reserve.json\")), most=1, here=False)", "seen.update(reserve=rj(f\"{RUN}/reserve.json\"))"),
- (P, "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False)", "seen.update(retired=retired(name, env(\"INVOCATION_ID\")))")]
+ (P, "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False)", "seen.update(retired=retired(name, env(\"INVOCATION_ID\")))"),
+ (P, "return self._whole(self._whole(known, self.said), self.run)", "return self._whole(known, self.said)"),
+ (P, "        of = self._learn(known)\n", "        of = self._of(known[\"invocation\"])\n"),
+ (P, "if gen is None and mine and now - at < self.OPEN_S:", "if gen is None and mine:"),
+ (P, "if gen is None and mine and now - at < self.OPEN_S:", "if gen is None and now - at < self.OPEN_S:"),
+ (P, "if gen is not None and gen <= last:", "if False:"),
+ (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, now, why, known)"),
+ (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, at, why)"),
+ (P, "        self._last_word(clock())\n", ""),
+ (P, "                s[\"nonce\"] = self.nonce  #", "                str(self.nonce)  #"),
+ (P, "os.link(tmp, path)", "os.replace(tmp, path)"),
+ (P, "((\"record\",), create, d[\"file\"],", "((\"record\",), pf.write_json_atomic, d[\"file\"],")]
 
 RUNNER = """
 import io, json, sys, unittest
