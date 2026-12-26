@@ -981,13 +981,7 @@
  "os.link(tmp, path) -> os.replace(tmp, path)": [
   "test_the_first_record_of_a_duty_comes_after_its_name"
  ],
- "((\"record\",), create, d[\"file\"], -> ((\"record\",), pf.write_json_atomic, d[\"file\"],": [
-  "test_the_first_record_of_a_duty_comes_after_its_name"
- ],
  "            end[0] = of = self._learn(end[0])\n ->             end[0] = of = self._of(end[0][\"invocation\"])\n": [
-  "test_a_return_that_nobody_saw"
- ],
- "if of[\"gen\"] <= end[3]: -> if False:": [
   "test_a_return_that_nobody_saw"
  ],
  "if known[\"gen\"] is None or known[\"gen\"] > last: -> if True:": [
@@ -997,18 +991,30 @@
   "test_an_end_without_its_name_goes_to_the_reserve_at_once"
  ],
  "or self.inv == self.heard or -> or": [
-  "test_a_return_that_nobody_saw"
- ],
- "known, last)\n -> known)\n": [
-  "test_a_return_that_nobody_saw"
- ],
- "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied() ->         self.copied()": [
-  "test_a_return_that_nobody_saw"
- ],
- "        self.capper.crew.send((\"record\",), pf.remove, f)\n        self.copied() ->         self.capper.crew.send((\"record\",), pf.remove, f)": [
-  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+  "test_the_last_word_after_an_end_that_was_seen"
  ],
  "self.est_at, self.heard = False, inv, inv, at, None, inv -> self.est_at = False, inv, inv, at, None": [
   "test_the_last_word_after_an_end_that_was_seen"
+ ],
+ "(d[\"file\"], create, d[\"file\"], -> (d[\"file\"], pf.write_json_atomic, d[\"file\"],": [
+  "test_the_first_record_of_a_duty_comes_after_its_name"
+ ],
+ "self._owe_end(known, now, \"a -> self.est_at = None; self._owe_end(known, now, \"a": [
+  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+ ],
+ "            if f in self.gone:  # looked at ->             if False:  # looked at": [
+  "test_a_write_that_comes_after_the_answer_leaves_nothing"
+ ],
+ "                self.gone.add(d[\"file\"])\n -> ": [
+  "test_a_write_that_comes_after_the_answer_leaves_nothing"
+ ],
+ "while enf.capper.crew.busy.get((\"record\",), 0) > 0 and -> while False and": [
+  "test_a_write_that_comes_after_the_answer_leaves_nothing"
+ ],
+ "if ATTENDED or None in (d.get(\"of\") or {}).values(): -> if ATTENDED:": [
+  "test_a_name_after_the_answer_in_permanent_use"
+ ],
+ "while len(self.kept) > 8: -> while False:": [
+  "test_what_is_kept_for_a_name_has_an_end"
  ]
 }

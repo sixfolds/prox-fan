@@ -610,7 +610,7 @@ class JudgeTest(Base):
         """Its duties go to a real Enforcer, which reads what the machine of this test shows; one second of both."""
         fan = collections.deque()
         enf = pr.Enforcer("watcher", fan, collections.deque(), FakeCapper())
-        self.a.owe, self.a.owing, self.a.withdraw = enf.owe, enf.owing, enf.withdraw
+        self.a.owe, self.a.owing = enf.owe, enf.owing
 
         def second(n=1):
             for _ in range(n):
@@ -648,10 +648,10 @@ class JudgeTest(Base):
         return self.enforced()
 
     def test_a_return_that_nobody_saw(self):
-        """Reviews 50 to 52, 408: it was over between two looks, and its last word names no start. It is owed for at once, by the time of that word; the controller's own record says now or
-        later which one it was, maybe when that word is gone or another controller is there. If it was the one before, nothing more is owed, also when that record cannot be read again."""
+        """Reviews 50 to 53, 408: it was over between two looks, and its last word names no start. It is owed for at once, by the time of that word; the controller's own record says now or
+        later which one it was, maybe when that word is gone or another controller is there. If it was the one before, that is one more proof of its end, and nothing is owed again, also when that record cannot be read any more."""
         for late, then in ((0, "same"), (2, "same"), (2, "gone"), (8, "gone"), (2, "another"), (8, "another")):
-            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, None)):
+            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 1 if late else 0), ({"nonce": "other", "gen": 2}, None)):
                 with self.subTest(late=late, then=then, record=record):
                     enf, second = self.rested()
                     open_ = {"invocation": INV, "nonce": "n", "gen": None}
@@ -677,8 +677,32 @@ class JudgeTest(Base):
                     if then != "another":  # that one reports nothing here
                         self.assertEqual(self.a.trips, [])
 
+    def test_a_name_after_the_answer_in_permanent_use(self):
+        """Review 53, 408: no file is kept there, but the journal binds the name to that duty and its answer, once, and nothing is owed again."""
+        for then in ("same", "another"):
+            for gen in (1, 2):
+                with self.subTest(then=then, gen=gen), mock.patch.object(pr, "ATTENDED", False):
+                    enf, second = self.rested()
+                    self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
+                    second(1)
+                    at = self.clock()
+                    self.assertEqual([(d["since"], d["by"]) for d in enf.left], [(at, at + pr.ANSWER_S)])
+                    if then == "another":
+                        self.s.ctl, self.s.inv, self.s.status = "active", INV2, {}
+                    second(7)
+                    self.assertEqual((enf.left, os.listdir(pr.RUN + "/duty")), ([], []))
+                    pr.log.reset_mock()
+                    self.s.record = {"invocation": INV, "nonce": "n", "gen": gen}
+                    second(3)
+                    said = [c.args[0] for c in pr.log.call_args_list if c.args[0].startswith("NAMED ")]
+                    self.assertEqual(len(said), 1)
+                    self.assertEqual(json.loads(said[0][said[0].rindex("{"):]), self.s.record)
+                    self.assertIn(f"{os.path.basename(pr.duty_file('full', 'end', at))}, since {at:.1f}, by {at + pr.ANSWER_S:.1f}, answer {{'how': ", said[0])
+                    self.assertIn("'late': False", said[0])
+                    self.assertEqual((enf.left, os.listdir(pr.RUN + "/duty")), ([], []))
+
     def test_an_end_without_its_name_goes_to_the_reserve_at_once(self):
-        """Review 52, 418: with its own deadline, whatever becomes of this process; and it is taken back there as well."""
+        """Reviews 52 and 53, 418 and 420: with its own deadline, whatever becomes of this process and whatever its name turns out to be; and lost full speed is seen as ever."""
         enf, second = self.rested()
         told = []
         enf.copied = lambda: told.append([(d["since"], d["by"]) for d in enf.left])
@@ -686,10 +710,14 @@ class JudgeTest(Base):
         second(1)
         t = self.clock()
         self.assertEqual(told, [[(t, t + pr.ANSWER_S)]])
+        second(19)
+        self.assertIn("full-lost", str(self.a.trips))
         self.s.record = {"invocation": INV, "nonce": "n", "gen": 1}
-        second(1)
-        self.assertEqual((told[1:2], self.ends()), ([[]], []))
-        self.assertEqual([(d["name"], d["since"]) for d in enf.left], [("again", t + 1)])  # the fan is slow here, and that is owed for by itself
+        second(9)
+        self.assertEqual([(d["of"], d["since"], d["by"]) for d in enf.left if d["name"] == "end"], [(self.s.record, t, t + pr.ANSWER_S)])
+        self.assertEqual(enf.capper.calls, [])
+        second(2)
+        self.assertEqual(enf.capper.calls[:1], [t + pr.ANSWER_S])
 
     def test_the_last_word_after_an_end_that_was_seen(self):
         """It says nothing new, although it names no start."""
@@ -913,6 +941,56 @@ class EnforcerTest(Base):
                     jobs[0][0](*jobs[0][1])
                 self.assertEqual(pr.rj(pr.duty_file("full", by, t)), {"kind": "full", "name": by, "since": t, "by": t + 30, "why": "why", "of": whole})
         self.assertEqual(len(os.listdir(pr.RUN + "/duty")), 2)
+
+    def test_a_write_that_comes_after_the_answer_leaves_nothing(self):
+        """Review 53, 421: in permanent use, whatever was still on its way to the disk, and also at the retirement."""
+        jobs, link, t = [], os.link, self.clock()
+        self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
+
+        def last(*a):
+            jobs[-1][0](*jobs[-1][1])
+            link(*a)
+
+        def nap(s):
+            fn, a = jobs.pop()
+            fn(*a)
+            self.capper.crew.busy = {}
+        with mock.patch.object(pr, "ATTENDED", False):
+            for by in ("owe", "publish", "name"):
+                for before in (False, True):
+                    with self.subTest(by, before=before):
+                        jobs.clear()
+                        e = pr.Enforcer("test", self.fan, self.temp, self.capper)
+                        e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": None})
+                        if by == "publish":
+                            e.publish()
+                        elif by == "name":
+                            e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": 1})
+                        e._met(e.left[0], "by itself", False)
+                        if before:
+                            jobs.insert(0, jobs.pop())
+                            for fn, a in jobs:
+                                fn(*a)
+                        else:
+                            with mock.patch.object(os, "link", last):
+                                jobs[0][0](*jobs[0][1])
+                        self.assertEqual((os.listdir(pr.RUN + "/duty"), e.left), ([], []))
+            jobs.clear()
+            e = pr.Enforcer("test", self.fan, self.temp, self.capper)
+            e.owe("full", "last", t, 30, "why")
+            self.capper.crew.busy = {("record",): 1}
+            with mock.patch.object(pr, "sleep", nap):
+                pr.settled(e)
+            self.assertEqual((jobs, os.listdir(pr.RUN + "/duty")), ([], []))
+
+    def test_what_is_kept_for_a_name_has_an_end(self):
+        """Review 53, 408: in permanent use the last eight."""
+        with mock.patch.object(pr, "ATTENDED", False):
+            for k in range(10):
+                self.e.owe("full", f"end{k}", self.clock(), 30, "why", {"invocation": INV, "nonce": "n", "gen": None})
+            self.e.owe("full", "whole", self.clock(), 30, "why", {"invocation": INV, "nonce": "n", "gen": 1})
+            self.run_for(5)
+        self.assertEqual((self.e.left, [d["name"] for d in self.e.kept.values()]), ([], [f"end{k}" for k in range(2, 10)]))
 
     def test_without_a_disk(self):
         self.capper.crew.broken = ("record",)

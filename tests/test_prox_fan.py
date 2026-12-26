@@ -2956,6 +2956,39 @@ class TestBoost(FakeTime):
             pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="OTHER")
         self.assertEqual(self.hw.writes(), [])
 
+    def test_an_emergency_of_the_guard_during_a_return_is_a_fault(self):
+        """Review 53, 422: whichever look sees it first, and whatever was asked for meanwhile."""
+        real, self.hw.ovr, self.hw.temp_c = pf.read_json, True, 50
+        self.addCleanup(pf._stop_asked.clear)
+        for cancel in (False, True):
+            for n in range(1, 7):
+                with self.subTest(n, cancel=cancel):
+                    pf._stop_asked.clear()
+                    self.guard()
+                    reads = []
+
+                    def read(path):
+                        if path == pf.GUARD_STATUS:
+                            reads.append(path)
+                            if len(reads) == n:
+                                self.guard(emergency="x", healthy=False)
+                                if cancel:
+                                    pf._stop_asked.append(True)
+                        return real(path)
+                    with mock.patch.object(pf, "read_json", read), self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
+                        pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="GUARDINV")
+                    self.assertEqual((len(reads), self.hw.writes()), (n, []))
+
+    def test_an_emergency_and_a_stop_during_a_return_end_the_run_as_a_fault(self):
+        """Review 53, 422."""
+        def both(*a):
+            self.guard(emergency="x", healthy=False)
+            pf._stop(None, None)
+        with mock.patch.object(pf, "guard_admits", both):
+            rc, rec = self.go(self.heat, until=900)
+        self.assertEqual((rc, len(self.offs)), (pf.EXIT_FAULT, 1))
+        self.assertIn("guard emergency: x", rec["reason"])
+
     def test_a_return_never_goes_on_from_lost_full_speed(self):
         """Review 45, 379: the override is off, by somebody else, after the reservation."""
         self.hw.ovr, self.hw.temp_c = True, 50

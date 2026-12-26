@@ -1552,6 +1552,8 @@ class Controller:
                 g = read_guard()
             except (OSError, ValueError):
                 pass
+            if self.gen > 1 and g is not None and g.get("invocation") == ginv and g.get("emergency"):  # a return: never an ordinary end, whatever else refuses or was asked for (422)
+                raise Fault(f"guard emergency: {g['emergency']}")
         if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
             seen = watcher(rest=exc is Refuse)
         now = clock()

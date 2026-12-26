@@ -221,6 +221,10 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      (408). The first record of a duty never replaces one that is there (416). A start reads the guard's record once for its first decision: one that cannot be read, or is of
      other settings, is a refusal and no heat (413). An unusable record of returns ends the authority to return at once, also while it is warm (415). The nonce of a run is the one
      that was used up under the lock (417). A cycle that a failed write made invalid begins the 10 s at 90 C anew (419).
+   - **Changes of review 53:** no duty is ever withdrawn, which replaces the withdrawal above: an end that turns out to be the one owed for before is one more proof of it, by its own
+     deadline, and the full speed that was established goes on being watched meanwhile (420). In permanent use a duty that was answered leaves no file, whatever was still on its way to
+     the disk (421); the last eight answers whose start is not known yet are kept in memory, and the journal says the name, the duty and its answer when it is known (408). An emergency of
+     the guard at any look during a return is a fault, whatever else refuses or was asked for (422).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

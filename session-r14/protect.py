@@ -591,7 +591,8 @@ class Enforcer:
         self.me, self.fan_q, self.temp_q, self.capper = me, fan_q, temp_q, capper
         self.proof, self.cooler, self.beat, self.lock = Proof(), Cooler(), clock(), threading.Lock()
         self.owed, self.seen = {}, set()
-        self.kept = {}                      # the duties of a session that were answered, for a name that comes later (408)
+        self.kept = {}                      # the duties that were answered, for a name that comes later: all of a session, else the last eight without one (408)
+        self.gone = set()                   # those that need no file any more
         self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
@@ -611,23 +612,27 @@ class Enforcer:
             mine = self.owed.get(f) or self.kept.get(f)
             if mine is not None and mine.get("of") != of:  # whose end it is came to light later: the same duty, by the same deadline, answered or not (408)
                 mine["of"] = of
-                self.capper.crew.send(("record",), pf.write_json_atomic, f, {k: v for k, v in mine.items() if k != "file"})
+                log(f"NAMED {os.path.basename(f)}, since {mine['since']:.1f}, by {mine['by']:.1f}, answer {mine.get('answer')}: {json.dumps(of)}")
+                self._record(f, pf.write_json_atomic, f, {k: v for k, v in mine.items() if k not in ("file", "answer")})
             if f in self.seen or any((x["kind"], x["name"], x.get("of")) == (kind, name, of) and x["by"] <= d["by"] for x in self.owed.values()):
                 return
             self.seen.add(f)
             self.owed[f] = dict(d, file=f)
         log(f"OWED {kind} by {d['by']:.1f}: {why}")
-        self.capper.crew.send(("record",), owe, kind, name, since, within, why, of)
+        self._record(f, owe, kind, name, since, within, why, of)
         self.copied()
 
-    def withdraw(self, kind, name, since):
-        """A duty that turned out to be another one that there is already: it is gone, answered or not. `seen` keeps it from coming back from the disk."""
-        f = duty_file(kind, name, since)
-        with self.lock:
-            self.owed.pop(f, None)
-        log(f"WITHDRAWN {kind} {name}: it was the one before")
-        self.capper.crew.send(("record",), pf.remove, f)
-        self.copied()
+    def _record(self, f, fn, *args):
+        self.capper.crew.send(("record",), self._write, f, fn, *args)
+
+    def _write(self, f, fn, *args):
+        """In a worker, which may be held up for any time: a duty that needs no file any more leaves none, whatever was still on its way (421)."""
+        try:
+            if f not in self.gone:
+                fn(*args)
+        finally:
+            if f in self.gone:  # looked at after the write, and set before the removal: one of the two sees the other
+                pf.remove(f)
 
     def adopt(self, duties_):
         """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, from now on."""
@@ -640,7 +645,7 @@ class Enforcer:
     def publish(self):
         """What is owed here also on the disk, for whoever comes after."""
         for d in self.left:
-            self.capper.crew.send(("record",), create, d["file"], {k: v for k, v in d.items() if k != "file"})
+            self._record(d["file"], create, d["file"], {k: v for k, v in d.items() if k != "file"})
 
     def _look(self):
         """The disk, in its own thread. What cannot be read changes nothing."""
@@ -682,11 +687,15 @@ class Enforcer:
     def _met(self, d, how, late):
         with self.lock:
             self.owed.pop(d["file"], None)
-            if ATTENDED:
-                self.kept[d["file"]] = d
+            if ATTENDED or None in (d.get("of") or {}).values():
+                self.kept[d["file"]] = dict(d, answer={"how": how, "at": clock(), "late": late})
+            if not ATTENDED:  # for months, and nobody else reads them
+                self.gone.add(d["file"])
+                while len(self.kept) > 8:
+                    self.kept.pop(next(iter(self.kept)))
         log(f"MET {d['kind']} {d['name']}: {how}")
-        if not ATTENDED:  # for months, and nobody else reads them; what a write still under way leaves behind is gone at the next start
-            self.capper.crew.send(("record",), pf.remove, d["file"])
+        if not ATTENDED:
+            self._record(d["file"], pf.remove, d["file"])
             return
         self.capper.crew.send(("record",), pf.write_json_atomic, f"{d['file'][:-5]}.{self.me.replace(' ', '-')}.met", {"how": how, "at": clock(), "late": late})
 
@@ -739,7 +748,7 @@ class Judge:
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.run = {}             # the controller's record of its run, read after the one of this round
-        self.nameless = collections.deque(maxlen=8)  # [what is known of it, when, why, the last start seen before it] of each end whose start is not known by its whole name yet
+        self.nameless = collections.deque(maxlen=8)  # [what is known of it, when, why] of each end whose start is not known by its whole name yet
         self.heard = None         # the controller whose last end is owed for: only one that rests may have had another since
         self.nonce, self.said = None, {}  # of the last such start; the controller's record of this round
         self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
@@ -761,12 +770,15 @@ class Judge:
         self.took = self.dis_at
         self.guard_at = max(self.guard_at, at)
 
-    def _ended(self, inv, at, why, of=None, last=0):
-        of = of or self._of(inv)
+    def _ended(self, inv, at, why):
+        of = self._of(inv)
         self.on, self.inv, self.ended_inv, self.off_since, self.est_at, self.heard = False, inv, inv, at, None, inv
         self.valid_at = self.exp = self.short = self.took = self.under = None
+        self._owe_end(of, at, why)
+
+    def _owe_end(self, of, at, why):
         if None in of.values():
-            self.nameless.append([of, at, why, last])
+            self.nameless.append([of, at, why])
         self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
 
     def _name(self):
@@ -775,14 +787,11 @@ class Judge:
             end[0] = of = self._learn(end[0])
             if None not in of.values():
                 self.nameless.remove(end)
-                if of["gen"] <= end[3]:  # it was no other than the one before
-                    self.act.withdraw("full", "end", end[1])
-                else:
-                    self.act.owe("full", "end", end[1], ANSWER_S, f"curve control ended ({end[2]})", of)
+                self.act.owe("full", "end", end[1], ANSWER_S, f"curve control ended ({end[2]})", of)
 
     def _last_word(self, now):
-        """The last word of a controller that rested, if it does not say after which start: that may have been one that nobody saw, so it is owed for at once, and withdrawn if the
-        record of its run says later that it was the one that is owed for already (408, 418)."""
+        """The last word of a controller that rested, if it does not say after which start: that may have been one that nobody saw, so full speed is owed for at once (408, 418). If it
+        was the one that is owed for already, this is one more proof of it, by its own deadline: nothing is taken back (420, 421). The full speed that was established goes on being watched."""
         s = self.said
         if (self.on is not False or self.gen is None or self.inv == self.heard or s.get("mode") != "stopped" or s.get("invocation") != self.inv
                 or s.get("gen") is not None or s.get("nonce") not in (None, self.nonce)):
@@ -791,7 +800,7 @@ class Judge:
         known = self._learn({"invocation": self.inv, "nonce": self.nonce, "gen": None})
         if known["gen"] is None or known["gen"] > last:
             self.gen = known["gen"]
-            self._ended(self.inv, now, "a return that was over when it was first seen", known, last)
+            self._owe_end(known, now, "a return that was over when it was first seen")
 
     def _of(self, inv):
         """Which start of the curve it was: as followed, or as the records say if it was never seen running (408)."""
@@ -1092,8 +1101,8 @@ class Act:
     another from its turn."""
     ABORT_S = 180
 
-    def __init__(self, me, crew, owe, owing=None, withdraw=None):
-        self.me, self.crew, self.owe, self.owing, self.withdraw = me, crew, owe, owing, withdraw
+    def __init__(self, me, crew, owe, owing=None):
+        self.me, self.crew, self.owe, self.owing = me, crew, owe, owing
         self.want, self.aborting, self.aborted, self.halt, self.lock = None, False, None, None, threading.Lock()
         self.by = f"s14 {me}" if ATTENDED else me
 
@@ -1171,7 +1180,7 @@ class Monitor:
                     "crit": Sampler(critical, 2, on), "vm": Sampler(guest, 5, on), "host": Sampler(host, 2, on)}
         self.qs = {k: s.subscribe() for k, s in self.src.items()}
         self.enf = Enforcer(me, self.src["fan"].subscribe(), self.src["temp"].subscribe(), Capper(self.crew))
-        self.act = Act(me, self.crew, self.enf.owe, self.enf.owing, self.enf.withdraw)
+        self.act = Act(me, self.crew, self.enf.owe, self.enf.owing)
         self.crit, self.ask_at, self.logged, self.reserve = None, None, (None, 0), None
 
     def start(self):
@@ -1366,6 +1375,10 @@ def watch():
 def settled(enf):
     """The permanent watcher or its stop hook ends and owes nothing: what a late write left of a duty that it answered is no duty of the next one."""
     if not ATTENDED:
+        enf.gone.update(enf.seen)
+        end = clock() + 5
+        while enf.capper.crew.busy.get(("record",), 0) > 0 and clock() < end:  # what is still on its way sees that too
+            sleep(0.1)
         for f in enf.seen:
             pf.remove(f)
 
