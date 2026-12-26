@@ -201,6 +201,8 @@ class JudgementTest(StepsBase):
         for k in (dict(invocation=INV), dict(policy="q"), dict(yield_request=False), dict(mono=-2.0)):
             self.assertIsNone(T(guard, [60.0], 60.0, guard_asked=dict(asked, **k)), k)
         self.assertIsNone(T(guard, [60.0], 60.0))
+        self.assertIsNone(T(guard, [60.0], 60.0, guard_asked=asked, cycle_seq=2))  # a cycle before it is missing
+        self.assertIsNone(T(guard, [60.0], 60.0, end=9.0, guard_asked=dict(asked, mono=8.5)))  # a gap before it
         self.assertIsNone(T("stopped", [90.0] * 60, 90.0))
 
     def test_gaps(self):

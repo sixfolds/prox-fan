@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    sys.exit("runs on GitHub Actions only: it repeats the whole test set for every fault")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 P, S = "protect.py", "steps.py"
 TOTAL = json.load(open(f"{ROOT}/session-r14/totals.json"))["session"]
