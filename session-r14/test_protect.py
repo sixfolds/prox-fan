@@ -1760,8 +1760,8 @@ class PostTest(Base):
                     if hook:
                         pr.pf.write_json_atomic(pr.RUN + "/watch.hb", {"invocation": INV, "mono": t, "judged": judged})
                     pr.post("watch") if hook else self.reserve(judged=judged)
-                    first = next(x for x in self.did if not isinstance(x, str)) - t
-                    self.assertTrue(by <= first <= by + 1, first)
+                    caps = [x - t for x in self.did if not isinstance(x, str)]
+                    self.assertTrue(caps and by <= caps[0] <= by + 1, caps)
 
     def test_damage_in_the_pipe(self):
         """Review 56, 430."""
@@ -1770,6 +1770,7 @@ class PostTest(Base):
         none, self.rpm = pr.RUN + "/duty/unreadable.json", 5600
         dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none, none, none, d["file"]])
         self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), d]), 0)
+        self.assertEqual([x for x in self.did if isinstance(x, str)], [])
         self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
 
     def test_no_reserve_without_every_thread(self):
