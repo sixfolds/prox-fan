@@ -982,6 +982,22 @@ class EnforcerTest(Base):
                     if late is None:
                         self.assertEqual(self.e.left, [])
 
+    def test_an_old_file_that_is_found_during_control(self):
+        """Review 56, 436: the scan came late; full speed was there after that duty began, and nothing needs it now. What began later needs new readings."""
+        with mock.patch.object(pr, "ATTENDED", False):
+            pr.owe("full", "old", self.clock() - 60, 30, "why")
+            self.capper.crew.broken = ("store",)
+            self.run_for(5)
+            self.assertIs(self.e.scanned, False)
+            self.run_for(5, rpm=2000, on=False)
+            self.capper.crew.broken = ()
+            self.run_for(20, rpm=2000, on=False)
+            self.assertEqual((self.e.scanned, self.e.left, self.capper.calls, os.listdir(pr.RUN + "/duty")), (True, [], [], []))
+            t = self.clock()
+            pr.owe("full", "new", t - 22, 30, "why")
+            self.run_for(20, rpm=2000, on=False)
+            self.assertEqual(self.capper.calls[:1], [t + 8])
+
     def test_a_damaged_duty_holds_up_no_other(self):
         """Review 56, 430: it parses, but is none."""
         t = self.clock()
@@ -1764,12 +1780,13 @@ class PostTest(Base):
                     self.assertTrue(caps and by <= caps[0] <= by + 1, caps)
 
     def test_damage_in_the_pipe(self):
-        """Review 56, 430."""
+        """Reviews 56 and 57, 430 and 437."""
         t = self.clock()
         d = {"kind": "full", "name": "start", "since": t - 1, "by": t + 29, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 1)}
         none, self.rpm = pr.RUN + "/duty/unreadable.json", 5600
-        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none, none, none, d["file"]])
-        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), d]), 0)
+        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none] * 7 + [d["file"], none])
+        at = pr.RUN + "/duty/"
+        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), dict(d, file=at), dict(d, file=at + ".json"), dict(d, file=at + "x"), dict(d, file=at + "\0.json"), d, dict(d, by=t + 900)]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])
         self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
 
@@ -1947,6 +1964,29 @@ class MonitorTest(Base):
             self.fan = 5600
             self.run_all(15, watch)
             self.assertTrue(pr.retired("watch", INV))  # what had tripped is over and inhibits by itself
+
+    def test_what_was_seen_and_not_concluded_yet_is_told(self):
+        """Review 57, 434 and 436: Disabled, while systemd's answer is still to come; and nothing is owed only once the disk was read."""
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None):
+            w, watch = self.process(pr.watch, INV)
+            w.crew.broken = ("store",)
+            self.run_all(20, watch)
+            owed = lambda: pr.rj(pr.RUN + "/watch.hb")["owed"]
+            self.assertEqual((owed(), w.enf.left), (None, []))
+            w.crew.broken = ()
+            self.run_all(3, watch)
+            self.assertEqual(owed(), 0)
+            units, t = self.units, self.clock()
+
+            def silent():
+                raise OSError("no answer yet")
+            self.units, self.ovr = silent, False
+            self.run_all(5, watch)
+            self.assertEqual((pr.rj(pr.RUN + "/watch.hb")["judged"], Helper.told["judged"], self.acts), (t + 1, t + 1, []))
+            self.units = units
+            self.run_all(3, watch)
+            self.assertEqual([a[1] for a in self.acts], ["full speed lost: FanCtrlOvrd Disabled"])
+            self.assertEqual(pr.rj(pr.RUN + "/watch.hb")["judged"], self.clock())
 
     def test_the_reserve_is_told_every_duty(self):
         """Review 49, 410: whatever the disk does; and it counts as there only while it answers for all of it."""

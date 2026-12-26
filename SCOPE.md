@@ -235,6 +235,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      answered duty that comes back is removed again. The end of a watcher counts from its last complete round of judgement, which its reserve and its heartbeat know (427). A damaged duty,
      from a file or the pipe, is an unreadable one, due at once, and holds up no other (430). An emergency in any record of the expected guard counts, whatever else is wrong with it (431).
      Every age before a start is judged after the last lookup (432). A return asks the guard again after its reservation, and once more at the very end (433).
+   - **Changes of review 57:** what the watcher tells its reserve counts from the first reading of a loss that it has not concluded yet (434). Heat that the guard reports after the
+     reservation of a return hides no other refusal (435). The watcher is ready only once it has read what others left on the disk, and an old duty that is found later is answered by the full
+     speed that this process has seen since that duty began (436). Each duty in the pipe names one file, and no other duty does (437).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

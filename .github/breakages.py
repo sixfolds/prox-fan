@@ -343,7 +343,16 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "((d[\"file\"], self._taken(d)) for d in duties_)", "((d[\"file\"], d) for d in duties_)"),
  (P, "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and ", "if ("),
  (P, "    except (*ERR, AttributeError, OverflowError):", "    except ERR:"),
- (P, "good = isinstance(f, str) and os.path.dirname(f) == f\"{RUN}/duty\"", "good = isinstance(f, str)")]
+ (P, "name != \".json\" and f.isprintable() and f not in used", "f.isprintable() and f not in used"),
+ (P, "f.isprintable() and f not in used", "f not in used"),
+ (P, "f.isprintable() and f not in used", "f.isprintable()"),
+ (P, "good = where == f\"{RUN}/duty\" and name.endswith", "good = name.endswith"),
+ (P, "name.endswith(\".json\") and name", "name"),
+ (P, "                at = self.proof.once(d[\"since\"])\n", "                pass\n"),
+ (P, "self.last[1] if self.last is not None and self.last[0] >= since else None", "self.last and self.last[1]"),
+ (P, "self.scanned = self.scanned or looked is not None", "self.scanned = True"),
+ (P, "if ATTENDED or self.enf.scanned else None, writers", "if True else None, writers"),
+ (P, "self.enf.judged = j.origin(began)", "self.enf.judged = began")]
 
 RUNNER = """
 import io, json, sys, unittest

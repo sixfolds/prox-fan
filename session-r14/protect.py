@@ -345,7 +345,7 @@ class Proof:
     that was under way already proves nothing about what came after."""
 
     def __init__(self):
-        self.runs = []
+        self.runs, self.last = [], None
 
     def add(self, r, ra, o, oa, began):
         if r is None or r < FULL_RPM or o is not True:
@@ -354,10 +354,16 @@ class Proof:
             if self.runs and ra - self.runs[-1][1] > 5:
                 self.runs = []
             self.runs = (self.runs + [(began, ra, oa)])[-3:]
+            if len(self.runs) == 3:
+                self.last = self.runs[0][0], oa
 
     def at(self, since):
         """When the third such reading was complete, if all three began after `since`; else None."""
         return self.runs[-1][2] if len(self.runs) == 3 and self.runs[0][0] >= since else None
+
+    def once(self, since):
+        """The same of the last three there were, whatever was read after them: enough for what somebody else owed before them, and for nothing later (436)."""
+        return self.last[1] if self.last is not None and self.last[0] >= since else None
 
 
 class Cooler:
@@ -428,11 +434,14 @@ def duties():
 
 def told_duties(owed):
     """Those that the watcher told its reserve."""
-    out = []
+    none = f"{RUN}/duty/unreadable.json"
+    out, used = [], {none}
     for d in owed:
-        f = d.get("file") if isinstance(d, dict) else None
-        good = isinstance(f, str) and os.path.dirname(f) == f"{RUN}/duty"
-        out.append(sound(d if good else None, f if good else f"{RUN}/duty/unreadable.json"))
+        f = d.get("file") if isinstance(d, dict) and isinstance(d.get("file"), str) else ""
+        where, name = os.path.split(f)
+        good = where == f"{RUN}/duty" and name.endswith(".json") and name != ".json" and f.isprintable() and f not in used  # each names one file, and no other does (437)
+        out.append(sound(d if good else None, f if good else none))
+        used.add(f)
     return out
 
 
@@ -626,7 +635,8 @@ class Enforcer:
         self.owed, self.seen = {}, set()
         self.kept = {}                      # the duties that were answered, for a name that comes later: all of a session, else the last eight without one (408)
         self.gone = set()                   # those that need no file any more
-        self.judged = None                  # when the last complete round of judgement of this process began
+        self.judged = None                  # when the last complete round of judgement of this process began, or what it had seen by then and not concluded yet
+        self.scanned = False                # what others left on the disk was read and taken over once
         self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
@@ -741,9 +751,12 @@ class Enforcer:
             self.cooler.add(t, at)
         looked = self.looked  # before its result is taken over
         self._take()
+        self.scanned = self.scanned or looked is not None
         now = clock()
         for d in self.left:
             at = self.proof.at(d["since"]) if d["kind"] in ("full", "heat") else None
+            if at is None and "grace" in d:
+                at = self.proof.once(d["since"])
             by = due(d)
             capped = self.capper.ok_at is not None and self.capper.ok_at >= by
             if at is not None and (at <= by or capped):
@@ -916,6 +929,10 @@ class Judge:
         elif mode in ("verifying", "curve") and not self.on and begun and not first:
             self._started(self.inv, now)
             self.ended_inv = None  # the same unit is in control again
+
+    def origin(self, began):
+        """Since when a loss may count that this round, which began then, has not concluded yet: at rest, from the first reading of it (434)."""
+        return min([began] + [x for x in (self.dis_at, self.under) if x is not None]) if self.on is False and self.est_at is not None else began
 
     def stock(self, now):
         """The stock limits, by readings that are fresh, the last one included: one that failed says nothing about now (406)."""
@@ -1246,7 +1263,7 @@ class Monitor:
     def _round(self, o, began):
         j = self.judge
         j.see(o)
-        self.enf.judged = began
+        self.enf.judged = j.origin(began)
         now, s, g = clock(), o["status"] or {}, o["guard"] or {}
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
         state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": None if j.watts is None else round(j.watts, 1), "minute": j.minute.mean(), **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
@@ -1305,7 +1322,7 @@ class Monitor:
         return False
 
     def beat(self, name):
-        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed) if ATTENDED or self.enf.scanned else None, writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 

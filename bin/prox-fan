@@ -1485,7 +1485,12 @@ class Controller:
             if warm:
                 self._acquire_check(read_at, ginv, Refuse, warm)
             if back:
-                self.nonce = again()
+                nonce = again()
+                warm = guard_admits(ginv, c)  # that may have waited for the disk; what is reserved stays used (433)
+                if warm:  # the heat hides no other refusal here either (435)
+                    self._still_full()
+                    self._acquire_check(read_at, ginv, Refuse, warm)
+                self.nonce = nonce  # from here on this start is published
             else:
                 try:
                     auth = read_json(RESUME_AUTH)
@@ -2390,10 +2395,6 @@ class Run:
                 raise Refuse(f"the record of earlier returns cannot be used: {e!r}")
             if not free:
                 raise Refuse("it returned as often as is allowed in an hour or a day")
-            warm = guard_admits(self.ctl.ginv, self.cfg)  # that may have waited for the disk; what is reserved stays used (433)
-            if warm:
-                raise NotYet(warm)
-            self.gen += 1  # from here on this start is published
             return self.nonce
         try:
             if load_config() != self.cfg:
@@ -2412,6 +2413,8 @@ class Run:
             return f"return failed: {e!r}", EXIT_FAULT
         finally:
             self.ctl = new or self.ctl
+            if new is not None and new.nonce is not None:  # it was published, whatever became of it
+                self.gen = new.gen
         self.rests[-1]["returned"] = now_utc()
         self.record(end=None)
         log(f"boost: the curve is back (start {self.gen} of this run)")

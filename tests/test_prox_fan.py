@@ -2420,6 +2420,16 @@ class TestAlways(FakeTime):
         with mock.patch.object(pf, "guard_admits", lambda *a: (real(*a), self.beat(reserve=False))[0]), self.assertRaisesRegex(pf.Refuse, "permanent watcher"):
             pf.Controller(self.hw, dict(self.c0), IDENT).start(again=lambda: self.fail("asked"), guard="GUARDINV")
         self.assertEqual(self.hw.writes(), [])
+        self.guard(**dict(rest, cool=True, temp_c=50.0))  # and after the reservation (435)
+        self.beat()
+
+        def again():
+            self.guard(**rest)
+            self.beat(reserve=False)
+            return "n"
+        with self.assertRaisesRegex(pf.Refuse, "permanent watcher") as cm:
+            pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=again, guard="GUARDINV")
+        self.assertEqual((type(cm.exception), self.hw.writes()), (pf.Refuse, []))
 
     def test_a_record_of_the_guard_that_cannot_be_read_is_no_heat(self):
         """Reviews 51 and 52, 413: whatever the next one says, and one of other settings is no guard of this start either."""
@@ -2965,7 +2975,7 @@ class TestBoost(FakeTime):
         real, self.hw.ovr, self.hw.temp_c = pf.read_json, True, 50
         self.addCleanup(pf._stop_asked.clear)
         for cancel in (False, True):
-            for n in range(1, 8):  # the first look is other_guard()'s
+            for n in range(1, 9):  # the first look is other_guard()'s
                 with self.subTest(n, cancel=cancel):
                     pf._stop_asked.clear()
                     self.guard()
@@ -3027,6 +3037,28 @@ class TestBoost(FakeTime):
         with mock.patch.object(pf, "take_return", take):
             rc, rec = self.go(self.heat, until=900)
         self.assertEqual((rc, rec["gen"], len(did), len(self.offs), len(pf.read_json(pf.RETURNED)["returns"])), (pf.EXIT_STOPPED, 2, 2, 2, 2))
+
+    def test_heat_after_the_reservation_hides_no_other_refusal(self):
+        """Review 57, 435."""
+        self.addCleanup(pf._stop_asked.clear)
+        for name, meanwhile, exc in (("heat", lambda: None, pf.NotYet), ("old readings", lambda: setattr(self.clock, "t", self.clock.t + pf.FRESH_S + 0.5), pf.Refuse), ("stopped", lambda: pf._stop_asked.append(True), pf.Refuse),
+                                     ("inhibited", lambda: pf.set_inhibit("test"), pf.Refuse), ("slow", lambda: setattr(self.hw, "fan", 3000), pf.Fault)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.hw.ovr, self.hw.temp_c, self.hw.fan = True, 50, 5600
+                self.guard()
+
+                def again():
+                    meanwhile()
+                    self.guard(cool=False, temp_c=84.0)
+                    return "n"
+                c = pf.Controller(self.hw, dict(self.c0), IDENT, 2)
+                with self.assertRaises(Exception) as cm:
+                    c.start(again=again, guard="GUARDINV")
+                pf._stop_asked.clear()
+                self.assertIs(type(cm.exception), exc, cm.exception)
+                self.assertEqual((c.nonce, self.hw.writes()), (None, []))
 
     def test_the_guard_sees_it_warm_again_after_the_return_was_published(self):
         """Review 56, 433: a guard that has seen this start counts no rest any more, and that is no refusal."""
