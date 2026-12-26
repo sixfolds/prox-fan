@@ -701,6 +701,7 @@
   "test_an_unfinished_review_puts_its_reasons_back"
  ],
  "return pf.why_blocked() if pf.blocked() else None -> return rd(pf.INHIBIT) if os.path.exists(pf.INHIBIT) else None": [
+  "test_an_inhibit_without_a_reason_blocks_as_well",
   "test_an_interrupted_claim_and_a_reason_beside_it",
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
