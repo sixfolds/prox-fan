@@ -130,8 +130,8 @@ def shutdown():
     return r.returncode
 
 
-def power_on(ovr="Enabled"):
-    """The next boot: /run is empty, the BIOS setting is `ovr`, the two enabled units start."""
+def power_on(ovr="Enabled", meanwhile=lambda: None):
+    """The next boot: /run is empty, the BIOS setting is `ovr`, the two enabled units start. `meanwhile`: what happened to the machine while it was off."""
     before = inhibited()
     for u in UNITS:
         sh("systemctl", "kill", "--signal=KILL", u + ".service")
@@ -144,8 +144,8 @@ def power_on(ovr="Enabled"):
     for d in ("/run/prox-fan", "/run/prox-fan-watch"):
         shutil.rmtree(d, ignore_errors=True)
     fixture.put(ROOT, "boot_id", str(uuid.uuid4()))
-    if os.path.exists(f"{ROOT}/{OVR}"):
-        swap(OVR, ovr)
+    swap(OVR, ovr)
+    meanwhile()
     for i, w in ((0, 65), (1, 175)):
         swap(os.path.relpath(fixture.limit_file(ROOT, i), ROOT), w * fixture.W)
     time.sleep(2)
@@ -270,9 +270,7 @@ ok(f"after {time.monotonic() - t0:.0f} s, inhibited", bool(inhibited()))
 stuck.clear()
 clear()
 
-shutil.move(f"{ROOT}/{OVR}", ROOT + "/ovr")
-stuck.set()  # nor does the BIOS hold it
-power_on()
+power_on(meanwhile=lambda: (shutil.move(f"{ROOT}/{OVR}", ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
 ok("no firmware interface and a slow fan at boot: 30 W, no curve", wait(lambda: fixture.limits(ROOT) == [30, 30], 150) and bool(inhibited()) and not active("prox-fan"))
 print(f"{N} of {N} system checks passed", flush=True)
 os._exit(0)

@@ -1414,7 +1414,10 @@ class MonitorTest(Base):
             self.assertTrue(6 <= len(said) <= 12, len(said))  # not every second into the journal
             self.assertEqual((self.acts, stops, w.enf.left, os.listdir(pr.RUN + "/duty")), ([], [], [], []))
             hb = pr.rj(pr.RUN + "/watch.hb")
-            self.assertEqual((hb["owed"], hb["writers"], hb["aborting"], hb["stock"], hb["mono"]), (0, 0, False, True, self.clock()))
+            self.assertEqual((hb["owed"], hb["writers"], hb["aborting"], hb["stock"], hb["mono"]), (0, 0, False, False, self.clock()))
+            self.pwr = "stock"
+            self.run_all(3, watch)
+            self.assertIs(pr.rj(pr.RUN + "/watch.hb")["stock"], True)
             self.fan = 2000
             self.run_all(45, watch)
             self.assertIn("full speed lost: under 4,500 RPM for 5 s", [a[1] for a in self.acts])

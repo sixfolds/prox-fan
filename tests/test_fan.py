@@ -444,7 +444,7 @@ class FanTest(unittest.TestCase):
             with self.subTest(bad):
                 self.units, calls = [], self.switch(hw=Hot, healthy=False)
                 pf.write_json_atomic(pf.GUARD_STATUS, dict({"mono": time.monotonic()}, **good, **{}) | bad)
-                with mock.patch.object(pf, "fresh", lambda g, now=None: g["mono"] > 0), self.assertRaises(ValueError) as cm:
+                with mock.patch.object(pf, "fresh", lambda g, now=None: g["mono"] > 0), self.assertRaises((ValueError, pf.NotYet)) as cm:
                     fan.turn_on(Hot())
                 self.assertIs(isinstance(cm.exception, pf.NotYet), not bad)
                 self.assertEqual(calls[-1], ("start", "prox-fan-guard.service"))
