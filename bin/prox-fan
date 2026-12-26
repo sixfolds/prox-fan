@@ -52,6 +52,7 @@ FULL_VERIFY_S = 30
 SYSTEMCTL_TIMEOUT_S = 5
 OVR_BLIND_RETRY_S = 30
 HEAT_ASK_S = 10        # everyday guard: heat (guard_abort_c) that is still there after this time is a request to yield; shorter spikes are not
+HEAT_COOL_S = 3        # guard and watcher: cooler readings for this long, without a gap, end a heat. With 5 s, spikes a few seconds apart passed for one long heat (run of 2026-12-26)
 ANSWER_S = 30          # everyday guard: heat, or the end of curve control, must be answered by verified full speed in this time
 YIELD_AFTER_S = 30     # everyday controller: this long at or above thermal_high_c in the top state is heat it cannot answer
 RETURN_DWELL_S = 300   # boost: at least this long at verified full speed before the curve returns
@@ -2901,7 +2902,7 @@ class Guard:
 
     def _answer(self, t, r):
         """Everyday use. Two obligations, each with ANSWER_S from its first observation, never restarted:
-        heat (guard_abort_c) is answered by verified full speed or by 5 s of cooler readings without a gap, and a yield is asked for when a
+        heat (guard_abort_c) is answered by verified full speed or by HEAT_COOL_S of cooler readings without a gap, and a yield is asked for when a
         reading is still hot after HEAT_ASK_S; the absence of
         curve control (two observations in a row) only by verified full speed: three readings in a row at FULL_RPM_MIN,
         each followed by FanCtrlOvrd read Enabled. An answer after its 30 s is an emergency all the same. Once answered, full
@@ -2931,7 +2932,7 @@ class Guard:
             if self.cool_since is None or self.temp_ok_at - self.cool_at > 2.5:
                 self.cool_since = self.temp_ok_at
             self.cool_at = self.temp_ok_at
-            if self.temp_ok_at - self.cool_since >= 5:
+            if self.temp_ok_at - self.cool_since >= HEAT_COOL_S:
                 self.heat_since, self.ask = None, False
         if self.full_n >= 3:
             self.heat_since, self.ask = None, False

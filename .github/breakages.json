@@ -168,7 +168,7 @@
   "test_the_keeper_stands_by_and_takes_over",
   "test_without_a_disk"
  ],
- "self.at - max(self.since, since) >= 5 -> True": [
+ "self.at - max(self.since, since) >= pf.HEAT_COOL_S -> True": [
   "test_heat_is_answered_by_cooling_down"
  ],
  "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [

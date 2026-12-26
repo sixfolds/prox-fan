@@ -69,7 +69,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "due = [d for d in self.left if now >= d[\"by\"]]", "due = self.left"),
  (P, "due = [d for d in self.left if now >= d[\"by\"]]", "due = self.left if all(now >= d['by'] for d in self.left) else []"),
  (P, "elif d[\"kind\"] == \"heat\" and self.cooler", "elif self.cooler"),
- (P, "self.at - max(self.since, since) >= 5", "True"),
+ (P, "self.at - max(self.since, since) >= pf.HEAT_COOL_S", "True"),
  (P, "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0,", "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,"),
  (P, "x[\"by\"] <= d[\"by\"] for x in self.owed.values()", "True for x in self.owed.values()"),
  (P, "if moving is not None and clock() - moving[0] > MOVING_S:", "if False:"),

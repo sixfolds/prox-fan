@@ -446,7 +446,7 @@ class JudgeTest(Base):
         self.s.run(30)
         self.s.temp = 91
         self.s.run(1)
-        self.assertEqual((len(self.a.owed), self.a.trips), (2, []))  # answered by 5 s under it, then a new one
+        self.assertEqual((len(self.a.owed), self.a.trips), (2, []))  # answered by 3 s under it, then a new one
         self.setUp()
         self.a.owed.clear()
         self.s.temp = 97
@@ -474,7 +474,7 @@ class JudgeTest(Base):
                         since, cool = now if since is None else since, None
                     elif c is not None and since is not None:
                         cool, at = now if cool is None or now - at > 2.5 else cool, now
-                        since = None if now - cool >= 5 else since
+                        since = None if now - cool >= 3 else since
                     self.assertEqual(self.j.hot is not None, since is not None, t)
                     if since is not None and now - since >= 14.95:  # each reading is 0.05 s old when it is judged
                         stops += 1
@@ -843,9 +843,9 @@ class EnforcerTest(Base):
     def test_heat_is_answered_by_cooling_down(self):
         pr.owe("heat", "hot", self.clock(), 30, "90 C")
         self.run_for(10, rpm=2500, on=False, temp=90.0)
-        self.run_for(3, rpm=2500, on=False, temp=80.0)
+        self.run_for(2, rpm=2500, on=False, temp=80.0)
         self.run_for(1, rpm=2500, on=False, temp=90.0)
-        self.run_for(5, rpm=2500, on=False, temp=80.0)
+        self.run_for(3, rpm=2500, on=False, temp=80.0)
         self.assertIsNone(self.met("hot"))
         self.run_for(1, rpm=2500, on=False, temp=80.0)
         self.assertIs((self.met("hot") or {}).get("late"), False)

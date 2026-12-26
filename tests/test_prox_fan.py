@@ -1475,7 +1475,7 @@ class TestEveryday(FakeTime):
         c = self.begun()
         self.hw.temp_c = 96
         self.sec(c, 2)
-        self.clock.t += 1.6  # one 2.6 s after the last
+        self.clock.t += 1.75  # one 2.75 s after the last
         self.sec(c, 5)
         self.ends(pf.Yield, "critical 96C", c)
 
@@ -3025,7 +3025,7 @@ class TestEverydayGuard(FakeTime):
             self.hw.temp_c = 60
             self.run_g(7)
             self.assertEqual((self.g.ask, self.g.heat_since, self.g.emergency), (False, None, None))
-        for t in (98, 60, 60, 60, 98, 60, 60, 60, 98, 60):  # one after the other, never 5 s cooler: that is heat
+        for t in (98, 60, 60, 60, 98, 60, 60, 60, 98, 60):  # one after the other, never 3 s cooler: that is heat
             self.hw.temp_c = t
             self.run_g()
             self.assertFalse(self.g.ask)
@@ -3060,7 +3060,7 @@ class TestEverydayGuard(FakeTime):
             self.run_g()
         self.assertIn("not answered", self.g.emergency)
 
-    def test_five_seconds_of_cooler_readings_clear_heat_a_gap_does_not(self):
+    def test_three_seconds_of_cooler_readings_clear_heat_a_gap_does_not(self):
         for gap in (False, True):
             with self.subTest(gap=gap):
                 self.tearDown()
@@ -3069,7 +3069,8 @@ class TestEverydayGuard(FakeTime):
                 self.hw.temp_c = 91
                 self.run_g(2)
                 self.hw.temp_c = 60
-                self.run_g(4)
+                self.run_g(2)
+                self.assertIsNotNone(self.g.heat_since)
                 if gap:
                     self.hw.fail["temp"] = OSError("x")
                     self.run_g()
@@ -3106,7 +3107,7 @@ class TestEverydayGuard(FakeTime):
         self.assertEqual(self.aborts[0][2], self.clock.t)
 
     def test_an_answer_counts_only_within_its_30_s(self):
-        """Review 32, 240: the third full-speed reading, or the end of five cooler seconds, at 30 s and just after."""
+        """Review 32, 240: the third full-speed reading, or the end of three cooler seconds, at 30 s and just after."""
         for kind in ("full", "cool"):
             for extra in (-0.1, 0, 0.1):
                 with self.subTest(kind=kind, extra=extra):
@@ -3120,10 +3121,10 @@ class TestEverydayGuard(FakeTime):
                         self.run_g(2)
                     else:
                         self.hw.temp_c = 91
-                        self.run_g(25)
+                        self.run_g(27)
                         self.hw.temp_c = 60
                         self.clock.t -= 0.2
-                        self.run_g(5)
+                        self.run_g(3)
                         self.clock.t += 0.2
                     self.assertIsNone(self.g.emergency)
                     self.clock.t += extra
@@ -3357,11 +3358,11 @@ class TestEverydayGuard(FakeTime):
         self.assertEqual([(round(t - by), due) for t, _, due in self.aborts[1:2]], [(0, by)])
 
     def test_the_recorded_quarter_of_an_hour(self):
-        """Review 46, 394: heat is asked about after 10 s and owed an answer after 30 s, from its first reading; 5 s under it without a gap end it. Each request is answered here by
+        """Review 46, 394: heat is asked about after 10 s and owed an answer after 30 s, from its first reading; 3 s under it without a gap end it; the same had it been 8 C warmer. Each request is answered here by
         a rest at full speed; in the second round by nobody; in the third control ends, but the fan does not follow. The end of control is owed full speed by its own time (review 48)."""
-        for name, rec in heavy().items():
+        for name, rec, up in [(name, [(t, None if c is None else min(100, c + up)) for t, c in rec], up) for name, rec in heavy().items() for up in (0, 8)]:
             for answers in (True, False, None):
-                with self.subTest(name, answers=answers):
+                with self.subTest(name, up=up, answers=answers):
                     self.tearDown()
                     self.setUp()
                     self.who = {"invocation": "I", "gen": 1, "nonce": "n"}
@@ -3381,7 +3382,7 @@ class TestEverydayGuard(FakeTime):
                                 since, cool = t if since is None else since, None
                             elif since is not None:
                                 cool, at = t if cool is None or t - at > 2.5 else cool, t
-                                since = None if t - cool >= 5 else since
+                                since = None if t - cool >= 3 else since
                         self.run_g()
                         self.assertEqual(self.g.emergency is not None, late, (t, self.g.emergency))
                         if late:
@@ -3419,7 +3420,9 @@ class TestEverydayGuard(FakeTime):
                             self.run_g(4)
                             self.curve()
                             since = cool = None
-                    self.assertTrue(late if answers is False else asked)
+                    self.assertEqual((asked > 0, late), (answers is not False, answers is False and up > 0))
+                    if answers and not up:
+                        self.assertEqual(asked, 1)  # as it was: only the one that lasted, not the spikes a few seconds apart
 
     def test_a_deadline_that_is_carried_is_kept_although_an_observation_hangs(self):
         """Review 46, 395."""
@@ -3628,7 +3631,7 @@ class TestEverydayTogether(FakeTime):
     def test_alternating_heat_yields_after_ten_seconds(self):
         end, after, g, aborts = self.together()
         self.assertIsInstance(end, pf.Yield)
-        self.assertEqual(after, 10)  # hot, cooler, hot, and never 5 s cooler
+        self.assertEqual(after, 10)  # hot, cooler, hot, and never 3 s cooler
         self.assertIn("guard saw heat", str(end))
         self.assertEqual((g.emergency, g.healthy, aborts), (None, False, []))  # 91 C stays; full speed answers it
         self.assertFalse(g.pending())

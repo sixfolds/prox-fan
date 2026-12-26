@@ -371,7 +371,7 @@ class Cooler:
         self.at = at
 
     def held(self, since):
-        return self.since is not None and self.at - max(self.since, since) >= 5
+        return self.since is not None and self.at - max(self.since, since) >= pf.HEAT_COOL_S
 
 
 # ---- what is owed
@@ -663,7 +663,7 @@ class Enforcer:
             if at is not None and (at <= d["by"] or capped):
                 self._met(d, "full speed", at > d["by"])
             elif d["kind"] == "heat" and self.cooler.held(d["since"]) and (self.cooler.at <= d["by"] or capped):
-                self._met(d, "cooler for 5 s", self.cooler.at > d["by"])
+                self._met(d, f"cooler for {pf.HEAT_COOL_S} s", self.cooler.at > d["by"])
             elif d["kind"] == "power" and capped:
                 self._met(d, "power capped and verified", False)
         due = [d for d in self.left if now >= d["by"]]

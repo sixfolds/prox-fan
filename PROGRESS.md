@@ -25,9 +25,9 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   Review 45 accepted these settings for an attended evaluation, set the return at a mean of 72 C, and required changes 293-295, 371, 372 and 379-392. They are
   made; no review has seen them. Unattended use is not approved.
 - **Watched run of up to 8 h at stock power, since 2026-12-26 06:59 UTC** (approved by review 47): the curve holds a steady 65 W at 82-84 C with the fan near 4,010 RPM. In the first hour
-  bursts of 95-100 C sent it to full speed four times; it came back by itself every time, about 5 min later, without a fault.
+  bursts of 95-100 C sent it to full speed four times; it came back by itself every time, about 5 min later, without a fault. Two of the first five were the guard's: spikes over 90 C less than 5 s apart passed for one long heat.
 - **Always on, reviews 47 and 48** (branch `unattended`, not installed): both required changes. Those of review 48 are made: critical heat now means 5 s at 95 C instead of three readings, a reserve process keeps the watcher's
-  deadlines when it is gone, and 371, 394-399, 401 and 403-408. The new heat rule needs a watched run of its own first. Unattended use is not approved.
+  deadlines when it is gone, and 371, 394-399, 401 and 403-408. A heat now ends for guard and watcher after 3 s of cooler readings, not 5: the recorded busy quarter of an hour then asks once instead of four times. The new heat rule needs a watched run of its own first. Unattended use is not approved.
 - **All tests run in GitHub Actions only** (operator, 2026-12-26), also those that a session used to repeat on the host. The simulation there still has the session settings of revision 13, not these.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is

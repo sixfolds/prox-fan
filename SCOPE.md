@@ -162,7 +162,7 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    Only this hook confirms an end, with full speed verified again and no inhibit, and only then does `fan` show heat as the reason. `resume` does not abort a start whose own confirmed end
    is a refusal, a yield or a stop from outside, once the stop hook has left (265, 275). A stop signal is only noted and looked at between two cycles and before each step of a start, so it cannot replace a fault and a start asked to stop takes no further control (263, 283). A test run ends as in revision 13.
 4. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
-   - *heat* at or above 90 C: answered by verified full speed or 5 s of cooler readings without a gap. A reading that is still hot 10 s after the first makes it ask the controller to yield.
+   - *heat* at or above 90 C: answered by verified full speed or 3 s of cooler readings without a gap (`HEAT_COOL_S`, for the watcher as well; it was 5 s, and spikes a few seconds apart passed for one long heat). A reading that is still hot 10 s after the first makes it ask the controller to yield.
    - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
      4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
    An answer after its 30 s is an emergency all the same (240). Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower
