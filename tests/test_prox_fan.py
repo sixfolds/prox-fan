@@ -1194,7 +1194,7 @@ class TestRevision11(Base):
         starts, took, t0 = [], [0.1, 1.9, 0.1, 7.3, 0.1, 0.1], self.clock()
 
         class Ctl:
-            verified = True
+            verified, nonce = True, None
 
             def __init__(self, *a):
                 pass
@@ -1217,7 +1217,7 @@ class TestRevision11(Base):
         statuses, steps = [], {"n": 0}
 
         class Ctl:
-            verified = True
+            verified, nonce = True, None
 
             def __init__(self, *a):
                 pass

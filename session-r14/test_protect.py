@@ -688,7 +688,8 @@ class JudgeTest(Base):
         self.assertEqual(told, [[(t, t + pr.ANSWER_S)]])
         self.s.record = {"invocation": INV, "nonce": "n", "gen": 1}
         second(1)
-        self.assertEqual((told[1:], enf.left, self.ends()), ([[]], [], []))
+        self.assertEqual((told[1], self.ends()), ([], []))
+        self.assertEqual([(d["name"], d["since"]) for d in enf.left], [("again", t + 1)])  # the fan is slow here, and that is owed for by itself
 
     def test_the_last_word_after_an_end_that_was_seen(self):
         """It says nothing new, although it names no start."""
