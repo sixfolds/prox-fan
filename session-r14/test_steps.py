@@ -1058,7 +1058,7 @@ class RefusalTest(StepsBase):
         self.record()
         with open(pr.pf.INHIBIT, "w"):
             pass
-        self.assertEqual((pr.inhibited().split(" ", 1)[1], steps.reasons()), ("no reason given (inhibit)", ["no reason given (inhibit)"]))
+        self.assertEqual((pr.inhibited().split(" ", 1)[-1], steps.reasons()), ("no reason given (inhibit)", ["no reason given (inhibit)"]))
         self.stops(steps.sound, False, why="inhibited")
         self.stops(steps.expect, "x", [], ["a"], why="not exactly the expected ones")
 
