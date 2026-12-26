@@ -64,6 +64,20 @@ class Log(Base):
         self.assertEqual(self.app.live.bad_lines, 0)
 
 
+    def test_the_log_never_fills_the_disk(self):
+        h, logs = self.fake.host, tempfile.TemporaryDirectory()
+        self.addCleanup(logs.cleanup)
+        h.LOGS, h.KEEP_DAYS = logs.name, 3
+        for d in range(1, 6):
+            open(os.path.join(logs.name, f"fan-2026-01-0{d}.csv"), "w").close()
+        h.log(1)  # begins a new day
+        left = sorted(os.listdir(logs.name))
+        self.assertEqual((len(left), left[:2]), (3, ["fan-2026-01-04.csv", "fan-2026-01-05.csv"]))
+        h.MIN_FREE = 1 << 80
+        h.prune()
+        self.assertEqual(os.listdir(logs.name), left[-1:])  # never the day that is written
+
+
 class Readings(Base):
     def test_values_and_stale(self):
         live, t = self.app.live, int(time.time())

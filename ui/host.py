@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -27,6 +28,7 @@ UNITS = ["prox-fan.service", "prox-fan-guard.service", "prox-fan-probe.service",
 LOGS = "/var/log/fan-log"
 LOG_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c"]
 RECORDS = [RUN + "/cycles.jsonl*", "/root/prox-fan-evidence/**/*.jsonl"]
+KEEP_DAYS, MIN_FREE = 400, 2_000_000_000  # about 3 MB a day
 EVERY_S, SLOW_S, JOURNAL_S, FRESH_S = 3, 15, 30, 3
 POINTS = 6000  # most records of one session that are sent
 
@@ -189,9 +191,15 @@ def past():
     return {"type": "past", "csv": "\n".join([",".join(LOG_HEAD), *rows])}
 
 
+def prune():
+    """Room for the next day: the oldest days go beyond KEEP_DAYS, or while less than MIN_FREE is free (another program may fill the disk)."""
+    days = sorted(glob.glob(LOGS + "/fan-*.csv"))
+    while len(days) > 1 and (len(days) > KEEP_DAYS or shutil.disk_usage(LOGS).free < MIN_FREE):
+        os.remove(days.pop(0))
+
+
 def log(rounds=None):
     """`cpu_max_c` is the highest of the readings, one a second, since the line before: a spike is shorter than the time between two lines."""
-    # shortcut: about 3 MB a day and never deleted; add a limit when the disk needs it
     prev, paths, text = counters(), {}, ""
     while rounds is None or rounds > 0:
         rounds, top = None if rounds is None else rounds - 1, []
@@ -205,6 +213,7 @@ def log(rounds=None):
         with open(path, "a+", newline="") as f:
             w = csv.writer(out, lineterminator="\n")
             if f.tell() == 0:
+                prune()
                 w.writerow(LOG_HEAD)
             else:
                 f.seek(f.tell() - 1)
