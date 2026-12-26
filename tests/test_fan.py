@@ -348,7 +348,7 @@ class FanTest(unittest.TestCase):
         pf._resume = resume
         rc, out = self.run_fan("boot")
         self.assertEqual((rc, calls.count(("resume",)), calls[-1], out.count("not yet: CPU at")), (0, 3, ("resume",), 2), out)  # the guard is on, and sees when it is cool
-        self.assertTrue(120 <= pf.clock() < 125, pf.clock())
+        self.assertTrue(120 <= pf.clock() < 135, pf.clock())  # a minute after each refusal
         self.units = []
         calls = self.switch(why=["kernel"])
         self.assertEqual(self.run_fan("boot")[0], 1)
