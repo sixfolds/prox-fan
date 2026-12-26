@@ -982,12 +982,6 @@
  "return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
   "test_an_unreadable_duty_is_due"
  ],
- "h[\"mono\"] + BEAT_S if pf.is_num(h.get(\"mono\")) else None) -> None)": [
-  "test_stop_hook"
- ],
- "since(h.get(\"judged\") if not ATTENDED else -> since(None if not ATTENDED else": [
-  "test_what_the_watcher_saw_last_and_told_nobody"
- ],
  "        since(judged)\n -> ": [
   "test_what_the_watcher_saw_last_and_told_nobody"
  ],
@@ -1021,18 +1015,6 @@
  "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and  -> if (": [
   "test_a_damaged_duty_holds_up_no_other"
  ],
- "name != \".json\" and f.isprintable() and f not in used -> f.isprintable() and f not in used": [
-  "test_damage_in_the_pipe"
- ],
- "f.isprintable() and f not in used -> f not in used": [
-  "test_damage_in_the_pipe"
- ],
- "f.isprintable() and f not in used -> f.isprintable()": [
-  "test_damage_in_the_pipe"
- ],
- "name.endswith(\".json\") and name -> name": [
-  "test_damage_in_the_pipe"
- ],
  "                at = self.proof.once(d[\"since\"])\n ->                 pass\n": [
   "test_an_old_file_that_is_found_during_control"
  ],
@@ -1047,12 +1029,6 @@
  ],
  "self.enf.judged = j.origin(began) -> self.enf.judged = began": [
   "test_what_was_seen_and_not_concluded_yet_is_told"
- ],
- "good = f == f\"{RUN}/duty/{name}\" and name.endswith -> good = name.endswith": [
-  "test_damage_in_the_pipe"
- ],
- "good = f == f\"{RUN}/duty/{name}\" and -> good = os.path.dirname(f) == f\"{RUN}/duty\" and": [
-  "test_damage_in_the_pipe"
  ],
  "        since = self.origin(since) ->         since = since": [
   "test_two_signs_of_one_loss"
@@ -1084,31 +1060,52 @@
  "when = lambda: bool(enf.owed) or not enf.beside -> when = lambda: bool(enf.owed)": [
   "test_the_disk_is_the_watchers_while_that_one_is_there"
  ],
- "and pf.is_num(j) and 0 <= j <= at: -> and pf.is_num(j) and j <= at:": [
-  "test_a_damaged_time_in_the_pipe"
- ],
- "and pf.is_num(j) and 0 <= j <= at: -> and pf.is_num(j) and 0 <= j:": [
-  "test_a_damaged_time_in_the_pipe"
- ],
- "if pf.is_num(at) and pf.is_num(j) and 0 <= j <= at: -> if True:": [
-  "test_a_damaged_time_in_the_pipe"
- ],
- "and r[\"at\"] >= self.since and files -> and files": [
-  "test_the_reserve_is_told_every_duty"
- ],
- "reserve=self.reserve and self.reserve.there(left) -> reserve=True": [
-  "test_the_permanent_watcher"
- ],
- "\n                and r[\"at\"] >= self.since and files == set(r.get(\"owed\") or ()) -> ": [
-  "test_the_reserve_is_told_every_duty"
- ],
- "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and r[\"at\"] -> r.get(\"at\") is not None and r[\"at\"]": [
-  "test_the_reserve_is_told_every_duty"
- ],
  "{d[\"file\"]: self._taken(d) for d in new} -> {d[\"file\"]: d for d in new}": [
   "test_who_takes_over_has_time_for_readings_of_its_own"
  ],
- "                enf.hold(owed)\n -> ": [
+ "        raise ValueError(\"a damaged line\") ->         pass": [
+  "test_damage_in_the_pipe"
+ ],
+ "                except Exception as e:  # no such line is the end of the watcher ->                 except KeyError as e:": [
+  "test_damage_in_the_pipe"
+ ],
+ "\"by\": 0.0, \"why\": f, \"of\": None, \"file\": f} -> \"by\": 0.0, \"why\": f, \"file\": f}": [
+  "test_a_duty_that_cannot_be_read_is_told_again_and_again"
+ ],
+ "elif pf.is_num(at) and pf.is_num(j) and j <= at <= now: -> elif pf.is_num(at) and pf.is_num(j):": [
+  "test_a_damaged_judgement_in_the_heartbeat"
+ ],
+ "            self.seen.add(f)\n            self.rev += 1\n ->             self.seen.add(f)\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                    self.seen.add(d[\"file\"])\n                    self.rev += 1\n ->                     self.seen.add(d[\"file\"])\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "            self.owed.pop(d[\"file\"], None)\n            self.rev += 1\n ->             self.owed.pop(d[\"file\"], None)\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                and r.get(\"rev\") == rev and self.enf.rev == rev) ->                 and r.get(\"rev\") == rev)": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                and r.get(\"rev\") == rev and self.enf.rev == rev) ->                 and self.enf.rev == rev)": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "reserve=self.reserve and self.reserve.there(rev) -> reserve=True": [
+  "test_the_permanent_watcher"
+ ],
+ "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and r.get(\"rev\") == rev -> r.get(\"rev\") == rev": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                    enf.hold(told[\"owed\"])\n -> ": [
   "test_what_was_never_published_is_owed_by_the_reserve"
+ ],
+ "pf.is_num(at) and 0 <= at < now -> pf.is_num(at) and at < now": [
+  "test_a_damaged_judgement_in_the_heartbeat"
+ ],
+ "            since(at + BEAT_S if pf.is_num(at) else None) ->             since(None)": [
+  "test_stop_hook"
+ ],
+ "            since(j)\n ->             pass\n": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
  ]
 }

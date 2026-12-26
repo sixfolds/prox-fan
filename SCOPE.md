@@ -243,6 +243,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 59:** the reserve keeps every deadline that it is told of from then on, by its own readings and while the watcher is still there: a watcher that stands still delays
      nothing, and its end begins no new time for what the reserve holds already (439). What the watcher answered is taken back at once, and no start is admitted until the reserve owes
      nothing either. A damaged time in the pipe or in a record is no time: the last sound one stands (440).
+   - **Changes of review 60:** every line of the pipe carries a digest. One that is not just as the watcher wrote it says nothing and ends nothing, and what came before it stands: this replaces
+     every check of single fields there (430, 437, 440 to 442). Every change of what the watcher owes is counted, and the reserve counts as there only while its last answer is to the count
+     of just then (439).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

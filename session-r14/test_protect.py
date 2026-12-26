@@ -1710,8 +1710,8 @@ class PostTest(Base):
         failed = []
 
         def lines():
-            for j in judged or (None,):
-                yield json.dumps({"at": self.clock(), "judged": j, "owed": owed}).encode() + b"\n"
+            for n, j in enumerate(judged or (None,)):
+                yield pr.sealed({"at": self.clock(), "judged": j, "rev": n + 1, "owed": owed})
             try:
                 dies()
             except AssertionError as e:
@@ -1724,11 +1724,11 @@ class PostTest(Base):
                 self.assertEqual(failed, [])
 
     def stands_still(self, told, until):
-        """When it first lowers the power, in seconds from now: the watcher says what it owes, line by line, stands still in the middle of the next one, and is gone after `until` s. The
-        cooling is back 20 s after that."""
+        """When it first lowers the power, in seconds from now: the watcher says what it owes, line by line (bytes: a line as it is), stands still in the middle of the next one, and is
+        gone after `until` s. The cooling is back 20 s after that."""
         t, (r, w), heard, listener = self.clock(), os.pipe(), threading.Semaphore(0), []
         pipe = [w]
-        os.write(w, b"".join(json.dumps({"at": t, "judged": None, "owed": owed}).encode() + b"\n" for owed in told) + b'{"at": 1, "ow')
+        os.write(w, b"".join(x if isinstance(x, bytes) else pr.sealed({"at": t, "judged": None, "rev": n + 1, "owed": x}) for n, x in enumerate(told)) + b'{"at": 1, "ow')
 
         def crew(zones_):
             c = FakeCrew()
@@ -1740,7 +1740,7 @@ class PostTest(Base):
                     return key != ("record",) or heard.release() or True
                 listener.append(threading.Thread(target=fn, daemon=True))
                 listener[0].start()
-                return all([heard.acquire(timeout=5) for _ in told])
+                return all([heard.acquire(timeout=5) for x in told if not isinstance(x, bytes)])
             c.send = send
             return c
 
@@ -1796,7 +1796,7 @@ class PostTest(Base):
         d = {"kind": "full", "name": "start", "since": t - 16, "by": t + 14, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 16)}
 
         def dies():
-            self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"invocation": INV, "pid": os.getpid(), "at": t, "owed": [d["file"]]}))
+            self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"invocation": INV, "pid": os.getpid(), "at": t, "rev": 1, "owed": [d["file"]]}))
             self.each = lambda: seen.append(pr.rj(d["file"])) or self.clock() - t > 40 and setattr(self, "rpm", 5600)
         self.assertEqual(self.reserve(dies, [d]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
@@ -1887,44 +1887,39 @@ class PostTest(Base):
                     self.assertTrue(caps and by <= caps[0] <= by + 1, caps)
 
     def test_damage_in_the_pipe(self):
-        """Reviews 56 and 57, 430 and 437."""
+        """Reviews 56 to 60, 430, 437, 440 to 442: a line that is not just as the watcher wrote it changes nothing, and ends nothing."""
         t = self.clock()
-        d = {"kind": "full", "name": "start", "since": t - 1, "by": t + 29, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 1)}
-        none, self.rpm = pr.RUN + "/duty/unreadable.json", 5600
-        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none] * 8 + [d["file"], none])
-        at = pr.RUN + "/duty/"
-        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), dict(d, file=at), dict(d, file=at + ".json"), dict(d, file=at + "x"), dict(d, file=at + "\0.json"),
-                                             dict(d, file=at + "/" + os.path.basename(d["file"])), d, dict(d, by=t + 900)]), 0)
-        self.assertEqual([x for x in self.did if isinstance(x, str)], [])
-        self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
+        d = {"kind": "full", "name": "start", "since": t, "by": t + 30, "why": "x", "of": None, "file": pr.duty_file("full", "start", t)}
+        good = pr.sealed({"at": t, "judged": None, "rev": 9, "owed": []})
+        bad = [good.partition(b" ")[0] + b' {"at": 1, "judged": 1, "rev": 9, "owed": %s}\n' % x for x in (b"{}", b'""', b"[]", b"5")] + [good[1:], good[:-3] + b"\n", b"\n", b"\xff\n", good.partition(b" ")[2]]
+        first = self.stands_still([[d], *bad], 45)
+        self.assertEqual((len(first), pr.rj(pr.RUN + "/reserve.json")["rev"]), (1, 1))
+        self.assertTrue(30 <= first[0] <= 31, first)
+        self.setUp()
+        first = self.stands_still([[d], *bad, []], 45)  # and what comes after them counts
+        self.assertEqual((first, pr.rj(pr.RUN + "/reserve.json")["rev"]), ([], len(bad) + 2))
 
-    def test_a_damaged_time_in_the_pipe(self):
-        """Review 59, 440: it ends nothing and hides no duty, although no record can be written; the last sound one stands."""
-        for bad in (10 ** 400, "x", -1.0, self.clock() + 900):
-            with self.subTest(str(bad)[:20]):
-                self.setUp()
-                self.bad, t = ["not lowered"], self.clock()
-                d = {"kind": "full", "name": "start", "since": t - 20, "by": t + 10, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 20)}
+    def test_a_duty_that_cannot_be_read_is_told_again_and_again(self):
+        """Review 60, 442: every second, like any other."""
+        t, self.rpm = self.clock(), 5600
+        d = {"kind": "full", "name": "start", "since": t, "by": t + 30, "why": "x", "of": None, "file": pr.duty_file("full", "start", t)}
+        bad = pr.sound(None, pr.RUN + "/duty/000000000001-full-bad.json")
+        first = self.stands_still([[bad], [bad, d], [bad, d]], 45)
+        self.assertEqual((len(first), pr.rj(pr.RUN + "/reserve.json")["rev"]), (1, 3))
+        self.assertLessEqual(first[0], 1)
 
-                def crew(zones_):
-                    c = FakeCrew()
-                    now = c.send
-                    c.send = lambda key, *a, **k: key == ("record",) or now(key, *a, **k)  # there it hangs
-                    return c
-
-                def each():
-                    if self.clock() - t > 200:
-                        self.bad, self.rpm = [], 5600
-                self.each = each
-                with mock.patch.object(pr, "Crew", crew):
-                    self.assertEqual(self.reserve(lambda: None, [d], bad), 0)
-                self.assertEqual([x for x in self.did if isinstance(x, str)], [])
-                self.assertTrue(self.did and 10 <= self.did[0] - t <= 11 and self.did[-1] - t >= 195, self.did)
-                self.setUp()
-                self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
-                self.assertEqual(self.reserve(lambda: None, (), t - 5, bad), 0)
-                self.assertEqual([x for x in self.did if isinstance(x, str)], [])
-                self.assertTrue(self.did and 25 <= self.did[0] - t <= 26, self.did)
+    def test_a_damaged_judgement_in_the_heartbeat(self):
+        """Review 59 and 60, 440: it is no time, for the hook and for the reserve; what the pipe said stands."""
+        for bad in (10 ** 400, "x", -1.0, 9.0):
+            for hook in (False, True):
+                with self.subTest(str(bad)[:20], hook=hook):
+                    self.setUp()
+                    t = self.clock()
+                    self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
+                    pr.pf.write_json_atomic(pr.RUN + "/watch.hb", {"invocation": INV, "mono": t - 10, "judged": t - bad if bad == 9.0 else bad})
+                    pr.post("watch") if hook else self.reserve(lambda: None, (), t - 5)
+                    caps, by = [x - t for x in self.did if not isinstance(x, str)], 30 if hook else 25
+                    self.assertTrue(caps and by <= caps[0] <= by + 1, caps)
 
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):
@@ -1965,8 +1960,8 @@ class Helper:
         if self.code is not None:
             raise BrokenPipeError
         if not self.silent:
-            Helper.told = json.loads(line)
-            pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": self.pid, "at": self.told["at"], "owed": [d["file"] for d in self.told["owed"]]})
+            Helper.told = pr.unsealed(line)
+            pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": self.pid, "at": self.told["at"], "rev": self.told["rev"], "owed": [d["file"] for d in self.told["owed"]]})
 
     def flush(self):
         pass
@@ -2144,14 +2139,29 @@ class MonitorTest(Base):
             self.fan = 5600
             self.run_all(10, watch)
             self.assertEqual((w.enf.left, there()), ([], True))
-            for silent, good in ((True, False), (False, True)):  # an answer from before it was told of another one says nothing (439)
-                Helper.silent = silent
-                w.enf.owe("full", "y", self.clock(), 30, "why")
+            for how in ("owed", "answered", "both", "found"):  # an answer from before any change says nothing, also if all of it came between two heartbeats (439)
+                Helper.silent = how != "answered"
+                if how == "found":
+                    pr.owe("full", how, self.clock(), 30, "why")
+                else:
+                    w.enf.owe("full", how, self.clock(), 30, "why")
+                if how == "answered":
+                    self.run_all(1, watch)
+                    self.assertIs(there(), True)
+                    Helper.silent = True
+                if how in ("answered", "both"):
+                    w.enf._met(w.enf.left[-1], "test", False)
                 self.run_all(1, watch)
-                self.assertIs(there(), good)
-                w.enf.owed.clear()
-                self.run_all(1, watch)
-                self.assertIs(there(), good)
+                self.assertIs(there(), False, how)
+                Helper.silent = False
+                self.run_all(8, watch)
+                self.assertEqual((w.enf.left, there()), ([], True))
+            real, rev = pr.rj, w.enf.rev
+            self.assertIs(w.reserve.there(rev), True)
+            with mock.patch.object(pr, "rj", lambda f: (real(f), w.enf.owe("full", "just now", self.clock(), 30, "why"))[0]):
+                self.assertIs(w.reserve.there(rev), False)
+            self.run_all(8, watch)
+            self.assertIs(there(), True)
             Helper.silent = True  # it hangs
             self.run_all(4, watch)
             self.assertIs(there(), True)
