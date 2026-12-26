@@ -873,7 +873,7 @@ class FakeCrew:
     """Does it at once."""
 
     def __init__(self, zones_=()):
-        self.sent, self.busy, self.broken, self.undone, self.whole = [], {}, (), [], True
+        self.sent, self.busy, self.broken, self.undone, self.whole, self.zones = [], {}, (), [], True, zones_
 
     def send(self, key, fn, *args, most=20, here=True):
         self.sent.append(key)
@@ -968,6 +968,27 @@ class EnforcerTest(Base):
                     jobs[0][0](*jobs[0][1])
                 self.assertEqual(pr.rj(pr.duty_file("full", by, t)), {"kind": "full", "name": by, "since": t, "by": t + 30, "why": "why", "of": whole})
         self.assertEqual(len(os.listdir(pr.RUN + "/duty")), 2)
+
+    def test_a_missed_deadline_of_the_permanent_watcher_wants_a_review(self):
+        """Review 65, 453: once, as soon as it can be written, also when the cooling comes back; by the watcher alone."""
+        for me, attended, n in (("watcher", False, 1), ("watcher", True, 0), ("watch reserve", False, 0), ("watch stop hook", False, 0)):
+            with self.subTest(me=me, attended=attended):
+                self.setUp()
+                self.e, t, said, broken = pr.Enforcer(me, self.fan, self.temp, self.capper), self.clock(), [], [1, 1]
+
+                def inhibit(why):
+                    return False if broken and broken.pop() else said.append(why) or True
+                with mock.patch.object(pr, "ATTENDED", attended), mock.patch.object(pr.pf, "set_inhibit", inhibit):
+                    self.e.owe("full", "start", t, 30, "the watch starts")
+                    self.run_for(29, rpm=1900)
+                    self.assertEqual((said, len(broken), self.capper.calls), ([], 2, []))
+                    self.run_for(4, rpm=1900)
+                    self.assertEqual((said, self.e.unsaid, self.capper.calls[:1]), ([], n == 1, [t + 30]))
+                    self.run_for(12, rpm=1900)
+                    self.assertEqual((len(said), self.e.unsaid), (n, False))
+                    self.assertTrue(all("full start" in x and f"due by {t + 30:.1f}" in x for x in said), said)
+                    self.run_for(6)
+                    self.assertEqual((self.e.left, len(said), self.e.missed), ([], n, {}))
 
     def test_a_file_that_comes_back_is_removed_again(self):
         """Reviews 53 to 56, 421, 424 and 429: a late write or a removal that failed, in permanent use; and at every end what is answered, and only that."""
@@ -1300,6 +1321,20 @@ class CapperTest(Base):
         fixture.put(self.root, os.path.relpath(f, self.root), 90000000)
         self.go()
         self.assertEqual((fixture.limits(self.root), open(f).read().strip()), ([30, 30], "90000000"))
+
+    def test_an_interface_that_comes_later(self):
+        """Review 65, 452: only the disabled one is there when the watcher and its reserve begin, and no thread is to be had any more when the power must go down."""
+        z = self.root + "/sys/class/powercap/intel-rapl:0"
+        os.rename(z, self.root + "/away")
+        with mock.patch.object(pr.Sampler, "_run", lambda s: None):
+            both = [pr.Monitor("watcher", True).enf.capper, pr.eyes("watch reserve", pr.Crew(pr.zones()), beside=True).capper]
+        os.rename(self.root + "/away", z)
+        for self.c in both:
+            for i, w in ((0, 65), (1, 175)):
+                fixture.put(self.root, os.path.relpath(fixture.limit_file(self.root, i), self.root), w * fixture.W)
+            with mock.patch.object(pr, "spawn", mock.Mock(side_effect=RuntimeError("no thread"))), mock.patch.object(pr, "zones", mock.Mock(side_effect=AssertionError("too late to look"))):
+                self.go()
+            self.assertEqual((fixture.limits(self.root), self.c.ok_at), ([30, 30], self.clock()))
 
     def test_never_raises_a_limit(self):
         fixture.put(self.root, os.path.relpath(fixture.limit_file(self.root, 0), self.root), 15000000)
@@ -2301,6 +2336,9 @@ class MonitorTest(Base):
         t = self.clock()
         self.run_all(6, watch)
         self.assertTrue(w.may_go(t, self.clock()))
+        w.enf.missed["x"] = ["why", 0, False]  # review 65, 453: not before that is on the disk
+        self.assertFalse(w.may_go(t, self.clock()))
+        w.enf.missed.clear()
         for k, most in (("temp", 3), ("power", 6), ("mgr", 6), ("vm", 25), ("host", 10), ("ovr", 3), ("rpm", 3)):
             at = w.judge.at[k]
             w.judge.at[k] = self.clock() - most - 0.1

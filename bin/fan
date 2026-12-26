@@ -252,7 +252,7 @@ def turn_on(hw, curve=True):
             raise ValueError(f"{why}; the curve stays off")
         if pf.owner_state() == "held" and not pf.recover(hw):  # what `settle` left to be done after the review
             raise ValueError("manual control of the fan could not be given back; the curve stays off")
-        ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
+        ready(lambda left: pf.watcher_ready(), "prox-fan-watch.service", "the permanent watcher")
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
         r = pf.systemctl("start", "prox-fan-guard.service", timeout=60)
@@ -265,7 +265,8 @@ def turn_on(hw, curve=True):
             break
         pf.sleep(0.5)
     if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then; if that is not healthy any more, the start itself says why
-        ready(lambda: pf.watcher_ready(pf.healthy_guard()), "prox-fan-watch.service", "the permanent watcher", again=True)
+        guard = lambda left: pf.healthy_guard(pf.unit_invocation("prox-fan-guard.service", min(pf.SYSTEMCTL_TIMEOUT_S, left)) or "")
+        ready(lambda left: pf.watcher_ready(guard(left)), "prox-fan-watch.service", "the permanent watcher", again=True)
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
@@ -280,21 +281,23 @@ def turn_on(hw, curve=True):
 
 
 def ready(good, unit, what, again=False):
-    """Start `unit`, which does nothing if it runs, and wait until it is `good`. `again`: it was already, so that its start has no time of its own."""
+    """Start `unit`, which does nothing if it runs, and wait until it is `good`, which is told how many seconds are left. `again`: it was already, so that all of this has 45 s, a start included."""
+    late = ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
     end = pf.clock() + 45
-    if not good():
-        r = pf.systemctl("start", unit, timeout=max(1, end - pf.clock()) if again else 100)
+    if not good(45):
+        left = end - pf.clock()
+        if again and left <= 0:
+            raise late
+        r = pf.systemctl("start", unit, timeout=left if again else 100)
         if r is None or r.returncode != 0:
             raise ValueError(f"{what} did not start; the curve stays off")
     if not again:
         end = pf.clock() + 45  # its own first proof of full speed
-    while True:
-        there = good()
-        if pf.clock() >= end:
-            raise ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
-        if there:
+    while (left := end - pf.clock()) > 0:
+        if good(left) and pf.clock() < end:
             return
-        pf.sleep(0.5)
+        pf.sleep(min(0.5, max(0, end - pf.clock())))
+    raise late
 
 
 def boot(hw):

@@ -2371,7 +2371,7 @@ class TestAlways(FakeTime):
     def test_only_the_heat_is_worth_another_try(self):
         """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest.
         Review 64 as well: the record says itself whether the machine is cool, contradicts itself nowhere, and is not too old when everything was read."""
-        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0), dict(pending=False, owes={}, cool=False)
+        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0, cool=False), dict(pending=False, owes={}, cool=False)
         t = self.clock.t
         for name, guard, beat, temp, kind in (
                 ("hot", hot, {}, 92, pf.NotYet), ("warm", warm, {}, 70, pf.NotYet), ("hot, no reserve", hot, {"reserve": False}, 92, pf.Refuse), ("warm, no reserve", warm, {"reserve": False}, 70, pf.Refuse),
@@ -2381,6 +2381,10 @@ class TestAlways(FakeTime):
                 ("warm and waits", dict(warm, pending=True), {}, 70, pf.Refuse), ("hot, other settings", dict(hot, policy="x"), {}, 92, pf.Refuse), ("hot, another one", dict(hot, invocation="X"), {}, 92, pf.Refuse),
                 ("hot, an old record", dict(hot, mono=t - 4), {}, 92, pf.Refuse), ("one that could not be read, then hot", hot, {}, 92, pf.Refuse),
                 ("warm, no word on that", dict(pending=False, owes={}), {}, 70, pf.Refuse), ("warm, null", dict(warm, cool=None), {}, 70, pf.Refuse), ("warm, a number", dict(warm, cool=0), {}, 70, pf.Refuse),
+                ("hot, no word on that", {k: v for k, v in hot.items() if k != "cool"}, {}, 92, pf.Refuse), ("hot, null", dict(hot, cool=None), {}, 92, pf.Refuse), ("hot, a number", dict(hot, cool=0), {}, 92, pf.Refuse),
+                ("cold, no word on that", dict(pending=False, owes={}), {}, 50, pf.Refuse), ("cold and waits", dict(warm, pending=True), {}, 50, pf.Refuse), ("cold and owes", dict(warm, owes={"heat": 1.0}), {}, 50, pf.Refuse),
+                ("cold, other settings", dict(warm, policy="x"), {}, 50, pf.Refuse), ("cold, a slow reading", dict(warm, mono=t - 2.9), {}, 50, pf.Refuse), ("cold, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 50, pf.Refuse),
+                ("hot and healthy, not at full speed", dict(hot, healthy=True, healthy_since=0.0, full_since=None), {}, 70, pf.Refuse),
                 ("hot and healthy", dict(hot, healthy=True, healthy_since=0.0), {}, 92, pf.Refuse), ("hot, just in time", dict(hot, mono=t - 2.9), {}, 92, pf.NotYet),
                 ("hot, a slow lookup", dict(hot, mono=t - 2.9, pid=-7), {}, 92, pf.Refuse), ("warm, just in time", dict(warm, mono=t - 2.9), {"stock_at": t - 2.9}, 70, pf.NotYet),
                 ("warm, a slow reading", dict(warm, mono=t - 2.9), {}, 70, pf.Refuse), ("warm, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 70, pf.Refuse)):
@@ -5492,7 +5496,7 @@ class TestResume(Base):
         self.start = lambda: subprocess.CompletedProcess([], 1, "", "")
         pf.curve_verified = lambda nonce, wait_s=5: False
         pf.load_config = lambda: everyday_cfg()
-        with mock.patch.multiple(pf, guard_for_start=lambda cfg: ({}, None)):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: (None, None)):
             for rec, rc, aborts in (({"end": 5, "reason": "CPU at 68C"}, 5, 0), ({"end": 0, "reason": "stopped"}, 5, 0), (None, pf.EXIT_ERROR, 1)):
                 self.aborted.clear()
                 with mock.patch.object(pf, "ended_well", lambda hw, nonce: rec):
@@ -5508,7 +5512,7 @@ class TestResume(Base):
         self.start = lambda: during.append(signal.getsignal(signal.SIGTERM)) or subprocess.CompletedProcess([], 1, "", "")
         pf.load_config, pf.curve_verified, pf.on_signals = (lambda: everyday_cfg()), (lambda nonce, wait_s=5: False), self._saved_fns[0]
         pf.abort = lambda *a, **k: during.append(signal.getsignal(signal.SIGTERM)) or 0
-        with mock.patch.multiple(pf, guard_for_start=lambda cfg: ({}, None)):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: (None, None)):
             with mock.patch.object(pf, "ended_well", lambda hw, nonce: {"end": 5, "reason": "CPU at 76C"}):
                 self.assertEqual(pf.resume(self.hw), 5)
             self.assertIs(signal.getsignal(signal.SIGTERM), mine)

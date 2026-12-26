@@ -2252,15 +2252,18 @@ def timely(g, at):
 
 def guard_for_start(cfg):
     """The one record of the guard that a start is decided by before it is submitted, read after the watcher and its reserve, and by when the watcher was at rest. Without a healthy
-    guard, or with `always` without a watcher at rest, a refusal: worth another try only if the heat alone is the reason, by this same record, and everything else is there (398, 413, 448)."""
+    guard, or with `always` without a watcher at rest, a refusal: worth another try only if the heat alone is the reason, by this same record, and everything else is there (398, 413, 448).
+    With `always` that record must also be whole, for a cold start too, and with a word on whether the machine is cool."""
     inv = unit_invocation("prox-fan-guard.service")
     at, judged = watcher_rests() if cfg["always"] else (None, None)
     try:
         g = read_guard()
         hot, good = only_hot(g, inv, cfg), good_guard(g, inv)
+        whole = guard_matches(g, cfg) and g.get("pending") is False and g.get("owes") == {} and type(g.get("cool")) is bool
+        torn = good and is_num(g.get("temp_c")) and g["temp_c"] >= cfg["guard_abort_c"]  # healthy, and too hot for that
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
-    if good == hot:  # neither, or a record that contradicts itself
+    if not good and not hot or torn or cfg["always"] and not whole:
         raise Refuse("prox-fan-guard is not running healthy with these settings")
     if cfg["always"] and not (hot or judged_since_well(judged, g)) or not timely(g, at):
         raise Refuse("the permanent watcher is not there, or still waits for something, or the record of the guard is too old")
@@ -3523,12 +3526,14 @@ def resume(hw=None):
 
 def cool_start(hw, cfg, g, at=None):
     """An operator's start: a reading at or under start_max_c - 10, or in everyday use the rule of a return (Cooling) as the running guard has seen it, by its record `g`. That
-    must say it one way or the other, and it and the watcher's `at` must still count after the reading, or the start is refused for good (448)."""
+    must say it one way or the other, and it and the watcher's `at` must still count after the reading, of a cold machine too, or the start is refused for good (448)."""
     t = hw.temp()
+    if g is not None and not timely(g, at):
+        raise Refuse("prox-fan-guard is not running healthy with these settings: its record, or the permanent watcher's, is too old")
     if t <= cfg["start_max_c"] - 10:
         return
     if cfg["heat_yields"]:
-        if g is None or not guard_matches(g, cfg) or g.get("pending") is not False or g.get("owes") != {} or type(g.get("cool")) is not bool or not timely(g, at):
+        if g is None or not guard_matches(g, cfg) or g.get("pending") is not False or g.get("owes") != {} or type(g.get("cool")) is not bool:
             raise Refuse("prox-fan-guard is not running healthy with these settings")
         if g.get("cool") is True and t < cfg["start_max_c"]:
             return

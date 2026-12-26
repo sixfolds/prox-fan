@@ -405,6 +405,16 @@ stuck.clear()
 ok("a watcher is there again, at full speed", wait(lambda: int(show("prox-fan-watch", "MainPID")) not in (0, pid) and active("prox-fan-watch") and full(), 200))
 clear()
 
+power_on(meanwhile=stuck.set)
+ok("no cooling at boot, and the watcher lives: 30 W", wait(lambda: fixture.limits(ROOT) == [30, 30], 90) and active("prox-fan-watch") and not active("prox-fan-guard"))
+pid = show("prox-fan-watch", "MainPID")
+ok("a review is wanted, by the watcher itself", wait(lambda: "watcher: cooling not verified in time: full start" in inhibited(), 10))
+stuck.clear()
+ok("cooling again: nothing is owed any more", wait(lambda: full() and rj("/run/prox-fan-watch/watch.hb").get("owed") == 0, 60) and show("prox-fan-watch", "MainPID") == pid)
+power_on()
+ok("the next boot has stock power and full speed, and no curve before the review", wait(lambda: active("prox-fan-watch") and full(), 60) and not wait(curve, 40) and "full start" in inhibited() and fixture.limits(ROOT) == [65, 175])
+clear()
+
 power_on(meanwhile=lambda: (shutil.move(os.path.dirname(f"{ROOT}/{OVR}"), ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
 ok("no firmware interface and a slow fan at boot: 30 W, no curve", wait(lambda: fixture.limits(ROOT) == [30, 30], 150) and bool(inhibited()) and not active("prox-fan"))
 print(f"{N} of {N} system checks passed", flush=True)

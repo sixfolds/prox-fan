@@ -490,8 +490,12 @@ def lower(zone, i):
         log(f"cap {os.path.basename(zone)} {i}: {e!r}")
 
 
+QUALIFIED = ("intel-rapl:0", "intel-rapl-mmio:0")  # the power interfaces of this machine's package
+
+
 def zones():
-    return sorted(z for z in glob.glob(p("/sys/class/powercap/intel-rapl*:*")) if os.path.basename(z).count(":") == 1)
+    """Those, whether they are there at this moment or not: at boot one may come later than this process, which must be able to lower it then (452). And any other that is there."""
+    return sorted({p(f"/sys/class/powercap/{z}") for z in QUALIFIED} | {z for z in glob.glob(p("/sys/class/powercap/intel-rapl*:*")) if os.path.basename(z).count(":") == 1})
 
 
 def caps_bad():
@@ -514,6 +518,7 @@ class Crew:
 
     def __init__(self, zones_=()):
         self.lock, self.busy, self.lanes, self.undone, self.whole = threading.Lock(), collections.Counter(), {}, collections.deque(), True
+        self.zones = tuple(zones_)
         for key in [("cap", z, i) for z in zones_ for i in range(3)] + [("cap", "mode")] + [(k,) for k in OTHER]:
             for _ in range(self.LANES):
                 lane = [0, queue.SimpleQueue()]  # its jobs, those under way included
@@ -585,7 +590,7 @@ class Capper:
     RETRY_S = 3
 
     def __init__(self, crew):
-        self.crew, self.ok_at, self.last, self.tries, self.zones = crew, None, -math.inf, 0, zones()
+        self.crew, self.ok_at, self.last, self.tries, self.zones = crew, None, -math.inf, 0, crew.zones or zones()  # once: nothing is looked for when the caps are due
 
     def step(self, why):
         if clock() - self.last < self.RETRY_S:
@@ -593,7 +598,6 @@ class Capper:
         self.last, self.tries = clock(), self.tries + 1
         if self.tries == 1:
             log(f"CAPPING at {CAP_W} W: {why}")
-        self.zones = self.zones or zones()
         for z in self.zones:
             for i in range(3):
                 self.crew.send(("cap", z, i), lower, z, i)
@@ -650,6 +654,7 @@ class Enforcer:
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
         self.asked, self.said = None, None  # the steps' challenge, and the last one answered
+        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that is tried again, written]
 
     @property
     def left(self):
@@ -681,6 +686,28 @@ class Enforcer:
         log(f"OWED {kind} by {d['by']:.1f}: {why}")
         self._record(dict(d, file=f))
         self.copied()
+
+    @property
+    def unsaid(self):
+        """Is the reason of a missed deadline still not on the disk?"""
+        return any(not m[2] for m in list(self.missed.values()))
+
+    def _blame(self, late):
+        """Somebody has to look before anything starts by itself again, after the next boot too, although the cooling may be back by then (453). Tried until it is written; the caps wait for none of it."""
+        for d in late:
+            self.missed.setdefault(d["file"], [f"{self.me}: cooling not verified in time: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']}", -math.inf, False])
+        for f, m in list(self.missed.items()):
+            if m[2]:
+                if all(d["file"] != f for d in late):
+                    del self.missed[f]
+            elif clock() >= m[1]:
+                m[1] = clock() + Capper.RETRY_S
+                self.capper.crew.send(("inhibit",), self._inhibit, m)
+
+    @staticmethod
+    def _inhibit(m):
+        if pf.set_inhibit(m[0]):
+            m[2] = True
 
     def _record(self, d, fn=None):
         """The file of this duty, by a worker, which may be held up for any time. All files are best effort: who finds an old one has time to see that it is answered."""
@@ -790,6 +817,7 @@ class Enforcer:
         late = [d for d in self.left if now >= due(d)]
         if late:
             self.capper.step("; ".join(f"{d['kind']} {d['name']}: {d['why']}" for d in late)[:400])
+        self._blame(late if self.me == "watcher" and not ATTENDED else [])  # of any other process that is its stop hook's
         self._answer(looked)
         self.beat = clock()
 
@@ -1342,7 +1370,7 @@ class Monitor:
             owed = duties()
         except OSError:
             return False
-        if j is None or owed or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
+        if j is None or owed or self.enf.unsaid or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
         more = (("power", BEAT_S), ("vm", VM_S), ("host", HOST_S)) if ATTENDED else ()

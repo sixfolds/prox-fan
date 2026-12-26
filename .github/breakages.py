@@ -367,7 +367,12 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "            since(at + BEAT_S if pf.is_num(at) else None)", "            since(None)"),
  (P, "            since(j)\n", "            pass\n"),
  (P, "sealed({\"at\": clock(), \"judged\": judged, \"rev\"", "sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\""),
- (P, "there(rev), rev=rev, owed=", "there(rev), owed=")]
+ (P, "there(rev), rev=rev, owed=", "there(rev), owed="),
+ (P, "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} | ", "set() | "),
+ (P, "late if self.me == \"watcher\" and not ATTENDED else []", "[]"),
+ (P, "late if self.me == \"watcher\" and not ATTENDED else []", "late"),
+ (P, "        if pf.set_inhibit(m[0]):\n            m[2] = True", "        pf.set_inhibit(m[0])\n        m[2] = True"),
+ (P, "owed or self.enf.unsaid or ATTENDED and (", "owed or ATTENDED and (")]
 
 RUNNER = """
 import io, json, sys, unittest

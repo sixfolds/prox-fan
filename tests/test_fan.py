@@ -347,6 +347,18 @@ class FanTest(unittest.TestCase):
                     return answer(*args, **kw)
                 pf.systemctl, pf.watcher_ready = slow, lambda g=None: g is None or bool(up)
                 self.assertEqual((self.run_fan("on")[0], ("resume",) in calls, limit), (rc, rc == 0, [45]))
+        for ask, first in ((5, 40), (45, None)):  # review 65, 448: nothing is asked for, or started, once the 45 s are over
+            with self.subTest(ask=ask):
+                calls, left, t = self.switch(), [], pf.clock()
+
+                def never(s):
+                    left.append(s)
+                    pf.sleep(min(ask, s))
+                    return False
+                with mock.patch.object(pf, "systemctl", lambda *a, **kw: calls.append(kw["timeout"]) or subprocess.CompletedProcess(a, 0, "", "")), self.assertRaisesRegex(ValueError, "not ready"):
+                    fan.ready(never, "x.service", "x", again=True)
+                self.assertEqual((pf.clock() - t, calls), (45, [first] if first else []))
+                self.assertGreater(min(left), 0)
         pf.watcher_ready = lambda *a: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)
@@ -496,7 +508,7 @@ class FanTest(unittest.TestCase):
         for gone in (False, True):
             with self.subTest(gone=gone):
                 self.units, calls, wait = [], self.switch(healthy=False), pf.sleep
-                pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True, "policy": pf.policy(pf.load_config(pf.CONF)), "invocation": "INV", "pid": 1, "mono": 1.0, "healthy": False, "healthy_since": None,
+                pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True, "policy": pf.policy(pf.load_config(pf.CONF)), "invocation": "INV", "pid": 1, "mono": 1.0, "healthy": False, "healthy_since": None, "cool": False,
                                                        "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0})
 
                 def nap(s):

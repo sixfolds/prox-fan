@@ -1113,5 +1113,20 @@
  ],
  "there(rev), rev=rev, owed= -> there(rev), owed=": [
   "test_the_reserve_is_told_every_duty"
+ ],
+ "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} |  -> set() | ": [
+  "test_an_interface_that_comes_later"
+ ],
+ "late if self.me == \"watcher\" and not ATTENDED else [] -> []": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "late if self.me == \"watcher\" and not ATTENDED else [] -> late": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if pf.set_inhibit(m[0]):\n            m[2] = True ->         pf.set_inhibit(m[0])\n        m[2] = True": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "owed or self.enf.unsaid or ATTENDED and ( -> owed or ATTENDED and (": [
+  "test_no_retirement_by_old_readings_or_at_other_power"
  ]
 }
