@@ -25,7 +25,7 @@ jobs:
           for f in install.sh uninstall.sh session-r11/*.sh; do bash -n "$f"; done
           python3 -c 'import sys; compile(open("bin/prox-fan").read(), "bin/prox-fan", "exec")'
           python3 -c 'compile(open("bin/fan").read(), "bin/fan", "exec")'
-          python3 -m py_compile session-r11/r11.py session-r11/rampsim.py research/amlfields.py session-r14/*.py
+          python3 -m py_compile session-r11/r11.py session-r11/rampsim.py research/amlfields.py session-r14/*.py ui/*.py
       - name: Controller unit tests (no skips)
         run: |
           set -o pipefail
@@ -41,6 +41,14 @@ jobs:
           grep -Eq '^Ran [1-9][0-9]* tests? in ' fan.txt
           grep -qx OK fan.txt
           rc=0; grep -q skipped fan.txt || rc=$?
+          [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
+      - name: Local page tests (no skips)
+        run: |
+          set -o pipefail
+          python3 -m unittest -v ui/test_fanui.py 2>&1 | tee ui.txt
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' ui.txt
+          grep -qx OK ui.txt
+          rc=0; grep -q skipped ui.txt || rc=$?
           [ $rc = 1 ] || { echo "tests were skipped (or grep failed: $rc)"; exit 1; }
       - name: Session helper tests (no skips)
         working-directory: session-r11

@@ -13,6 +13,7 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 |---|---|
 | `bin/prox-fan` | The controller, guard, probe, calibration and recovery (Python 3, standard library only) |
 | `bin/fan` | Shell command: current status, and changing curve settings |
+| `ui/` | A local web page for a workstation: live graph, curve drafts, logs and the fan mode, over SSH. See [ui/README.md](ui/README.md) |
 | `tests/` | Unit tests for the controller (simulated hardware) and the `fan` command |
 | `systemd/` | Units: controller, guard, probe, calibration, test load |
 | `dkms/`, `upstream/` | The `dell_smm_hwmon` patch (`fan_control=2`) as a DKMS module, and the upstream source it patches |
@@ -47,13 +48,13 @@ cannot change safety limits or calibration results. It never writes to the hardw
 
 CI runs on every push (`.github/workflows/ci.yml`):
 
-- controller and `fan` command unit tests, session helper tests and the script fixture tests, all on Linux with no test skipped;
+- controller, `fan` command and `ui/` unit tests, session helper tests and the script fixture tests, all on Linux with no test skipped;
 - syntax of every script;
 - the reviewed hash manifest still matches the files;
 - no private host details in the tree;
 - the fan-model simulation, with its results as a build artifact.
 
-Locally: `python3 -m unittest tests/test_prox_fan.py`, `python3 -m unittest tests/test_fan.py`, `(cd session-r11 && python3 -m unittest test_r11.py)`,
+Locally: `python3 -m unittest tests/test_prox_fan.py`, `python3 -m unittest tests/test_fan.py`, `python3 -m unittest ui/test_fanui.py`, `(cd session-r11 && python3 -m unittest test_r11.py)`,
 `bash session-r11/test_lib.sh`.
 
 ## Licence

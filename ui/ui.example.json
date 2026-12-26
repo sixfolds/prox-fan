@@ -1,0 +1,7 @@
+{
+ "host": "root@ADDRESS-OF-THE-MACHINE",
+ "key": "/path/to/ssh-key",
+ "data": "/path/to/a/folder/for/recorded/readings",
+ "history": [],
+ "port": 8790
+}

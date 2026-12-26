@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="token" content="{{TOKEN}}">
+<title>Fan and temperature</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Fan and temperature</h1>
+  <span id="live" class="badge" role="status">Connecting</span>
+  <span id="clock"></span>
+</header>
+<p id="banner" role="alert" hidden></p>
+
+<main>
+<section id="now" aria-label="Now">
+  <div class="tile big"><h2>CPU temperature</h2><p id="v-temp">-</p><small id="n-temp"></small></div>
+  <div class="tile big"><h2>Fan speed</h2><p id="v-rpm">-</p><small id="n-rpm"></small></div>
+  <div class="tile"><h2>Who controls the fan</h2><p id="v-control">-</p><small id="n-control"></small></div>
+  <div class="tile"><h2>CPU power</h2><p id="v-power">-</p><small id="n-power"></small></div>
+  <div class="tile"><h2>CPU busy</h2><p id="v-busy">-</p><small></small></div>
+</section>
+
+<section id="graph" class="card">
+  <div class="bar">
+    <h2>Live graph</h2>
+    <fieldset id="ranges"><legend class="hide">Time range</legend>
+      <label><input type="radio" name="range" value="300"><span>5 min</span></label>
+      <label><input type="radio" name="range" value="3600" checked><span>1 hour</span></label>
+      <label><input type="radio" name="range" value="21600"><span>6 hours</span></label>
+      <label><input type="radio" name="range" value="86400"><span>24 hours</span></label>
+    </fieldset>
+    <label class="check"><input type="checkbox" id="show-power"> Power</label>
+    <label class="check"><input type="checkbox" id="show-replay" checked> Draft curve</label>
+  </div>
+  <div id="live-chart" class="chart"></div>
+  <div id="live-legend" class="legend"></div>
+  <p id="replay-text"></p>
+  <p class="note">The draft line shows only the speed the draft curve would have <b>asked for</b> at the temperatures that were recorded.
+    It cannot show how much cooler the CPU would have been. The safety stops of the software are not in it.</p>
+</section>
+
+<section id="controls" class="card">
+  <h2>Controls</h2>
+  <h3>Fan mode</h3>
+  <div class="buttons"><button id="b-full">Full speed</button><button id="b-dell">Dell automatic</button></div>
+  <p id="mode-why" class="note"></p>
+  <h3>Fan software</h3>
+  <div class="buttons"><button id="b-on">Software on</button><button id="b-off">Software off</button></div>
+  <p id="soft-why" class="note"></p>
+  <div id="result" role="status"></div>
+</section>
+
+<section id="software" class="card">
+  <h2>Fan software (prox-fan)</h2>
+  <p id="soft-state" class="state">-</p>
+  <dl id="soft-list"></dl>
+</section>
+
+<section id="curve" class="card">
+  <div class="bar"><h2>Fan curve</h2>
+    <label class="check">Preset <select id="presets"></select></label>
+    <button id="b-load">Load</button><button id="b-del">Delete preset</button>
+  </div>
+  <div class="split">
+    <div>
+      <div id="curve-chart" class="chart"></div>
+      <div id="curve-legend" class="legend"></div>
+      <p class="note">Drag a point, or select it and use the arrow keys. The small dots are real readings of the last 24 hours. If they lie
+        above your curve, the curve asks for less than the fan did. Dots also show the fan while it was still changing speed.</p>
+    </div>
+    <div>
+      <table id="points"><thead><tr><th>Temperature, &deg;C</th><th>Fan, RPM</th><th>Measured on Dell, RPM</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="buttons"><button id="b-add">Add point</button></div>
+      <p id="check" role="status"></p>
+      <div class="buttons"><input id="name" maxlength="40" placeholder="Preset name" aria-label="Preset name"><button id="b-preset">Save preset</button></div>
+      <div class="buttons"><button id="b-save" class="main">Save curve to the machine</button></div>
+      <p class="note">A saved curve is used only when the fan software next starts. It does not change the fan now.</p>
+      <p id="fixed" class="note"></p>
+      <div id="save-result" role="status"></div>
+    </div>
+  </div>
+</section>
+
+<section id="logs" class="card">
+  <div class="bar"><h2>Logs</h2>
+    <div id="tabs" role="tablist" aria-label="Logs">
+      <button role="tab" data-tab="changes">Changes</button>
+      <button role="tab" data-tab="readings">Readings</button>
+      <button role="tab" data-tab="journal">Software log</button>
+      <button role="tab" data-tab="sessions">Earlier tests</button>
+    </div>
+  </div>
+  <div id="log" role="tabpanel" tabindex="0" aria-label="Log"></div>
+  <div id="old" hidden><h3 id="old-title"></h3><div id="old-chart" class="chart"></div><div id="old-legend" class="legend"></div></div>
+</section>
+</main>
+
+<dialog id="ask"><h2 id="ask-title"></h2><p id="ask-text"></p>
+  <div class="buttons"><button id="ask-no" autofocus>Cancel</button><button id="ask-yes" class="main"></button></div></dialog>
+</body>
+</html>
