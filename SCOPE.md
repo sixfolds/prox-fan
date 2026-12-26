@@ -150,11 +150,11 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
 
 1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
    (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, by default), thermal priority 85/81 C (two readings),
-   `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 (three readings in a row; a test configuration allows one only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
+   `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 for 5 s (`crit_hold_s`; a test configuration allows one reading only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
    The curve is the operator's (`fan curve`), by default 55 C 1,500, 70 C 2,000, 80 C 3,200 and 86 C 4,017 RPM: about 80 C under load is its aim, not a promise, since
    at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
-2. **Yield** (`Controller._heat`): `crit_c` (three readings in a row), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
+2. **Yield** (`Controller._heat`): `crit_c` for 5 s by readings that follow each other (at most 2.5 s apart, none lower or missing; review 48), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
 3. **The end of a run** (242): an everyday start records its invocation and nonce before the override goes off, or refuses (249); its end is recorded when its own
@@ -199,26 +199,29 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **A permanent watcher**, `prox-fan-watch.service`: `session-r14/protect.py watch always` from its own copy in `/usr/local/lib/prox-fan`, with its own readings, judgement, 30 s deadlines, abort and
      power caps, as in the attended session, but without attendance, keeper and session. A silent guest, a busy host or a power state other than stock lowers no power there: with control running the last is a trip to full speed,
      with an inhibit. It runs whether the curve is on or not, so somebody still looks after the guard has died (243) or a recovery command was killed (290).
-   - **Each supervises the other.** With `always` the controller takes no control unless this watcher reported in the last 3 s and waits for nothing, and ends as a fault when it was silent for 8 s; the guard raises an emergency when control goes
+   - **Each supervises the other.** With `always` the controller takes no control unless this watcher reported in the last 3 s and waits for nothing, by a reading of the power limits that began in those 3 s as well (406), and ends as a fault when it was silent for 8 s; the guard raises an emergency when control goes
      on 4 s longer. The watcher trips on a silent guard or controller. When it dies, its stop hook goes on with its deadlines, and systemd starts it again (396): only the watcher, never the curve, which its
      end has inhibited. A duty that nobody answered yet stays on the disk and the next watcher takes it over by its own deadline; a hook that still owes something asks for that watcher itself.
+   - **A reserve** (397, 405): the permanent watcher keeps a second process beside it with every thread already started. It does nothing until the watcher is gone, however that happens; from that moment it keeps the deadlines, the old ones
+     on the disk included, and lowers the power when one passes. It aborts and inhibits nothing, which is the stop hook's, and it stays until nothing is owed or a later watcher has a reserve of its own. Without it no start is admitted. The command that
+     retires the watcher waits only as long as the watcher lives.
    - **Stock power is a condition of a start** (review 46): with `always` neither the first start nor a return is admitted unless the watcher reads the stock limits just then. Other limits lower no power and restore none; the start waits.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
-     somebody has looked and cleared it (`prox-fan clear-inhibit`). The same goes for a review of reasons that was not finished (399).
+     somebody has looked and cleared it (`prox-fan clear-inhibit`). The same goes for a review of reasons that was not finished (399): its reasons are shown and cleared with the others, once no supervised session is left; and nothing starts for permanent use beside such a session. In a session the review of a fault closes exactly the run that ended in it (407).
    - **No thread, no start** (291, 345): guard and watcher end before their first reading if a protecting thread cannot be had. The watcher has two started threads for every kind of protecting write, so that a second attempt does not
      wait for a hung first one, and what no thread can take never runs in the caller's loop. A stop hook without any thread caps the power before it does anything that may wait for the disk, and a guard whose watching thread cannot be replaced ends, so that its hook protects (397). The guard has a fresh time limit for every observation, also after one that hung and after a resolved emergency (288), and an abort that reached
-     neither cooling nor caps comes again by the deadline that is still ahead (289), which is kept even if the observation in between hangs (395).
-   - **A boot.** (a) The watcher's unit runs `prox-fan settle` first: full speed by the BIOS, whatever driver is there; control that was never released, or a run that is still open, means the machine went down in it, and inhibits. It writes the override and nothing else: no fan command and no reading of the driver, which may
+     neither cooling nor caps comes again by the deadline that is still ahead (289), which is kept to the second even if the observation in between hangs (395).
+   - **A boot.** (a) The watcher's unit runs `prox-fan settle` first: full speed by the BIOS, whatever driver is there; control that was never released, or a run that is still open, means the machine went down in it, and inhibits. It writes the override and nothing else: no fan command, and it does not even look for the driver, which may
      hang (401). The release is made up for by the next `fan on`, after the review.
-     (b) The watcher proves full speed. (c) `prox-fan-boot.service` runs `fan boot`: `fan on` with all its checks, tried again every minute only while the CPU is too hot, as the controller or the guard itself says so (398); any other refusal ends it, at full speed.
+     (b) The watcher proves full speed. (c) `prox-fan-boot.service` runs `fan boot`: `fan on` with all its checks, tried again every minute only while the CPU is too hot, as the controller or the guard itself says so (398); any other refusal ends it, at full speed; so does `fan off` while it waits, and a changed setting (404).
      It does not run with an inhibit.
    - **The calibration over boots.** `prox-fan carry`, once by the operator on the calibration's own boot, binds it to the hashes of the calibration and the probe, the machine, its board and its BIOS version and date.
      Kernel, driver, command pair and the driver's capability are compared afresh at every start. Without `carry` a calibration ends with its boot, as before.
    - **A shutdown.** By the order of the units the controller ends first (released, full speed verified), then the guard, whose `ExecStop` asks for its clean end only when systemd says the machine is stopping, then the watcher, which retires at rest.
      Whatever is not at rest goes through its stop hook, which protects and inhibits.
-   - **Records.** The watcher writes every change, else a line every 10 s, into the journal; the controller's cycle records are limited to 40 MB; the independent logger (`ui/host.py log`) writes a line every 3 s, for 400 days at most and never into the last 2 GB.
+   - **Records.** The watcher writes every change, else a line every 10 s, into the journal; the controller's cycle records, with the reading that decided each yield (403), are limited to 40 MB; the independent logger (`ui/host.py log`) writes a line every 3 s, for 400 days at most and never into the last 2 GB.
    - The two units are installed but not enabled; enabling them is the operator's.
 
 **Changed in the test configuration too:** the power caps of 6 and their 30 s; the admission lock; the disarm is taken by the running guard instead of its stop signal handler, needs its live requester and ends with one more look at the fan; any `systemctl stop` of the guard aborts; a stop of the
@@ -228,7 +231,7 @@ unit into the guard, its start limit is 45 s, and it loads the `msr` module; the
 **Known and accepted:** starting the probe or calibration unit by hand while the curve runs still stops the curve, because `Conflicts=` acts before any check the unit could make. That is a
 clean stop at verified full speed; the experiment then refuses and leaves this boot's results alone (253).
 
-**Needed before unattended use** (reviews 34 and 35): the permanent watcher and the rest of 10, built after review 44 against its closed list U1-U11 and not reviewed yet. Built since review 44 as well: 292 (a disarm is taken aside and judged again), 293 (faults before the stop, which is looked at once more between the last two writes), 294 (a start that was over when first seen) and 295 (the guard is judged once more under the hardware lock). 
+**Needed before unattended use** (reviews 34 and 35): the permanent watcher and the rest of 10, built after review 44 against its closed list U1-U11. Reviews 45 to 48 required changes; those of review 48 (371, 394-399, 401-408) are made and not reviewed yet. Built since review 44 as well: 292 (a disarm is taken aside and judged again), 293 (faults before the stop, which is looked at once more between the last two writes), 294 (a start that was over when first seen) and 295 (the guard is judged once more under the hardware lock). 
 
 **Not in this revision:** any change to the driver, the control law or the T6 limits. For 217 and 218 the
 candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.

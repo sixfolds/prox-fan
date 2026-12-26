@@ -185,12 +185,6 @@
  "            self.want, start, self.aborting = reason, not self.aborting, True ->             self.want, start, self.aborting = reason if not self.aborting else None, not self.aborting, True": [
   "test_a_loss_during_an_abort_is_followed_by_another"
  ],
- "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if how == \"success exited 0\":": [
-  "test_stop_hook"
- ],
- "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
-  "test_stop_hook"
- ],
  "if pf.is_num(h.get(\"mono\")) and h[\"mono\"] + BEAT_S < now: -> if False:": [
   "test_stop_hook"
  ],
@@ -745,12 +739,6 @@
  "under = not halted(c) and under_load( -> under = under_load(": [
   "test_a_yield_counts_for_the_load_it_was_decided_under"
  ],
- "span >= seconds and -> True and": [
-  "test_trigger"
- ],
- "and len(run) >= least else -> else": [
-  "test_trigger"
- ],
  "run.get(\"confirmed\") is True and run.get(\"end\") in -> run.get(\"end\") in": [
   "test_who_may_have_had_the_fan_last"
  ],
@@ -802,9 +790,6 @@
  ],
  "need((rj(pf.GUARD_STATUS) or {}).get(\"policy\") == policy and -> need(": [
   "test_only_the_approved_settings_are_started"
- ],
- "\"temp_mono\", least=3) -> \"temp_mono\", least=2)": [
-  "test_trigger"
  ],
  "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"never\")": [
   "test_a_return_that_was_over_before_it_was_seen",
@@ -864,10 +849,67 @@
  "whole = settled and all( -> whole = all(": [
   "test_a_yield_of_unknown_class_is_never_passed_over"
  ],
- "tried.get(\"controller\") == y[\"controller\"] and any( -> True or any(": [
+ "if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if not hook or how == \"success exited 0\":": [
+  "test_stop_hook"
+ ],
+ "if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_stop_hook"
+ ],
+ "(not hook or how == \"success exited 0\") and soon -> how == \"success exited 0\" and soon": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ "if run and span >= seconds else -> if run else": [
+  "test_trigger"
+ ],
+ "held(95, 5, \"temp_mono\") -> held(95, 4, \"temp_mono\")": [
+  "test_trigger"
+ ],
+ "not (its_own(y) and under_load -> not (under_load": [
   "test_a_yield_of_unknown_class_is_never_passed_over"
  ],
- "and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])):\n                raise -> ):\n                raise": [
+ "(its_own(y) and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])): -> its_own(y):": [
   "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "            if not its_own(y): ->             if False:": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ " and bool(tried.get(\"nonce\")) and any( ->  and any(": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "            s = dict(s, invocation=s.get(\"by\")) ->             pass": [
+  "test_a_first_start_of_which_only_the_last_word_is_seen"
+ ],
+ "            self.unread = v is None ->             self.unread = False": [
+  "test_the_permanent_watcher"
+ ],
+ "stock_at=self.judge and self.judge.t0[\"power\"] -> stock_at=0": [
+  "test_the_permanent_watcher"
+ ],
+ "reserve=self.reserve and self.reserve.there() -> reserve=True": [
+  "test_the_permanent_watcher"
+ ],
+ "and clock() - self.at >= 10: -> and True:": [
+  "test_the_permanent_watcher"
+ ],
+ " or not hook and not relieved(): -> :": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "    if hook:\n        act.protect( ->     if True:\n        act.protect(": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ "        if not here:\n            break ->         if False:\n            break": [
+  "test_bye_waits_only_for_a_watcher_that_lives"
+ ],
+ "o.get(\"invocation\"), o.get(\"nonce\")) ==  -> o.get(\"invocation\"), c[\"nonce\"]) == ": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "    released()\n    archive(pf.OPEN ->     archive(pf.OPEN": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "    close_run()\n    archive( ->     archive(": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "need(not os.path.lexists(pf.INHIBIT + CLAIMED), \"an earlier -> need(True, \"an earlier": [
+  "test_a_second_review_takes_nothing_from_the_first"
  ]
 }

@@ -25,6 +25,7 @@ uses the prox-fan installed beside it for every check and every start.
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -246,9 +247,9 @@ def turn_on(hw, curve=True):
             check_idle()
             save(pf.everyday(cfg))
     if cfg["always"]:
-        r = pf.systemctl("list-units", "--no-legend", "--plain", "--state=active,activating,deactivating,reloading", "s14-*")
-        if r is None or r.returncode != 0 or r.stdout.strip() or os.path.lexists("/run/s14/restoring.json"):
-            raise ValueError("a supervised session or its restoration of the power limits is not finished; the curve stays off")
+        why = pf.session_left()
+        if why:
+            raise ValueError(f"{why}; the curve stays off")
         if pf.owner_state() == "held" and not pf.recover(hw):  # what `settle` left to be done after the review
             raise ValueError("manual control of the fan could not be given back; the curve stays off")
         ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
@@ -292,19 +293,30 @@ def ready(good, unit, what):
 
 def boot(hw):
     """prox-fan-boot.service: `fan on`, as soon as the CPU is cool enough. Every other refusal ends it, at full speed: then somebody has to look."""
-    if not pf.load_config(pf.CONF)["always"]:
-        raise ValueError("`fan always on` first")
+    began = pf.clock()
     while True:
         try:
-            with pf.admission():
+            with pf.admission():  # under it every time: what was said meanwhile counts (404)
+                if not pf.load_config(pf.CONF)["always"]:
+                    raise ValueError("`fan always on` first")
+                if os.path.lexists(boot_off()) and not (attempt(lambda: pf.read_json(boot_off())["mono"]) or math.inf) < began:
+                    raise ValueError("`fan off` was asked for")
                 return turn_on(hw)
         except pf.NotYet as e:
             print(f"not yet: {e}", flush=True)
         pf.sleep(60)
 
 
+def boot_off():
+    """When `fan off` was last asked for: a start at boot that is older than that starts nothing any more."""
+    return pf.RUN_DIR + "/boot.off"
+
+
 def turn_off(hw):
-    pf.systemctl("stop", "prox-fan-boot.service")  # under the admission lock, so it is only waiting
+    attempt(lambda: pf.write_json_atomic(boot_off(), {"mono": pf.clock()}))
+    pf.systemctl("stop", "prox-fan-boot.service", timeout=100)  # under the admission lock, so it is only waiting
+    a = pf.systemctl("is-active", "prox-fan-boot.service")
+    waits = a is None or a.stdout.strip() not in ("inactive", "failed", "unknown")
     units = running()
     if units is None:
         raise ValueError("systemd did not answer; nothing stopped")
@@ -321,6 +333,8 @@ def turn_off(hw):
             raise ValueError("the guard did not end cleanly; `fan` shows the state")
     elif not pf.writers_quiet() or not pf.recover(hw):
         raise ValueError("full speed is NOT verified; `fan` shows the state")
+    if waits:
+        raise ValueError("the curve is off, the fan at full speed; but the start at boot did not end: `fan off` again")
     print("The fan curve is off; the fan is at full speed.")
     return 0
 

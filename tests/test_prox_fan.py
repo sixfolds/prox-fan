@@ -1431,12 +1431,12 @@ class TestEveryday(FakeTime):
 
     def test_config_is_exactly_the_qualified_one(self):
         self.assertEqual(pf.validate(dict(self.c0)), self.c0)
-        for k, v in (("ema_tau_s", 10), ("crit_c", 94), ("guard_max_w", 35), ("require_guard", False), ("curve", [[60, 1000], [80, 2000]]), ("crit_enter_n", 2), ("start_max_c", 65)):
+        for k, v in (("ema_tau_s", 10), ("crit_c", 94), ("guard_max_w", 35), ("require_guard", False), ("curve", [[60, 1000], [80, 2000]]), ("crit_hold_s", 4), ("start_max_c", 65)):
             with self.subTest(k=k), self.assertRaisesRegex(ValueError, "everyday"):
                 pf.validate(dict(self.c0, **{k: v}))
         with self.assertRaisesRegex(ValueError, "levels"):
             pf.validate(dict(pf.DEFAULTS, heat_yields=True))
-        for k, v in (("auto_return", True), ("crit_enter_n", 2), ("crit_enter_n", 3)):  # review 44, 375: not for a test configuration
+        for k, v in (("auto_return", True), ("crit_hold_s", 1), ("crit_hold_s", 5)):  # review 44, 375: not for a test configuration
             with self.subTest(k=k), self.assertRaisesRegex(ValueError, "everyday use only"):
                 pf.validate(dict(pf.DEFAULTS, **{k: v}))
 
@@ -1454,9 +1454,9 @@ class TestEveryday(FakeTime):
             pf.validate(dict(self.c0, curve=[[45, 3000], [60, 4100]]))
         self.assertEqual(pf.everyday(dict(self.c0, heat_yields=False, curve=floor))["curve"], self.c0["curve"])  # that of a test is not taken over
 
-    def test_critical_heat_yields_at_the_third_reading(self):
+    def test_critical_heat_yields_after_five_seconds(self):
         c = self.begun()
-        for t in (95, 95, 94, 100, 100, 60, 95, 95):  # one or two readings at a time are a spike
+        for t in (95, 99, 100, 97, 95, 94, 100, 100, 60, 95, 95, 95, 95, 95):  # what is shorter is a spike
             self.hw.temp_c = t
             self.sec(c)
         self.ends(pf.Yield, "critical 95C", c)
@@ -1464,11 +1464,19 @@ class TestEveryday(FakeTime):
     def test_critical_readings_that_do_not_follow_each_other_do_not_count_together(self):
         c = self.begun()
         self.hw.temp_c = 96
-        self.sec(c, 2)
+        self.sec(c, 3)
         self.hw.fail["temp"] = OSError("blip")
         self.sec(c)
         self.hw.fail.clear()
+        self.sec(c, 5)
+        self.ends(pf.Yield, "critical 96C", c)
+        self.tearDown()
+        self.setUp()
+        c = self.begun()
+        self.hw.temp_c = 96
         self.sec(c, 2)
+        self.clock.t += 1.6  # one 2.6 s after the last
+        self.sec(c, 5)
         self.ends(pf.Yield, "critical 96C", c)
 
     def test_hot_for_ten_seconds_yields(self):
@@ -1480,14 +1488,14 @@ class TestEveryday(FakeTime):
     def test_heat_during_verification_is_a_fault(self):
         c = self.begun(verified=False)
         self.hw.temp_c = 95
-        self.sec(c, 2)
+        self.sec(c, 5)
         self.ends(pf.Fault, "critical", c)
 
     def test_heat_without_a_complete_observation_is_a_fault(self):
         c = self.begun()
         self.hw.temp_c = 95
+        self.sec(c, 5)
         self.hw.fail["rpm"] = OSError("x")
-        self.sec(c, 2)
         self.ends(pf.Fault, "critical", c)
 
     def test_a_fan_fault_wins_over_heat(self):
@@ -1506,16 +1514,16 @@ class TestEveryday(FakeTime):
                     snap = (c.zero_reads, c.floor_since, c.short_since)
                 else:
                     self.fail("no fault")
-                # the same run again, its third critical reading exactly on the observation that completes the fan fault
+                # the same run again, the last of its five critical seconds exactly on the observation that completes the fan fault
                 ticks = _ + 1
                 self.tearDown()
                 self.setUp()
                 c = self.begun()
                 self.hw.temp_c = 95
-                self.sec(c, max(0, 3 - ticks))
+                self.sec(c, max(0, 6 - ticks))
                 self.hw.fan = rpm
                 for left in range(ticks, 1, -1):
-                    self.hw.temp_c = 95 if left <= 3 else 69
+                    self.hw.temp_c = 95 if left <= 6 else 69
                     self.sec(c)
                 self.assertTrue(any(snap))
                 self.hw.temp_c = 95
@@ -1586,20 +1594,24 @@ class TestEveryday(FakeTime):
             self.sec(c)
             high += c.th_high
         self.assertTrue(0 < high < 100, high)
-        self.hw.temp_c = 99  # after two of them a third
+        self.hw.temp_c = 99  # after these two it goes on
+        self.clock.t += 0.01
+        self.sec(c, 3)
         self.ends(pf.Yield, "critical", c)
 
     def test_the_recorded_quarter_of_an_hour(self):
-        """Review 46, 394: control ends at the third critical reading in a row or after 10 s at 90 C without a break, at that very reading, and never else."""
-        for name, rec in heavy().items():
+        """Review 46, 394: control ends after 5 s at 95 C, by readings that follow each other, or after 10 s at 90 C without a break, at that very reading, and never else: not at all as it
+        was, and several times had it been 8 C warmer. Each end is answered at once by full speed; the last one is not, and its caps come in time."""
+        for name, rec in [(f"{name} +{up}", [(t, None if c is None else min(100, c + up)) for t, c in rec]) for name, rec in heavy().items() for up in (0, 8)]:
             with self.subTest(name):
-                want, got, n, hot = [], [], 0, None
+                want, got, since, prev, hot = [], [], None, None, None
                 for t, c in rec:  # what must happen, by the readings alone
-                    n = n + 1 if c is not None and c >= 95 else 0
+                    since = None if c is None or c < 95 else t if since is None or t - prev > 2.5 else since
+                    prev = t
                     hot = (t if hot is None else hot) if c is None and hot is not None or c is not None and c >= 90 else None
-                    if n == 3 or c is not None and hot is not None and t - hot >= 10:
+                    if since is not None and t - since >= 5 or c is not None and hot is not None and t - hot >= 10:
                         want.append(t)
-                        n, hot = 0, None
+                        since = hot = None
                 last, ctl = -1.0, None
                 for t, c in rec:
                     if ctl is None:
@@ -1615,11 +1627,16 @@ class TestEveryday(FakeTime):
                         self.hw.temp_c = c
                     try:
                         self.sec(ctl)
-                    except pf.Yield:
+                    except pf.Yield as e:
                         got.append(t)
-                        ctl = None
+                        ctl, answered, end, caps = None, len(got) < len(want), self.clock.t, []
+                        self.hw.fan, self.hw.cap_power = 5600 if answered else 1900, lambda: caps.append(self.clock.t) or True
+                        with mock.patch.multiple(pf, kill_units=lambda *a, **k: True, busy_cgroups=lambda **k: []):
+                            self.assertIs(pf.end_of_control(self.hw, str(e), False), answered)
+                        self.assertEqual((self.hw.ovr, len(caps), answered and pf.owner_state()), (True, 0 if answered else 1, answered and "released"))
+                        self.assertTrue(answered or 29 <= caps[0] - end <= 31, caps)
                 self.assertEqual(got, want)
-                self.assertTrue(want)
+                self.assertEqual(bool(want), name.endswith("8"))
 
     def test_a_lower_or_missing_reading_restarts_the_30_s(self):
         for how in ("lower", "missing"):
@@ -1826,8 +1843,10 @@ class TestEveryday(FakeTime):
                 self.tearDown()
                 self.setUp()
                 c = self.begun()
-                self.sec(c, 4 if "silent" in how else 1, **({"silent": True} if "silent" in how else {}))
-                self.hw.temp_c = 96
+                self.hw.temp_c = 96  # its five seconds are over at the very reading that finds the guard gone
+                self.sec(c, 1 if "silent" in how else 5)
+                if "silent" in how:
+                    self.sec(c, 4, silent=True)
                 self.ends(pf.Fault, "guard", c, **how)
 
     def test_a_guard_request_on_an_incomplete_observation_is_a_fault(self):
@@ -2246,7 +2265,7 @@ class TestAlways(FakeTime):
         self.beat()
 
     def beat(self, **kw):
-        pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", dict({"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True}, **kw))
+        pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", dict({"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True}, **kw))
 
     def test_the_setting(self):
         self.assertEqual(pf.validate(dict(self.c0)), self.c0)
@@ -2258,7 +2277,8 @@ class TestAlways(FakeTime):
 
     def test_no_start_without_a_watcher_at_rest(self):
         for name, make in (("none", lambda: pf.remove(pf.WATCH_RUN + "/watch.hb")), ("old", lambda: self.beat(mono=self.clock.t - 4)), ("of another time", lambda: self.beat(mono=self.clock.t + 9)),
-                           ("dead", lambda: self.beat(pid=-5)), ("owes", lambda: self.beat(owed=1)), ("caps", lambda: self.beat(writers=1)), ("aborts", lambda: self.beat(aborting=True)), ("other power limits", lambda: self.beat(stock=False)),
+                           ("dead", lambda: self.beat(pid=-5)), ("owes", lambda: self.beat(owed=1)), ("caps", lambda: self.beat(writers=1)), ("aborts", lambda: self.beat(aborting=True)), ("other power limits", lambda: self.beat(stock=False)), ("limits of a while ago", lambda: self.beat(stock_at=self.clock.t - 4)),
+                           ("limits never read", lambda: self.beat(stock_at=None)), ("no reserve", lambda: self.beat(reserve=False)),
                            ("no such field", lambda: pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid()})),
                            ("capped before", lambda: self.beat() or pf.write_json_atomic(pf.WATCH_RUN + "/power.json", {}))):
             with self.subTest(name):
@@ -2273,6 +2293,13 @@ class TestAlways(FakeTime):
         pf.remove(pf.WATCH_RUN + "/power.json")
         self.beat()
         self.assertTrue(pf.watcher_ready())
+        self.hw = FakeHw(ovr=True)
+        self.authorise()
+        with mock.patch.object(pf, "RESTORING", self.dir + "/restoring"):  # review 48, 399: begun since the start was asked for
+            pf.write(pf.RESTORING, "{}")
+            with self.assertRaisesRegex(pf.Refuse, "power limits back"):
+                pf.Controller(self.hw, dict(self.c0), IDENT).start()
+        self.assertEqual(self.hw.writes(), [])
 
     def test_control_ends_when_the_watcher_is_silent(self):
         real = self.clock.sleep
@@ -2330,8 +2357,10 @@ class TestAlways(FakeTime):
             self.assertEqual((self.hw.writes(), os.path.exists(pf.INHIBIT)), ([], False))
         self.hw.ovr = False
         self.hw.fail.update({k: AssertionError("the driver may hang") for k in ("temp", "rpm", "set_state", "set_manual", "set_auto")})  # review 46, 401
+        asked, self.hw.capability = [], lambda: asked.append(1) or "manual"  # nor may it look for the driver (review 48)
         with mock.patch.object(pf, "writers_quiet", lambda: True):
             self.assertEqual((pf.settle(self.hw), self.hw.writes(), pf.owner_state()), (0, [("set_ovr", True)], "held"))
+            self.assertEqual(asked, [])
             self.assertIn("manual control was never released", pf.read(pf.INHIBIT))
             pf.set_owner("released", "test")
             for f, why in ((pf.OPEN, "no confirmed end"), (pf.CLAIMED, "a review of earlier reasons was not finished")):  # 400, 399
@@ -2470,6 +2499,9 @@ class TestBoost(FakeTime):
         st = pf.read_json(pf.STATUS)
         self.assertEqual((rc, [st.get(k) for k in ("mode", "by", "nonce", "gen", "policy")]), (pf.EXIT_STOPPED, ["stopped", "CTLINV", "n", 2, pf.policy(self.c0)]))
         self.assertEqual((rec["rests"][0]["last"]["temp_c"], rec["rests"][0]["last"]["mode"]), (96, "curve"))
+        with open(pf.CYCLES) as f:  # `rests` keeps the last ten only (review 48, 403)
+            log = [x for x in map(json.loads, f) if x["mode"] == "yield"]
+        self.assertEqual([(x["temp_c"], x["gen"], x["reason"]) for x in log], [(96, 1, "critical 96C")])
         for inv, there in (("CTLINV", True), ("OTHER", False), (None, False)):  # its stop hook, and whoever else restores
             self.assertEqual(pf._start_of(inv).get("gen"), 2 if there else None)
 
@@ -2505,7 +2537,7 @@ class TestBoost(FakeTime):
         self.c0, seen = dict(self.c0, always=True), []
 
         def each(t):
-            pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True})
+            pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False, "stock": True, "stock_at": self.clock.t, "reserve": True})
             st = pf.read_json(pf.STATUS) if os.path.exists(pf.STATUS) else {}
             if st.get("waits"):
                 seen.append((st["mode"], st["not_before"], len(self.offs), len(self.hw.writes()), len(pf.read_json(pf.RETURNED)["returns"])))
@@ -2866,14 +2898,19 @@ class TestCoolStart(FakeTime):
 
     def test_when(self):
         c0 = everyday_cfg()
-        for name, t, g, ok in (("cold", 65, None, True), ("no guard", 66, None, False), ("cool", 74, {}, True), ("at the limit", 75, {}, False), ("not cool for long", 66, {"cool": False}, False),
-                               ("an older guard", 66, {"cool": None}, False), ("other settings", 66, {"policy": "x"}, False)):
+        for name, t, g, ok in (("cold", 65, None, True), ("no guard", 66, None, None), ("cool", 74, {}, True), ("at the limit", 75, {}, False), ("not cool for long", 66, {"cool": False}, False),
+                               ("an older guard", 66, {"cool": None}, False), ("other settings", 66, {"policy": "x"}, None)):
             with self.subTest(name):
                 self.hw.temp_c = t
                 rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True}, **g)
                 with mock.patch.object(pf, "healthy_guard", lambda: rec):
                     if ok:
                         pf.cool_start(self.hw, c0)
+                    elif ok is None:  # a guard that is gone or another one is no matter of the heat, unless it says so itself (review 48, 398)
+                        for hot, kind in ((False, pf.Refuse), (True, pf.NotYet)):
+                            with mock.patch.object(pf, "guard_hot", lambda: hot), self.assertRaisesRegex(pf.Refuse, "not running healthy") as cm:
+                                pf.cool_start(self.hw, c0)
+                            self.assertIs(type(cm.exception), kind)
                     else:
                         with self.assertRaisesRegex(pf.NotYet, f"^CPU at {t}C; wait until it is under 65C\n"):
                             pf.cool_start(self.hw, c0)
@@ -2947,11 +2984,13 @@ class TestEverydayGuard(FakeTime):
         self.run_g(4)
         self.assertTrue(self.g.healthy and self.g.answered)
 
+    who = {}
+
     def run_g(self, n=1):
         for _ in range(n):
             self.clock.t += 1
             if self.ctl_mode:
-                pf.write_json_atomic(pf.STATUS, {"mode": self.ctl_mode, "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic()})
+                pf.write_json_atomic(pf.STATUS, dict({"mode": self.ctl_mode, "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic()}, **self.who))
             elif os.path.exists(pf.STATUS):
                 os.remove(pf.STATUS)
             self.g.tick()
@@ -3319,12 +3358,13 @@ class TestEverydayGuard(FakeTime):
 
     def test_the_recorded_quarter_of_an_hour(self):
         """Review 46, 394: heat is asked about after 10 s and owed an answer after 30 s, from its first reading; 5 s under it without a gap end it. Each request is answered here by
-        a rest at full speed, except in the last round: there nobody answers."""
+        a rest at full speed; in the second round by nobody; in the third control ends, but the fan does not follow. The end of control is owed full speed by its own time (review 48)."""
         for name, rec in heavy().items():
-            for answers in (True, False):
+            for answers in (True, False, None):
                 with self.subTest(name, answers=answers):
                     self.tearDown()
                     self.setUp()
+                    self.who = {"invocation": "I", "gen": 1, "nonce": "n"}
                     self.curve()
                     since = cool = at = None
                     asked, last = 0, -1.0
@@ -3354,27 +3394,64 @@ class TestEverydayGuard(FakeTime):
                             self.assertTrue(self.g.ask, t)
                         if since is not None:
                             self.assertAlmostEqual(self.g.owes()["heat"], self.clock.t - (t - since) + 30)
-                        if answers and self.g.ask:
+                        if answers is not False and self.g.ask:
                             asked += 1
-                            self.ctl_mode, self.hw.ovr, self.hw.fan = None, True, 5600
-                            self.run_g(4)
-                            self.assertEqual((self.g.ask, self.g.heat_since, self.g.emergency), (False, None, None))
+                            heat = self.g.owes()["heat"]
+                            self.assertEqual((self.g.run, self.g.answered), (("I", asked, "n"), False))
+                            self.ctl_mode, self.hw.ovr, self.hw.fan = "recovering", True, 3000
+                            self.run_g()
+                            owes = {"heat": heat, "absent": self.clock.t + 30}
+                            self.assertEqual((self.g.owes(), self.g.run, self.g.missed), (owes, ("I", asked, "n"), None))
+                            if answers is None:
+                                self.run_g(math.ceil(heat - self.clock.t) - 1)
+                                self.assertEqual((self.g.owes(), self.g.emergency), (owes, None))
+                                self.run_g(2)
+                                self.assertIn("not answered by full speed", self.g.emergency)
+                                self.assertEqual([due for _, _, due in self.aborts], [heat])
+                                break
+                            self.hw.fan = 5600
+                            self.run_g(2)
+                            self.assertEqual(self.g.owes(), owes)  # two readings are no answer
+                            self.run_g(2)
+                            self.assertEqual((self.g.ask, self.g.owes(), self.g.answered, self.g.emergency), (False, {}, True, None))
+                            self.who = dict(self.who, gen=asked + 1)
                             self.hw.temp_c = 60
                             self.run_g(4)
                             self.curve()
                             since = cool = None
-                    self.assertTrue(asked if answers else late)
+                    self.assertTrue(late if answers is False else asked)
 
     def test_a_deadline_that_is_carried_is_kept_although_an_observation_hangs(self):
         """Review 46, 395."""
         self.heat_emergency((4, 5.0, False))
         by = self.g.carry = self.clock.t + 8  # before a hung observation is one by itself
-        self.assertEqual(self.g.self_due(), by + 2)
+        self.assertEqual(self.g.self_due(), by)
         fb = pf.CapFallback(self.hw, due=self.g.self_due)
-        for at, tried in ((by + 1.9, False), (by + 2, True)):
+        for at, tried in ((by - 0.1, False), (by, True)):
             self.clock.t = at
             fb.poll()
             self.assertIs(fb.tried, tried)
+        self.clock.t += 1
+        self.g.watched(fb)
+        self.assertEqual(self.g.self_due(), self.g.done_at + 15)  # tried: then with the spacing of the aborts
+
+    def test_a_deadline_that_passes_unseen_is_still_due(self):
+        """Review 48, 395: the process stood still between the last look of an attempt and its end."""
+        t = self.clock.t
+        self.g.emergency = "x"
+
+        def paused(reason):
+            self.g.carry, self.clock.t = self.clock.t + 2, self.clock.t + 5
+            return 4
+        self.g.abort_fn = paused
+        self.g._act()
+        self.assertEqual((self.g.carry, self.g.self_due(), self.clock.t), (t + 2, t + 2, t + 5))
+        fb = pf.CapFallback(self.hw, due=lambda: 0)
+        fb.poll()  # for another reason, before the next deadline
+        self.g.carry = self.clock.t + 1
+        self.clock.t += 2
+        self.g.watched(fb)
+        self.assertEqual(self.g.self_due(), self.g.carry)
 
     def test_the_guard_ends_when_nobody_can_watch_over_it_any_more(self):
         """Review 46, 397: before the next observation; its stop hook then protects."""
@@ -4088,6 +4165,24 @@ class TestRecover(Base):
         with mock.patch.object(os, "listdir", mock.Mock(side_effect=PermissionError("no"))):
             self.assertTrue(pf.blocked())
             self.assertIn("cannot look", pf.why_blocked())
+
+    def test_what_a_review_had_taken_is_cleared_once_no_session_is_left(self):
+        """Review 48, 399."""
+        pf.write(pf.CLAIMED, "T taken\n")
+        said = []
+        for left, rc, there in (("a session", pf.EXIT_REFUSED, True), (None, 0, False)):
+            with mock.patch.multiple(pf, session_left=lambda: left, log=said.append):
+                self.assertEqual((pf.main(["prox-fan", "clear-inhibit"]), os.path.exists(pf.CLAIMED), any("T taken" in x for x in said)), (rc, there, not there))
+
+    def test_whether_a_session_is_left(self):
+        answer = lambda rc, out: lambda *a, **k: subprocess.CompletedProcess(a, rc, out, "")
+        with mock.patch.object(pf, "RESTORING", self.dir + "/restoring"):
+            for says, restoring, left in ((answer(0, ""), False, False), (answer(0, "s14-watch.service loaded active running x\n"), False, True), (answer(1, ""), False, True), (lambda *a, **k: None, False, True),
+                                          (answer(0, ""), True, True)):
+                if restoring:
+                    pf.write(pf.RESTORING, "{}")
+                with mock.patch.object(pf, "systemctl", says):
+                    self.assertEqual(pf.session_left() is not None, left)
 
     def test_a_reason_finished_while_it_is_cleared_stays(self):
         """Review 46, 386: it was shown as unfinished, and is whole by the time it would go."""
@@ -4822,6 +4917,31 @@ class TestResume(Base):
                 self.aborted.clear()
                 with mock.patch.object(pf, "ended_well", lambda hw, nonce: rec):
                     self.assertEqual((pf.resume(self.hw), len(self.aborted)), (rc, aborts))
+
+    def test_after_a_confirmed_refusal_a_stop_is_heard_again(self):
+        """Review 48, 404: `fan boot` goes on waiting in this very process; only an abort must not be interrupted."""
+        def mine(signum, frame):
+            pass
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, mine))
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        during = []
+        self.start = lambda: during.append(signal.getsignal(signal.SIGTERM)) or subprocess.CompletedProcess([], 1, "", "")
+        pf.load_config, pf.curve_verified, pf.on_signals = (lambda: everyday_cfg()), (lambda nonce, wait_s=5: False), self._saved_fns[0]
+        pf.abort = lambda *a, **k: during.append(signal.getsignal(signal.SIGTERM)) or 0
+        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True):
+            with mock.patch.object(pf, "ended_well", lambda hw, nonce: {"end": 5, "reason": "CPU at 76C"}):
+                self.assertEqual(pf.resume(self.hw), 5)
+            self.assertIs(signal.getsignal(signal.SIGTERM), mine)
+            with mock.patch.object(pf, "ended_well", mock.Mock(side_effect=pf.Interrupted("x"))):
+                self.assertEqual(pf.resume(self.hw), pf.EXIT_ERROR)
+        self.assertEqual((callable(during[0]) and during[0] is not mine, during[-1]), (True, signal.SIG_IGN))
+
+    def test_permanent_use_does_not_start_beside_a_session(self):
+        pf.load_config = lambda: everyday_cfg(always=True)
+        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True, session_left=lambda: "a session"):
+            with self.assertRaisesRegex(pf.Refuse, "a session"):
+                pf.resume(self.hw)
+        self.assertEqual((self.calls, self.aborted), ([], []))
 
     def test_unverified_start_aborts_and_verified_does_not(self):
         pf.curve_verified = lambda nonce, wait_s=5: False

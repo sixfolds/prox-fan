@@ -209,9 +209,11 @@ for n in (1, 2):
     power_on()
     ok(f"boot {n}: the curve runs by itself, watched", wait(curve, 150) and active("prox-fan-guard") and active("prox-fan-watch") and not inhibited() and os.path.exists(OPEN))
     ok("and holds", not wait(lambda: not curve(), 25))
+    ok("the watcher has its reserve", rj("/run/prox-fan-watch/watch.hb").get("reserve") is True and pf.pid_alive(rj("/run/prox-fan-watch/reserve.json")["pid"]))
     ok("fan says so", "Watcher      on" in sh("fan").stdout)
     rc = shutdown()
     at = [int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS]
+    ok("the reserve has gone with it", wait(lambda: not pf.pid_alive(rj("/run/prox-fan-watch/reserve.json")["pid"]), 5))
     ok(f"shutdown {n}: clean, the controller first, then the guard, then the watcher: {rc} {at} {[show(u, 'Result') for u in UNITS]} {inhibited()}",
        rc == 0 and at[1] <= at[2] <= at[3] and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
 
@@ -219,7 +221,8 @@ pf.write_json_atomic(OWNER, {"state": "held"})  # the power went while the curve
 pf.write_json_atomic(OPEN, {"invocation": "X"})
 jammed.set()
 time.sleep(1)
-for rel, mode in ((ENABLE, 0o200), (STATE, 0o644)):  # and on this boot every command to the driver hangs
+PARAM = "sys/module/dell_smm_hwmon/parameters/fan_control"
+for rel, mode in ((ENABLE, 0o200), (STATE, 0o644), (PARAM, 0o444)):  # and on this boot every command to the driver hangs, and so does its parameter
     os.rename(f"{ROOT}/{rel}", f"{ROOT}/{rel}.real")
     os.mkfifo(f"{ROOT}/{rel}")
     os.chmod(f"{ROOT}/{rel}", mode)
@@ -227,17 +230,18 @@ power_on("Disabled")
 ok("after an abrupt end: the BIOS has the fan again although the driver hangs", wait(lambda: get(OVR) == "Enabled", 20) and wait(lambda: active("prox-fan-watch"), 60) and wait(full, 30))
 ok("reviewed first", "manual control was never released" in inhibited() and "no confirmed end" in inhibited())
 ok("no curve, full speed, stock power", not wait(curve, 40) and not active("prox-fan-boot") and not active("prox-fan") and active("prox-fan-watch") and full() and fixture.limits(ROOT) == [65, 175])
-for rel in (ENABLE, STATE):
+for rel in (ENABLE, STATE, PARAM):
     os.rename(f"{ROOT}/{rel}.real", f"{ROOT}/{rel}")
 jammed.clear()
 clear()
 ok("after the review `fan on` works", sh("fan", "on").returncode == 0 and curve())
 
-t0 = time.monotonic()
+was, t0 = rj("/run/prox-fan-watch/reserve.json")["pid"], time.monotonic()
 os.kill(int(show("prox-fan-watch", "MainPID")), signal.SIGKILL)
 ok("the watcher is killed: control ends", wait(lambda: not active("prox-fan"), 30) and time.monotonic() - t0 < 20)
 ok("at full speed, inhibited, stock power", wait(full, 30) and inhibited() and fixture.limits(ROOT) == [65, 175])
 ok("the watcher is back by itself, and nothing else", wait(lambda: active("prox-fan-watch"), 60) and not active("prox-fan"))
+ok("with another reserve, the old one is done", wait(lambda: rj("/run/prox-fan-watch/watch.hb").get("reserve") is True and rj("/run/prox-fan-watch/reserve.json")["pid"] != was and not pf.pid_alive(was), 60))
 ok("`fan on` refuses", sh("fan", "on").returncode == 1)
 clear()
 
@@ -248,6 +252,15 @@ def refused(what):
     ok("at full speed, without control, watched", full() and not active("prox-fan") and active("prox-fan-watch") and rj(OWNER)["state"] == "released")
     clear()
 
+
+swap("sys/class/hwmon/hwmon0/temp1_input", "80000")
+power_on()
+said = lambda: sh("journalctl", "--no-pager", "-o", "cat", "-n", "40", "-u", "prox-fan-boot").stdout.rpartition("Starting ")[2]
+ok("too warm at boot: it waits", wait(lambda: "not yet" in said(), 150) and not curve())
+r = sh("fan", "off")
+ok(f"`fan off` ends that as well: {r.stdout} {r.stderr}", r.returncode == 0 and show("prox-fan-boot", "ActiveState") in ("inactive", "failed"))
+swap("sys/class/hwmon/hwmon0/temp1_input", "50000")
+ok("and nothing starts any more", not wait(curve, 70) and full() and not inhibited())
 
 swap("sys/class/dmi/id/bios_version", "2.0")
 refused("another BIOS")

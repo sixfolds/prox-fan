@@ -180,18 +180,19 @@ class JudgementTest(StepsBase):
                         "thermal_high": high, "state": state, "guard_asked": None}, **k)
             return steps.trigger({"reason": reason, "last": obs}, recs, c)
         hot, top = "91C >= hot_c: full speed", "86C: at or above thermal_high_c for 30 s in the top state"
-        self.assertIn("95", T("critical 95C", [60.0, 95.0, 95.0], 95.0) or "")
-        self.assertIsNone(T("critical 95C", [95.0, 60.0, 95.0], 95.0))  # one or two readings are a spike
-        self.assertIsNone(T("critical 94C", [94.0, 94.0], 94.0))
-        self.assertIsNone(T("critical 95C", [95.0, 95.0, 95.0], 60.0))  # it is the last observation that decides
-        self.assertIsNone(T("critical 96C", [60.0, 95.0, 95.0], 95.0))
+        self.assertIn("95", T("critical 95C", [60.0] + [95.0] * 5, 95.0) or "")
+        self.assertIsNone(T("critical 95C", [95.0] * 3 + [60.0] + [95.0] * 4, 95.0))  # what is shorter than 5 s is a spike
+        self.assertIsNone(T("critical 95C", [60.0] + [95.0] * 5, 95.0, end=6.9))
+        self.assertIsNone(T("critical 94C", [94.0] * 6, 94.0))
+        self.assertIsNone(T("critical 95C", [95.0] * 6, 60.0))  # it is the last observation that decides
+        self.assertIsNone(T("critical 96C", [60.0] + [95.0] * 5, 95.0))
         self.assertIsNotNone(T(hot, [60.0] + [91.0] * 10, 91.0))
         self.assertIsNone(T(hot, [60.0] + [91.0] * 9, 91.0))
         self.assertIsNone(T(hot, [91.0] * 6 + [89.0] + [91.0] * 6, 91.0))
         self.assertIsNone(T("89C >= hot_c: full speed", [91.0] * 12, 89.0))
         self.assertIsNone(T(hot, [91.0] * 12, 91.0, end=16.0))  # a gap before it
-        self.assertIsNone(T("critical 95C", [60.0, 95.0, 95.0], 95.0, end=9.0))
-        self.assertIsNone(T("critical 95C", [60.0, 95.0, 95.0], 95.0, cycle_seq=4))  # a cycle before it is missing
+        self.assertIsNone(T("critical 95C", [60.0] + [95.0] * 5, 95.0, end=10.0))
+        self.assertIsNone(T("critical 95C", [60.0] + [95.0] * 5, 95.0, cycle_seq=7))  # a cycle before it is missing
         self.assertIsNone(T(hot, [], 91.0))
         late = [cycle(i, 91.0, i + 1.0 + 3 * (i > 5)) for i in range(12)]  # a gap among the cycles
         obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 91.0, "obs_mono": 16.0, "cycle_seq": 12}
@@ -311,9 +312,9 @@ class JudgementTest(StepsBase):
         c = {"controller": INV, "guard": GINV, "nonce": "n", "policy": "p"}
         self.record()
         pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "emergency": None, "mono": self.clock()})
-        last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 3, "thermal_high": True}
-        rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 2, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
-        recs = [cycle(1, 96.0, 48.0), cycle(2, 96.0, 49.0, True)]
+        last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 6, "thermal_high": True}
+        rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 5, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
+        recs = [cycle(n, 96.0, 44.0 + n, n > 1) for n in range(1, 6)]
         self.each = self.record
         self.entry()
         steps.put("yields", {"list": []})
@@ -326,11 +327,11 @@ class JudgementTest(StepsBase):
                 self.assertEqual(self.got(steps.settle_yield, c, "T7-4", 1.0, load), (rec, under))
                 listed.append(under)
                 self.assertEqual([y["under_load"] for y in steps.get("yields")["list"]], listed)
-            for first, k in ((0, {}), (2, {})):  # a cycle missing; none from before the workers
+            for first, k in ((0, {}), (5, {})):  # a cycle missing; none from before the workers
                 self.clock.t = 1000.0
                 self.record()
                 self.stops(steps.settle_yield, c, "T7-4", 1.0, (first, ran(**k)), kind=steps.Incomplete, why="no complete cycles")
-            for log in ({"seq": 2, "dropped": 0, "errors": 1}, {"seq": 2, "dropped": 1, "errors": 0}, None):  # counted after the last record that can be read
+            for log in ({"seq": 5, "dropped": 0, "errors": 1}, {"seq": 5, "dropped": 1, "errors": 0}, None):  # counted after the last record that can be read
                 self.clock.t = 1000.0
                 self.record()
                 with mock.patch.dict(rec, cycle_log=log):
@@ -688,6 +689,11 @@ class JudgementTest(StepsBase):
                 pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": by})
                 self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")
                 self.stops(steps.on, [], kind=steps.Incomplete, why="no evidence that this yield")
+            for by in ({"controller": INV, "nonce": "of another"}, {"controller": INV}, {"controller": INV2, "nonce": "n"}):  # review 48: also of one that gets its class just now
+                steps.put("yields", {"list": [dict(y, of=None)]})
+                pr.pf.write_json_atomic(folder + "/ran.json", ran)
+                pr.pf.write_json_atomic(folder + "/attempted.json", by)
+                self.stops(steps.on, [], kind=steps.Incomplete, why="of the start that yielded")
             pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": "n"})
             steps.put("yields", {"list": [y]})
             self.stops(steps.on, [], kind=steps.Failed, why="went on")
@@ -769,6 +775,36 @@ class JudgementTest(StepsBase):
         self.assertEqual(sorted(x for x in os.listdir(self.d) if "fault" not in x), ["expected.json", "inhibit", "tripped"])
         self.assertFalse(os.path.exists(pr.pf.INHIBIT + steps.CLAIMED) or os.path.exists(pr.pf.INHIBIT) or os.path.exists(pr.RUN + "/tripped") or os.path.exists(pr.RUN + "/expected.json"))
         self.stops(steps.expect, "x", ["other"], why="not exactly")
+
+    def test_the_review_of_a_fault_closes_exactly_its_run(self):
+        """Review 48, 407: an abnormal end leaves its run open on the disk, and nothing would start after the review."""
+        why = "everyday control ended abnormally (signal killed KILL, recorded end None)"
+        self.record()
+        self.control({"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"})
+        for run, owner, good in (({"invocation": INV, "nonce": "m"}, "released", False), ({"invocation": INV2, "nonce": "n"}, "released", False), ({"invocation": INV, "nonce": "n"}, "held", False),
+                                 ({"invocation": INV, "nonce": "n"}, "released", True)):
+            with self.subTest(run, owner=owner):
+                pr.pf.remove(pr.pf.INHIBIT + steps.CLAIMED)
+                pr.pf.set_inhibit(why)
+                pr.pf.write_json_atomic(f"{pr.RUN}/expected.json", {"step": "fault-kill", "found": [why], "required": [r"everyday control ended abnormally \(.*\)"], "optional": []})
+                pr.pf.write_json_atomic(pr.pf.OPEN, run)
+                pr.pf.write_json_atomic(pr.pf.OWNER, {"state": owner})
+                if good:
+                    self.assertIn("1 reasons of fault-kill", steps.review([]))
+                    self.assertEqual(pr.rj(self.d + "/open-run.json"), run)
+                    self.assertEqual((os.path.exists(pr.pf.OPEN), pr.pf.unfinished()), (False, []))
+                else:
+                    self.stops(steps.review, [], why="not the last curve" if owner == "released" else "not released")
+                    self.assertTrue(os.path.exists(pr.pf.OPEN) and pr.pf.unfinished())
+
+    def test_a_second_review_takes_nothing_from_the_first(self):
+        """Review 48, 399."""
+        self.record()
+        pr.pf.write(pr.pf.INHIBIT + steps.CLAIMED, "T of the first\n")
+        pr.pf.set_inhibit("a 1")
+        steps.expect("x", [r"a \d"])
+        self.stops(steps.review, [], why="earlier review is not finished")
+        self.assertEqual((pr.rd(pr.pf.INHIBIT + steps.CLAIMED), steps.reasons()), ("T of the first", ["a 1"]))
 
     def test_review_of_another_reason_of_the_same_form(self):
         self.record()

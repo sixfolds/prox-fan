@@ -443,7 +443,7 @@ def caps_bad():
         return [repr(e)]
 
 
-OTHER = ("lease", "verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended")
+OTHER = ("lease", "verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended", "reserve")
 
 
 class Crew:
@@ -703,6 +703,7 @@ class Judge:
         self.took = None          # when this controller was first seen with the override off
         self.dis_at = self.low = self.under = self.short = self.hot = self.valid_at = self.exp = None
         self.zeros = self.pbad = 0
+        self.unread = True        # the last reading of the power limits failed
         self.ginv, self.gstate, self.loads, self.stop_since, self.inhibit_since = None, None, [], None, None
         self.mem, self.pressure, self.workers, self.squeezed = None, None, [], 0
         self.minute = Minute()
@@ -777,7 +778,7 @@ class Judge:
         """A controller that yields to heat goes on without control and may take it again: each start of it has a number of its own (`gen`), published before the
         override goes off, and each end is owed full speed like any other, also of one that systemd is already stopping when it is first seen (294)."""
         mode, gen, nonce, first = s.get("mode"), s.get("gen"), s.get("nonce"), self.gen is None
-        if (self.units is None or not self.inv or s.get("by" if mode == "stopped" else "invocation") != self.inv or not pf.is_num(gen) or not (first or nonce == self.nonce)
+        if (self.units is None or not self.inv or s.get("invocation") != self.inv or not pf.is_num(gen) or not (first or nonce == self.nonce)
                 or mode not in ("recovering", "boost", "verifying", "curve", "ending", "stopped")):
             return
         there, begun = self.units[CTL]["ActiveState"] in ON, first or gen > self.gen
@@ -794,8 +795,8 @@ class Judge:
             self.ended_inv = None  # the same unit is in control again
 
     def stock(self, now):
-        """The stock limits, by readings that are fresh."""
-        return "power" in self.read and self.state == "stock" and self.pbad == 0 and now - self.at["power"] < BEAT_S
+        """The stock limits, by readings that are fresh, the last one included: one that failed says nothing about now (406)."""
+        return "power" in self.read and not self.unread and self.state == "stock" and self.pbad == 0 and now - self.at["power"] < BEAT_S
 
     def _read(self, key, t0, at):
         self.at[key], self.t0[key] = at, t0
@@ -855,6 +856,8 @@ class Judge:
     def see(self, o):
         """One round. `o`: lists of samples `temp`, `fan`, `power`, `crit`, `mgr`, `vm`, `host`, and the records and ages read just now."""
         s, g = o["status"] or {}, o["guard"] or {}
+        if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is (408)
+            s = dict(s, invocation=s.get("by"))
         self.said = s
         self._boost(s, clock())  # before systemd's answer: a start that is new here explains why the override is off
         for t0, at, v in o["mgr"]:
@@ -863,7 +866,7 @@ class Judge:
         now = clock()
         self._boost(s, now)
         if self.on:
-            if s.get("mode") == "ending" and s.get("invocation") == self.inv or s.get("mode") == "stopped" and s.get("by") == self.inv:
+            if s.get("mode") in ("ending", "stopped") and s.get("invocation") == self.inv:
                 self._ended(self.inv, now, s["mode"])
             elif s.get("invocation") == self.inv and s.get("valid") is True and pf.is_num(s.get("mono")) and s["mono"] <= now:
                 self.valid_at = max(self.valid_at or 0, s["mono"])
@@ -878,6 +881,7 @@ class Judge:
                 self._read("temp", t0, at)
                 self._temp(v, at)
         for t0, at, v in o["power"]:
+            self.unread = v is None
             if v is not None:
                 self._read("power", t0, at)
                 self._power(v, o["mode"][0], at)
@@ -1084,7 +1088,7 @@ class Monitor:
         self.qs = {k: s.subscribe() for k, s in self.src.items()}
         self.enf = Enforcer(me, self.src["fan"].subscribe(), self.src["temp"].subscribe(), Capper(self.crew))
         self.act = Act(me, self.crew, self.enf.owe, self.enf.owing)
-        self.crit, self.ask_at, self.logged = None, None, (None, 0)
+        self.crit, self.ask_at, self.logged, self.reserve = None, None, (None, 0), None
 
     def start(self):
         if not self.crew.whole:
@@ -1170,7 +1174,7 @@ class Monitor:
         return False
 
     def beat(self, name):
-        beat(name, stock=self.judge is not None and self.judge.stock(clock()), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -1202,14 +1206,49 @@ class Monitor:
             sleep(max(0.05, t0 + 1 - clock()))
 
 
+class Reserve:
+    """A process beside the permanent watcher, with every thread of its own started beforehand. When the watcher ends, however that is, it keeps the deadlines from that moment on, whatever
+    systemd does first (405) and although no new thread or process may be had (397): it lowers the power when one passes. Everything else is the stop hook's."""
+    p, at = None, -math.inf
+
+    def there(self):
+        return self.p is not None and self.p.poll() is None and (rj(f"{RUN}/reserve.json") or {}).get("pid") == self.p.pid
+
+    def keep(self, crew):
+        if (self.p is None or self.p.poll() is not None) and clock() - self.at >= 10:
+            self.at = clock()
+            crew.send(("reserve",), self._start, most=1, here=False)
+
+    def _start(self):
+        self.p = subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "reserve", "always"], stdin=subprocess.PIPE)  # its input ends with this process
+
+
+def reserve():
+    crew = Crew(zones())
+    if not crew.whole:
+        raise RuntimeError("not every emergency thread could be started")
+    pf.write_json_atomic(f"{RUN}/reserve.json", {"pid": os.getpid()})
+    sys.stdin.read()
+    return post("watch", crew=crew)
+
+
+def relieved():
+    """Has a later watcher a reserve of its own, which took over what is still owed?"""
+    pid = (rj(f"{RUN}/reserve.json") or {}).get("pid")
+    return pid not in (None, os.getpid()) and pf.pid_alive(pid)
+
+
 def watch():
     if not ATTENDED:  # a duty that is still there was never answered: it is taken over, with its own deadline (396)
         for f in [f"{RUN}/{x}" for x in ("tripped", "stopped", "power.json", "watch.hb", "watch.retire", "watch.retired", "watch.ended")]:
             pf.remove(f)
     m = Monitor("watcher", True)
     m.start()
+    m.reserve = None if ATTENDED else Reserve()
 
     def one():
+        if m.reserve is not None:
+            m.reserve.keep(m.crew)
         m.look(beat_age("keeper"))
         return m.leave("watch")
     return m.go("watch", one)
@@ -1223,14 +1262,20 @@ def settled(enf):
 
 
 def bye(within=20):
-    """Ask the permanent watcher to retire and wait for it."""
-    inv = os.environ["INVOCATION_ID"]
-    pf.write_json_atomic(f"{RUN}/watch.retire", {"invocation": inv, "inhibit": inhibited(), "at": clock()})
+    """Ask the permanent watcher to retire and wait for it, as long as it lives. Without it nothing is waited for: the stop hook comes next (405)."""
+    inv, pid = os.environ["INVOCATION_ID"], os.environ.get("MAINPID", "")
+    there, asked = lambda: pid.isdigit() and pf.pid_alive(int(pid)), False
     end = clock() + within
     while clock() < end:
+        here = there()  # before its record is looked for: that is written first
         if retired("watch", inv):
             pf.let_go()
             break
+        if not here:
+            break
+        if not asked:  # in a thread: the disk with the inhibit may hang
+            spawn(lambda: pf.write_json_atomic(f"{RUN}/watch.retire", {"invocation": inv, "inhibit": inhibited(), "at": clock()}))
+            asked = True
         sleep(0.5)
     return 0
 
@@ -1268,30 +1313,33 @@ def soon(crew, fn, within=2):
         return None
 
 
-def post(name, limit=150):
-    """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified."""
-    env = os.environ.get
-    how = f"{env('SERVICE_RESULT')} {env('EXIT_CODE')} {env('EXIT_STATUS')}"
-    crew = Crew(zones())
-    if how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
+def post(name, limit=150, crew=None):
+    """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified. `crew`: as the reserve of a watcher, with the
+    threads that it has already; it only keeps the deadlines, and goes on until nothing is owed or a later one has taken over."""
+    env, hook = os.environ.get, crew is None
+    how = f"{env('SERVICE_RESULT')} {env('EXIT_CODE')} {env('EXIT_STATUS')}" if hook else "seen by its reserve"
+    crew = crew or Crew(zones())
+    if (not hook or how == "success exited 0") and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
         log(f"{name}: retired")
         return 0
-    me, now = f"{name} stop hook", clock()
+    me, now = f"{name} {'stop hook' if hook else 'reserve'}", clock()
     fan_s, temp_s = Sampler(fan_reading), Sampler(temp)
     enf = Enforcer(me, fan_s.subscribe(), temp_s.subscribe(), Capper(crew))
     act = Act(me, crew, enf.owe)
     enf.owe("full", f"{name}-ended", now, ANSWER_S, f"{name} ended: {how}")
-    act.protect(f"{name} ended ({how})")
+    if hook:
+        act.protect(f"{name} ended ({how})")
 
     def earlier():  # its last sign of life is where the time began; only now, for this read may hang
         h = rj(f"{RUN}/{name}.hb") or {}
         if pf.is_num(h.get("mono")) and h["mono"] + BEAT_S < now:
             enf.owe("full", f"{name}-ended", h["mono"] + BEAT_S, ANSWER_S, f"{name} ended: {how}")
     crew.send(("ended",), earlier, here=False)
-    crew.send(("record",), pf.write_json_atomic, f"{RUN}/{name}.ended", {"invocation": env("INVOCATION_ID"), "how": how, "mono": now})
+    if hook:
+        crew.send(("record",), pf.write_json_atomic, f"{RUN}/{name}.ended", {"invocation": env("INVOCATION_ID"), "how": how, "mono": now})
     for key, s in (("fan", fan_s), ("temp", temp_s)):
         crew.send((key,), s._run, here=False)  # without a thread: no reading, so the caps at the deadline
-    while clock() < now + limit:
+    while clock() < now + limit or not hook and not relieved():
         try:
             if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
                 enf.capper.step("no thread to protect with")
@@ -1304,6 +1352,8 @@ def post(name, limit=150):
             break
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
+    if not hook:
+        return 0
     if not ATTENDED and (enf.owed or enf.looked is None):  # or it could not see what is: after a stop nobody else starts it again; refused while the machine goes down
         pf.systemctl("start", "--no-block", "prox-fan-watch.service")
     elif not enf.owed:
@@ -1333,11 +1383,13 @@ def main(a):
         return keeper()
     if a[1:] == ["bye"]:
         return bye()
+    if a[1:] == ["reserve"]:
+        return reserve()
     if a[1:] == ["attend"]:
         return attend()
     if len(a) == 3 and a[1] == "post" and a[2] in ("watch", "keeper"):
         return post(a[2])
-    sys.exit("usage: protect.py watch [always]|keeper|post watch [always]|post keeper|attend|bye")
+    sys.exit("usage: protect.py watch [always]|reserve always|keeper|post watch [always]|post keeper|attend|bye")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
   "calib_min_separation_rpm": 300,
   "calib_settle_s": 20,
   "crit_c": 95,
-  "crit_enter_n": 3,
+  "crit_hold_s": 5,
   "curve": [
    [
     55,
@@ -82,5 +82,5 @@
   "valid_timeout_s": 5,
   "zero_rpm_reads": 2
  },
- "policy": "9b64213f82ec60ab"
+ "policy": "88e9d2c632d13349"
 }

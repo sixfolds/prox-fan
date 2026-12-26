@@ -749,6 +749,7 @@ CLAIMED = ".s14-reviewed"  # beside the inhibit file: the reasons a review has t
 def claim_inhibit(found):
     """Take exactly the reasons that were read, in one rename under the writers' lock; one that comes later is a new inhibit."""
     with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
+        need(not os.path.lexists(pf.INHIBIT + CLAIMED), "an earlier review is not finished: `abandon`")
         gather()
         archive(pf.INHIBIT, f"{D}/inhibit")
         os.rename(pf.INHIBIT, pf.INHIBIT + CLAIMED)
@@ -782,6 +783,18 @@ def reinstate(of):
         pf.remove(pf.INHIBIT + CLAIMED)
 
 
+def close_run():
+    """An abnormal end leaves its run open on the disk (pf.OPEN), and nothing starts. The review of its reasons closes exactly that one: the last curve of this session, given back (407)."""
+    if not os.path.lexists(pf.OPEN):
+        return
+    o, c = rj(pf.OPEN) or {}, history_of("control")
+    need(c["controller"] is not None and c["nonce"] and (o.get("invocation"), o.get("nonce")) == (c["controller"], c["nonce"]), f"the open run is not the last curve of this session: {o}")
+    released()
+    archive(pf.OPEN, f"{D}/open-run.json")
+    os.remove(pf.OPEN)
+    pf.sync_dir(pf.OPEN)
+
+
 def review(_):
     """The operator has read the reasons that the step before printed, or why the watcher stopped the curve."""
     x = rj(f"{pr.RUN}/expected.json")
@@ -801,6 +814,7 @@ def review(_):
         os.remove(f"{pr.RUN}/restart.json")
     established()
     sound(False)
+    close_run()
     archive(f"{pr.RUN}/expected.json", f"{D}/expected.json")
     os.remove(pf.INHIBIT + CLAIMED)
     os.remove(f"{pr.RUN}/expected.json")
@@ -1239,7 +1253,7 @@ def trigger(rec, recs, c):
     if t is None or at is None or not recs or last.get("cycle_seq") != recs[-1]["seq"] + 1 or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
         return None
 
-    def held(limit, seconds, when, more=lambda r: True, least=1):
+    def held(limit, seconds, when, more=lambda r: True):
         """`when`: the time by which the controller's own timer of this rule runs."""
         run = []
         for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:
@@ -1248,13 +1262,13 @@ def trigger(rec, recs, c):
                 break
             run.append(r)
         span = run[0][when] - run[-1][when] if run else 0
-        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds and len(run) >= least else None
+        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if run and span >= seconds else None
 
     def says(pattern):
         m = re.fullmatch(pattern, reason)
         return m is not None and int(m[1]) == round(t)
     if says(r"critical (\d+)C"):
-        return held(95, 0, "temp_mono", least=3)
+        return held(95, 5, "temp_mono")
     if says(r"(\d+)C >= hot_c: full speed"):
         return held(90, 10, "obs_mono")
     if says(r"(\d+)C: at or above thermal_high_c for 30 s in the top state"):
@@ -1317,18 +1331,24 @@ def ran_of(d, name):
     return rj(f"{d}/ran.json") or load_ran(rj(f"{d}/attempted.json"), name)
 
 
+def its_own(y):
+    """Is the load that was tried before this yield one of the very start that yielded, by both names of that start?"""
+    tried = rj(f"{y['tried']}/attempted.json") or {}
+    return tried.get("controller") == y["controller"] and bool(tried.get("nonce")) and any((x.get("controller"), x.get("nonce")) == (y["controller"], tried["nonce"]) for x in starts())
+
+
 def unsettled():
-    """The yields of which it is not known whether they were under a load, tried once more; and those that were, by the evidence itself and not by what was written of it (371)."""
+    """The yields of which it is not known whether they were under a load, tried once more; then all that were, those just found included, by the evidence itself and not by what was written of it (371)."""
     for y in history_of("yields")["list"]:
-        if y["of"] == "load":
-            tried = rj(f"{y['tried']}/attempted.json") or {}
-            if not (tried.get("controller") == y["controller"] and any(all(x.get(k) == tried.get(k) for k in ("controller", "nonce")) for x in starts())
-                    and under_load(y["at"], ran_of(y["tried"], "again"), y["there"])):
-                raise Incomplete(f"no evidence that this yield was under a load: {y}")
         if y["of"] is None:
             need(y["tried"], f"a yield without a class: {y}")
+            if not its_own(y):
+                raise Incomplete(f"no proof that the load tried before it was of the start that yielded: {y}")
             ran = ran_of(y["tried"], "again")
             belongs({"reason": y["reason"], "last": {"invocation": y["controller"], "obs_mono": y["at"]}}, ran, not y["halted"] and under_load(y["at"], ran, y["there"]))
+    for y in history_of("yields")["list"]:
+        if y["of"] == "load" and not (its_own(y) and under_load(y["at"], ran_of(y["tried"], "again"), y["there"])):
+            raise Incomplete(f"no evidence that this yield was under a load: {y}")
 
 
 def halted(c):

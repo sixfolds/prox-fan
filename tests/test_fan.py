@@ -50,7 +50,7 @@ class FanTest(unittest.TestCase):
             pf.CONF, pf.systemctl, pf.pid_alive = saved[:3]
             pf.set_paths(*saved[3:])
         self.addCleanup(restore)
-        self.dir, self.units, self.jobs, self.answers, self.state = tmp.name, [], [], True, "active"
+        self.dir, self.units, self.jobs, self.answers, self.state, self.boot = tmp.name, [], [], True, "active", "inactive"
         pf.CONF = os.path.join(self.dir, "prox-fan.json")
         pf.set_paths(self.dir + "/state", self.dir + "/run")
         os.mkdir(self.dir + "/state")
@@ -66,7 +66,7 @@ class FanTest(unittest.TestCase):
         if args[0] == "show":
             out = "INV\n"
         elif args[0] == "is-active":
-            out = self.state + "\n"
+            out = (self.boot if args[1] == "prox-fan-boot.service" else self.state) + "\n"
         elif args[0] == "list-jobs":
             out = "".join(f"7 {u} start waiting\n" for u in self.jobs)
         elif args[-1] == "s14-*":
@@ -367,6 +367,26 @@ class FanTest(unittest.TestCase):
             pf._resume = lambda hw: calls.append(("resume",)) or answers.pop(0)
             pf.write_json_atomic(pf.EVERYDAY_RUN, {"reason": "the permanent watcher is not there, or still waits for something", "warm": warm})
             self.assertEqual((self.run_fan("boot")[0], calls.count(("resume",))), (rc, n))
+
+        def off(calls):  # review 48, 404: from another shell, while it waits for the CPU to cool
+            pf.write_json_atomic(fan.boot_off(), {"mono": pf.clock()})
+
+        def no(calls):
+            pf.write_json_atomic(pf.CONF, dict(pf.load_config(pf.CONF), always=False))
+        for says, why in ((off, "`fan off` was asked for"), (no, "`fan always on` first")):
+            self.units, calls = [], self.switch(resume=pf.NotYet("CPU at 90C"))
+            wait = pf.sleep
+            pf.sleep = lambda s: (wait(s), s == 60 and says(calls))
+            rc, out = self.run_fan("boot")
+            self.assertEqual((rc, calls.count(("resume",))), (1, 1), out)
+            self.assertIn(why, out)
+            pf.sleep = wait
+            pf.remove(fan.boot_off())
+        self.units = []
+        self.assertEqual(self.run_fan("always", "on")[0], 0)
+        self.switch()
+        pf.write_json_atomic(fan.boot_off(), {"mono": pf.clock() - 1})  # an earlier one is no reason
+        self.assertEqual(self.run_fan("boot")[0], 0)
         self.units = []
         calls = self.switch(why=["kernel"])
         self.assertEqual(self.run_fan("boot")[0], 1)
@@ -439,8 +459,11 @@ class FanTest(unittest.TestCase):
         class Hot(FakeHw):
             def temp(self):
                 return 99.0
-        good = {"invocation": "INV", "pid": 1, "emergency": None, "pending": False, "full_since": 1.0, "temp_c": 99.0}
-        for bad in ({}, {"emergency": "x"}, {"pending": True}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}):
+        real = pf.load_config
+        self.addCleanup(setattr, pf, "load_config", real)
+        pf.load_config = lambda path=None: real(pf.CONF)
+        good = {"everyday": True, "policy": pf.policy(pf.everyday(real(pf.CONF))), "invocation": "INV", "pid": 1, "emergency": None, "pending": False, "full_since": 1.0, "temp_c": 99.0}
+        for bad in ({}, {"emergency": "x"}, {"pending": True}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}, {"policy": "x"}, {"everyday": False}):
             with self.subTest(bad):
                 self.units, calls = [], self.switch(hw=Hot, healthy=False)
                 pf.write_json_atomic(pf.GUARD_STATUS, dict({"mono": time.monotonic()}, **good, **{}) | bad)
@@ -505,6 +528,12 @@ class FanTest(unittest.TestCase):
         calls = self.switch()
         rc, out = self.run_fan("off")
         self.assertEqual((rc, calls), (0, [("stop", "prox-fan-boot.service"), ("recover",)]), out)
+        self.assertTrue(os.path.exists(fan.boot_off()))
+        self.boot = "deactivating"  # it does not end: that is said, after everything else was done
+        rc, out = self.run_fan("off")
+        self.assertEqual((rc, calls[2:]), (1, [("stop", "prox-fan-boot.service"), ("recover",)]))
+        self.assertIn("the start at boot did not end", out)
+        self.boot = "inactive"
         for over in ({"recover": False}, {"quiet": False}):
             with self.subTest(over):
                 self.switch(**over)
