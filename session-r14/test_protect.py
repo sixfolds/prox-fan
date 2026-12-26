@@ -497,7 +497,7 @@ class JudgeTest(Base):
                                 fan.append((now - 0.2, now - 0.1, (3000, now - 0.15, True, now - 0.1)))
                                 temp.append((now - 0.2, now - 0.1, 60.0))
                                 e.step()
-                            self.assertTrue(by <= capper.calls[0] < by + 1, (by, capper.calls))
+                            self.assertTrue(capper.calls and by <= capper.calls[0] < by + 1, (by, capper.calls))
                             self.assertEqual([d["name"] for d in e.left], ["end"])  # the heat is over, the end of control is not answered
                             self.assertIsNone(self.j.est_at)
                         self.s.rpm = 5600
@@ -1370,8 +1370,11 @@ class PostTest(Base):
         self.addCleanup(pr.pf.set_paths)
         self.alive, self.each, self.did, self.made, self.rpm = {77: True, 1: True}, lambda: None, [], [], 3000
 
+        t0 = self.clock()
+
         def sleep(s):
             self.clock.t += s
+            self.assertLess(self.clock() - t0, 2000, "it never ends")
             for x in self.made:
                 x.poll()
             self.each()
@@ -1398,7 +1401,7 @@ class PostTest(Base):
             self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
         self.assertEqual(self.reserve(dies), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
-        self.assertTrue(14 <= self.did[0] - self.t <= 15, self.did)
+        self.assertTrue(self.did and 14 <= self.did[0] - self.t <= 15, self.did)
         self.did.clear()
         self.rpm = 5600
         self.assertEqual(self.reserve(), 0)
