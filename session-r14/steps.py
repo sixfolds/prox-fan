@@ -110,7 +110,7 @@ def starts():
 def a_yield(y, known):
     """Of a curve that `on` started (`known`), with what its class was taken from; if it was answered, then by a later start."""
     c, back, of, under = y["controller"], y["returned"], y["of"], y["under_load"]
-    return (a_name(y["reason"]) and pf.is_num(y["at"]) and isinstance(under, bool) and isinstance(y["halted"], bool) and (y["tried"] is None or a_name(y["tried"]))
+    return (a_name(c) and a_name(y["reason"]) and pf.is_num(y["at"]) and isinstance(under, bool) and isinstance(y["halted"], bool) and (y["tried"] is None or a_name(y["tried"]))
             and (y["there"] is None or isinstance(y["there"], dict)) and c in known and (back is None or back in known[known.index(c) + 1:])
             and (of is None or of == "idle" and not under or of == "load" and under and a_name(y["tried"]) and bool(y["there"]) and not y["halted"]))
 
@@ -1334,7 +1334,8 @@ def ran_of(d, name):
 def its_own(y):
     """Is the load that was tried before this yield one of the very start that yielded, by both names of that start?"""
     tried = rj(f"{y['tried']}/attempted.json") or {}
-    return tried.get("controller") == y["controller"] and bool(tried.get("nonce")) and any((x.get("controller"), x.get("nonce")) == (y["controller"], tried["nonce"]) for x in starts())
+    names = tried.get("controller"), tried.get("nonce")
+    return all(map(a_name, names)) and names[0] == y["controller"] and any((x.get("controller"), x.get("nonce")) == names for x in starts())
 
 
 def unsettled():

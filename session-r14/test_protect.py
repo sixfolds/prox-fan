@@ -55,7 +55,7 @@ class Recorder:
 
     def __init__(self, clock):
         self.clock, self.trips, self.stops, self.owed, self.capped = clock, [], [], [], []
-        self.ofs = []
+        self.ofs, self.named = [], []
 
     def trip(self, key, reason, since):
         self.trips.append((self.clock(), key, reason, since))
@@ -67,6 +67,8 @@ class Recorder:
         if (kind, name, since) not in [x[:3] for x in self.owed]:
             self.ofs.append(of)
             self.owed.append((kind, name, since, since + within))
+        else:
+            self.named.append(of)
 
     def owing(self, kind):
         return any(x[0] == kind for x in self.owed) or bool(self.trips)
@@ -89,6 +91,7 @@ class Sim:
         self.status, self.guard, self.emergency, self.exp, self.owes = {}, {}, None, None, {}
         self.mode, self.expect, self.inhibit, self.attend, self.peer = ("stock", 0.0, None), None, False, 1.0, ("k", 0.5)
         self.free, self.pressure, self.loads, self.workers = 14_000_000, 0.0, (), []
+        self.record = None  # the controller's own, of its run
         self.judge = pr.Judge(self.act, clock())
 
     def on(self, inv=INV):
@@ -113,8 +116,8 @@ class Sim:
         if self.gstate == "active" and self.guard_ok:
             self.guard = {"invocation": self.ginv, "mono": t - 0.2, "emergency": self.emergency, "policy": "p", "owes": self.owes}
         one = lambda v: [(t - 0.1, t - 0.05, v)]
-        self.judge.see(dict(temp=one(self.temp) if self.temp is not None else [], fan=one((self.rpm, t - 0.08, self.ovr, t - 0.06)), power=one(None if self.power is None else (self.power, *((20.0, t - 1.12, t - 0.12, t - 0.1) if self.meter else (None,) * 4))),
-                            crit=one(self.crit), mgr=one(self.units()), vm=one(self.vm), host=one(None if self.free is None else (self.free, self.pressure, self.workers)), status=self.status, guard=self.guard,
+        self.judge.see(dict(temp=one(self.temp), fan=one((self.rpm, t - 0.08, self.ovr, t - 0.06)), power=one(None if self.power is None else (self.power, *((20.0, t - 1.12, t - 0.12, t - 0.1) if self.meter else (None,) * 4))),
+                            crit=one(self.crit), mgr=one(self.units()), vm=one(self.vm), host=one(None if self.free is None else (self.free, self.pressure, self.workers)), status=self.status, run=self.record, guard=self.guard,
                             mode=self.mode, expect=self.expect, inhibit=self.inhibit, attend_age=self.attend, peer=self.peer))
 
     def run(self, seconds):
@@ -453,6 +456,17 @@ class JudgeTest(Base):
         self.s.run(60)
         self.assertEqual((self.a.owed, self.a.trips), ([], []))  # at established full speed heat is only watched
 
+    def test_a_failed_reading_is_not_cooler(self):
+        """Review 49, 411: the cooler time begins anew, and the heat goes on."""
+        self.curve()
+        for temp, n in ((91, 11), (80, 2), (None, 1), (80, 1)):
+            self.s.temp = temp
+            self.s.run(n)
+        self.assertEqual((self.j.hot is not None, len(self.a.stops), self.a.trips), (True, 0, []))
+        self.s.temp = 91
+        self.s.run(2)
+        self.assertEqual((len([x for x in self.a.owed if x[0] == "heat"]), len(self.a.stops)), (1, 1))
+
     def test_the_recorded_quarter_of_an_hour(self):
         """Review 46, 394: every heat is owed its 30 s from its first reading, once, whatever is missing or late; one that goes on for 15 s ends the authority of the controller. Here as if nobody
         else had asked for it before. Every end is owed full speed by its own time, by the name of that start; the first one gets it only after the caps (review 48)."""
@@ -475,6 +489,8 @@ class JudgeTest(Base):
                     elif c is not None and since is not None:
                         cool, at = now if cool is None or now - at > 2.5 else cool, now
                         since = None if now - cool >= 3 else since
+                    elif c is None:  # a reading that failed is no cooler one (review 49, 411)
+                        cool = None
                     self.assertEqual(self.j.hot is not None, since is not None, t)
                     if since is not None and now - since >= 14.95:  # each reading is 0.05 s old when it is judged
                         stops += 1
@@ -570,6 +586,25 @@ class JudgeTest(Base):
                 self.s.status = {"mode": "stopped", "by": INV, "nonce": "n", "gen": 1, "mono": self.clock() + 0.5, "policy": "p"}
                 self.s.run(1)
                 self.assertEqual(([x[:2] for x in self.a.owed], self.a.ofs), ([("full", "end")], [{"invocation": INV, "nonce": "n", "gen": 1}]))
+
+    def test_the_name_of_a_start_from_the_record_of_its_run(self):
+        """Review 49, 408: the last word names no start, but the controller wrote it down; also if that is seen only later, for the same duty."""
+        whole = {"invocation": INV, "nonce": "n", "gen": 1}
+        for late in (False, True):
+            for run, of in ((whole, whole), (dict(whole, invocation=INV2), None), (dict(whole, nonce="other"), None)):
+                with self.subTest(late=late, run=run):
+                    self.setUp()
+                    self.a.owed.clear()
+                    self.a.ofs.clear()
+                    self.s.ctl, self.s.inv = "inactive", INV
+                    self.s.status = {"mode": "stopped", "by": INV, "nonce": "n" if run["nonce"] != "n" else None, "mono": self.clock() + 0.5}
+                    self.s.record = None if late else run
+                    self.s.run(1)
+                    before = dict(whole, nonce=self.s.status["nonce"], gen=None)
+                    self.assertEqual(([x[:2] for x in self.a.owed], self.a.ofs, self.a.named), ([("full", "end")], [before if late else of or before], []))
+                    self.s.record = run
+                    self.s.run(3)
+                    self.assertEqual((len(self.a.owed), self.a.named), (1, [of] if late and of else []))
 
     def test_a_return_that_systemd_already_stops(self):
         """Review 46, 294: whatever comes first, systemd's answer or the record, and whether or not the override was seen off."""
@@ -777,6 +812,15 @@ class EnforcerTest(Base):
         self.assertEqual([d["by"] for d in self.e.left], [t + 30])
         self.e.owe("full", "x", t - 5, 30, "why")
         self.assertEqual(sorted(d["by"] for d in self.e.left), [t + 25, t + 30])
+
+    def test_a_name_that_comes_later_changes_no_deadline(self):
+        """Review 49, 408."""
+        t, of = self.clock(), {"invocation": INV, "nonce": "n", "gen": 1}
+        self.e.owe("full", "end", t, 30, "why", dict(of, gen=None))
+        self.clock.t += 5
+        self.e.owe("full", "end", t, 30, "why", of)
+        (d,), (there,) = self.e.left, pr.duties()
+        self.assertEqual((d["of"], d["by"], there), (of, t + 30, d))
 
     def test_each_start_has_its_own_duty(self):
         """Review 46, 392: the end of one start is no answer for another; the same end is owed once."""
@@ -1388,14 +1432,30 @@ class PostTest(Base):
             self.addCleanup(m.stop)
         self.bad = []
 
-    def reserve(self, dies=lambda: None):
-        with mock.patch.object(pr.sys, "stdin", mock.Mock(read=dies)):
+    def reserve(self, dies=lambda: None, owed=()):
+        """The watcher tells it what is `owed`, and is cut off in the middle of the next line."""
+        def lines():
+            yield json.dumps({"at": self.clock(), "owed": owed}).encode() + b"\n"
+            dies()
+            yield b'{"at": 1, "owed": ['
+        with mock.patch.object(pr.sys, "stdin", mock.Mock(buffer=lines())):
             return pr.reserve()
+
+    def test_what_was_never_published_is_owed_by_the_reserve(self):
+        """Review 49, 410: no record of it reached the disk before the watcher died."""
+        t, seen = self.clock(), []
+        d = {"kind": "full", "name": "start", "since": t - 16, "by": t + 14, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 16)}
+
+        def dies():
+            self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"pid": os.getpid(), "at": t, "owed": [d["file"]]}))
+            self.each = lambda: seen.append(pr.rj(d["file"])) or self.clock() - t > 40 and setattr(self, "rpm", 5600)
+        self.assertEqual(self.reserve(dies, [d]), 0)
+        self.assertTrue(self.did and 14 <= self.did[0] - t <= 15, self.did)
+        self.assertEqual((seen[0], pr.duties()), ({k: v for k, v in d.items() if k != "file"}, []))  # for whoever comes next, with its own time
 
     def test_the_reserve_keeps_the_deadlines_from_the_loss_on(self):
         """Review 48, 397 and 405: whatever systemd does meanwhile, and with the threads that it already has."""
         def dies():
-            self.assertEqual(pr.rj(pr.RUN + "/reserve.json"), {"pid": os.getpid()})
             pr.owe("full", "start", self.clock() - 16, 30, "never answered")
             t = self.t = self.clock()
             self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
@@ -1414,11 +1474,11 @@ class PostTest(Base):
         self.bad, t = ["not lowered"], self.clock()
 
         def each():
-            if self.clock() - t > 200:
-                pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": 1})
+            if self.clock() - t > 200:  # one that holds not yet what is owed here takes nothing over (review 49, 410)
+                pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": 1, "owed": [d["file"] for d in pr.duties()] if self.clock() - t > 300 else []})
         self.each = each
         self.assertEqual(self.reserve(), 0)
-        self.assertTrue(200 <= self.clock() - t < 203)
+        self.assertTrue(300 <= self.clock() - t < 303)
         self.assertGreater(len(self.did), 9)  # again and again
 
     def test_no_reserve_without_every_thread(self):
@@ -1447,14 +1507,24 @@ class PostTest(Base):
 
 class Helper:
     """The reserve of a watcher, as a process."""
-    made, pid, code = [], 4242, None
+    made, pid, code, silent, told = [], 4242, None, False, None
 
     def __init__(self, args, **k):
         self.made.append(args[-2:])
-        pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": self.pid})
+        self.stdin = self
 
     def poll(self):
         return self.code
+
+    def write(self, line):
+        if self.code is not None:
+            raise BrokenPipeError
+        if not self.silent:
+            Helper.told = json.loads(line)
+            pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": self.pid, "at": self.told["at"], "owed": [d["file"] for d in self.told["owed"]]})
+
+    def flush(self):
+        pass
 
 
 class MonitorTest(Base):
@@ -1462,7 +1532,7 @@ class MonitorTest(Base):
 
     def setUp(self):
         super().setUp()
-        Helper.made, Helper.code = [], None
+        Helper.made, Helper.code, Helper.silent, Helper.told = [], None, False, None
         m = mock.patch.object(pr.subprocess, "Popen", Helper)
         m.start()
         self.addCleanup(m.stop)
@@ -1585,6 +1655,32 @@ class MonitorTest(Base):
             self.fan = 5600
             self.run_all(15, watch)
             self.assertTrue(pr.retired("watch", INV))  # what had tripped is over and inhibits by itself
+
+    def test_the_reserve_is_told_every_duty(self):
+        """Review 49, 410: whatever the disk does; and it counts as there only while it answers for all of it."""
+        there = lambda: pr.rj(pr.RUN + "/watch.hb")["reserve"]
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None):
+            w, watch = self.process(pr.watch, INV)
+            w.crew.broken = ("record",)
+            self.fan = 3000
+            self.run_all(3, watch)
+            (d,) = w.enf.left
+            self.assertEqual((pr.duties(), d["name"], Helper.told["owed"], there()), ([], "start", [d], True))
+            Helper.silent = True
+            w.enf.owe("full", "x", self.clock(), 30, "why")
+            self.run_all(1, watch)
+            self.assertIs(there(), False)
+            Helper.silent = False
+            self.run_all(1, watch)
+            self.assertEqual((there(), len(Helper.told["owed"])), (True, 2))
+            self.fan = 5600
+            self.run_all(10, watch)
+            self.assertEqual((w.enf.left, there()), ([], True))
+            Helper.silent = True  # it hangs
+            self.run_all(4, watch)
+            self.assertIs(there(), True)
+            self.run_all(4, watch)
+            self.assertIs(there(), False)
 
     def test_a_new_permanent_watcher_takes_over_what_is_owed(self):
         """Review 46, 396: by its own deadline; and one that retired leaves nothing for the next one."""

@@ -1600,16 +1600,16 @@ class TestEveryday(FakeTime):
         self.ends(pf.Yield, "critical", c)
 
     def test_the_recorded_quarter_of_an_hour(self):
-        """Review 46, 394: control ends after 5 s at 95 C, by readings that follow each other, or after 10 s at 90 C without a break, at that very reading, and never else: not at all as it
+        """Reviews 46, 394, and 49, 412: control ends after 5 s at 95 C or 10 s at 90 C, both by readings that follow each other, at that very reading, and never else: not at all as it
         was, and several times had it been 8 C warmer. Each end is answered at once by full speed; the last one is not, and its caps come in time."""
         for name, rec in [(f"{name} +{up}", [(t, None if c is None else min(100, c + up)) for t, c in rec]) for name, rec in heavy().items() for up in (0, 8)]:
             with self.subTest(name):
                 want, got, since, prev, hot = [], [], None, None, None
                 for t, c in rec:  # what must happen, by the readings alone
                     since = None if c is None or c < 95 else t if since is None or t - prev > 2.5 else since
+                    hot = None if c is None or c < 90 else t if hot is None or t - prev > 2.5 else hot
                     prev = t
-                    hot = (t if hot is None else hot) if c is None and hot is not None or c is not None and c >= 90 else None
-                    if since is not None and t - since >= 5 or c is not None and hot is not None and t - hot >= 10:
+                    if since is not None and t - since >= 5 or hot is not None and t - hot >= 10:
                         want.append(t)
                         since = hot = None
                 last, ctl = -1.0, None
@@ -1637,6 +1637,24 @@ class TestEveryday(FakeTime):
                         self.assertTrue(answered or 29 <= caps[0] - end <= 31, caps)
                 self.assertEqual(got, want)
                 self.assertEqual(bool(want), name.endswith("8"))
+
+    def test_a_missing_reading_restarts_the_10_s(self):
+        """Review 49, 412: as the evidence of a session counts them."""
+        for how in ("failed", "a gap"):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                c = self.begun()
+                self.hw.temp_c = 91
+                self.sec(c, 5)
+                if how == "failed":
+                    self.hw.fail["temp"] = OSError("x")
+                    self.sec(c)
+                    self.hw.fail.clear()
+                else:
+                    self.clock.t += 1.75
+                self.sec(c, 10)
+                self.ends(pf.Yield, "hot_c", c)
 
     def test_a_lower_or_missing_reading_restarts_the_30_s(self):
         for how in ("lower", "missing"):
@@ -2301,6 +2319,45 @@ class TestAlways(FakeTime):
                 pf.Controller(self.hw, dict(self.c0), IDENT).start()
         self.assertEqual(self.hw.writes(), [])
 
+    def test_every_age_is_judged_at_the_end(self):
+        """Review 49, 406: what grew old, or changed, while the disk was slow admits nothing; and only heat that nothing else goes with is worth another try (413)."""
+        good = lambda: (self.guard(mono=self.clock.t), self.beat())
+        hot = dict(healthy=False, pending=False, temp_c=95, full_since=1.0)
+        old = lambda s, **k: lambda: (good(), self.guard(mono=self.clock.t - s), self.beat(stock_at=self.clock.t - s, **k))
+        cases = (("quick", old(1.7), 0, pf.Refuse, None, None), ("slow", good, 1.2, pf.Refuse, None, None),
+                 ("old limits", lambda: (good(), self.beat(stock_at=self.clock.t - 2)), 1.2, pf.Refuse, pf.Refuse, "permanent watcher"),
+                 ("an old beat", lambda: (good(), self.beat(mono=self.clock.t - 2)), 1.2, pf.Fault, pf.Fault, "permanent watcher"),
+                 ("an old guard", lambda: (good(), self.guard(mono=self.clock.t - 2)), 1.2, pf.Refuse, pf.Refuse, "guard record"),
+                 ("old readings", good, 3.1, pf.Refuse, pf.Refuse, "stale"),
+                 ("other limits meanwhile", good, lambda: self.beat(stock=False), pf.Refuse, pf.Refuse, "permanent watcher"),
+                 ("which control survives", good, lambda: self.beat(stock=False), pf.Fault, None, None),
+                 ("hot meanwhile", good, lambda: self.guard(**hot), pf.Refuse, pf.NotYet, "guard record"),
+                 ("hot and more", good, lambda: self.guard(**dict(hot, pending=True)), pf.Refuse, pf.Refuse, "guard record"),
+                 ("hot under control", good, lambda: self.guard(**hot), pf.Fault, pf.Fault, "guard record"),
+                 ("hot, already published", good, lambda: self.guard(**hot), pf.Refuse, pf.Refuse, "guard record"))
+        for name, make, slow, exc, kind, why in cases:
+            with self.subTest(name):
+                c = pf.Controller(FakeHw(ovr=True), dict(self.c0), IDENT)
+                c.nonce = "n" if "published" in name else None
+                make()
+
+                def blocked():
+                    if callable(slow):
+                        slow()
+                    else:
+                        self.clock.t += slow
+                        if slow > 3:
+                            good()
+                    return False
+                since = self.clock.t
+                with mock.patch.object(pf, "blocked", blocked):
+                    if kind is None:
+                        c._acquire_check(since, "GUARDINV", exc)
+                    else:
+                        with self.assertRaisesRegex(Exception, why) as cm:
+                            c._acquire_check(since, "GUARDINV", exc)
+                        self.assertIs(type(cm.exception), kind)
+
     def test_control_ends_when_the_watcher_is_silent(self):
         real = self.clock.sleep
 
@@ -2504,6 +2561,56 @@ class TestBoost(FakeTime):
         self.assertEqual([(x["temp_c"], x["gen"], x["reason"]) for x in log], [(96, 1, "critical 96C")])
         for inv, there in (("CTLINV", True), ("OTHER", False), (None, False)):  # its stop hook, and whoever else restores
             self.assertEqual(pf._start_of(inv).get("gen"), 2 if there else None)
+
+    def test_every_yield_is_in_the_log_once(self):
+        """Review 49, 403: also one that a stop cuts short. A session's own yield is the `last` of its run, right after the last cycle."""
+        for auto, n in ((True, 1), (False, 0)):
+            with self.subTest(auto):
+                self.tearDown()
+                self.setUp()
+                self.c0 = everyday_cfg(auto_return=auto)
+                with mock.patch.object(pf, "load_alive", lambda: pf._stop(None, None) or {}):  # it comes with the yield
+                    rc, rec = self.go(self.heat, until=900)
+                with open(pf.CYCLES) as f:
+                    log = [json.loads(x) for x in f]
+                self.assertEqual((rc, rec["reason"], rec["last"]["temp_c"], len(self.offs)), (pf.EXIT_YIELD, "critical 96C", 96, 1))
+                self.assertEqual([(x["temp_c"], x["reason"], x["seq"]) for x in log if x["mode"] == "yield"], [(96, "critical 96C", rec["last"]["cycle_seq"])] * n)
+                self.assertEqual(log[-1]["seq"] + 1 - n, rec["last"]["cycle_seq"])
+
+    def test_the_last_word_of_the_guard_on_a_return(self):
+        """Review 49, 413: only its own good record of a machine that is not cool enough is worth another try."""
+        hot = {"healthy": False, "temp_c": 96, "full_since": 1.0}
+        for kw, kind in (({}, None), ({"cool": False}, pf.NotYet), (hot, pf.NotYet), (dict(hot, pending=True), pf.Refuse), ({"cool": None}, pf.Refuse), ({"pending": True}, pf.Refuse), ({"pending": True, "cool": False}, pf.Refuse),
+                         ({"owes": {"loss": 1.0}}, pf.Refuse), ({"mono": 1.0}, pf.Refuse), ({"policy": "x"}, pf.Refuse), ({"invocation": "OTHER"}, pf.Refuse), ({"invocation": "OTHER", "emergency": "x"}, pf.Refuse),
+                         ({"healthy": False}, pf.Refuse), ({"emergency": "x"}, pf.Fault), (None, pf.Refuse)):
+            with self.subTest(kw):
+                pf.remove(pf.GUARD_STATUS)
+                if kw is not None:
+                    self.guard(**kw)
+                if kind is None:
+                    pf.guard_admits("GUARDINV", self.c0)
+                else:
+                    with self.assertRaises(Exception) as cm:
+                        pf.guard_admits("GUARDINV", self.c0)
+                    self.assertIs(type(cm.exception), kind)
+
+    def test_a_guard_record_that_is_gone_at_the_last_moment_refuses_the_return(self):
+        """Review 49, 413: it is no heat that passes."""
+        real = pf.Controller._still_full
+        for name, meanwhile, rc_, offs in (("gone", lambda: pf.remove(pf.GUARD_STATUS), pf.EXIT_YIELD, 1), ("not cool", lambda: self.guard(cool=False), pf.EXIT_STOPPED, 2)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                did = []
+
+                def still(ctl):
+                    real(ctl)
+                    if not did:
+                        did.append(1)
+                        meanwhile()
+                with mock.patch.object(pf.Controller, "_still_full", still):
+                    rc, rec = self.go(self.heat, until=900)
+                self.assertEqual((rc, len(self.offs), did, os.path.exists(pf.INHIBIT)), (rc_, offs, [1], False), rec["reason"])
 
     def test_nothing_is_commanded_in_the_boost(self):
         self.go(self.heat, until=200)
@@ -4178,14 +4285,27 @@ class TestRecover(Base):
                 self.assertEqual((pf.main(["prox-fan", "clear-inhibit"]), os.path.exists(pf.CLAIMED), any("T taken" in x for x in said)), (rc, there, not there))
 
     def test_whether_a_session_is_left(self):
-        answer = lambda rc, out: lambda *a, **k: subprocess.CompletedProcess(a, rc, out, "")
-        with mock.patch.object(pf, "RESTORING", self.dir + "/restoring"):
-            for says, restoring, left in ((answer(0, ""), False, False), (answer(0, "s14-watch.service loaded active running x\n"), False, True), (answer(1, ""), False, True), (lambda *a, **k: None, False, True),
-                                          (answer(0, ""), True, True)):
-                if restoring:
-                    pf.write(pf.RESTORING, "{}")
-                with mock.patch.object(pf, "systemctl", says):
-                    self.assertEqual(pf.session_left() is not None, left)
+        """Reviews 48 and 49, 399: neither a queued job nor a process that outlived its unit is missed, and what cannot be read is not taken for nothing."""
+        def answer(units="", jobs="", rc=0):
+            return lambda what, *a, **k: subprocess.CompletedProcess(a, rc, {"list-units": units, "list-jobs": jobs}[what], "")
+        left, none = "s14-watch.service loaded active running x\n", lambda *a, **k: None
+        slice_ = self.dir + "/cg/system.slice"
+        for unit, held in (("s14-watch.service", 0), ("prox-fan-watch.service", 1)):
+            os.makedirs(f"{slice_}/{unit}")
+            pf.write(f"{slice_}/{unit}/cgroup.events", f"populated {held}\nfrozen 0\n")
+        pf.write(self.dir + "/cg/cgroup.controllers", "cpu\n")
+        events = slice_ + "/s14-watch.service/cgroup.events"
+        with mock.patch.multiple(pf, RESTORING=self.dir + "/restoring", CGROUP_ROOT=self.dir + "/cg"):
+            for name, says, make, want in (("nothing", answer(), None, False), ("a unit", answer(left), None, True), ("a job", answer(jobs="7 s14-step.service start waiting\n"), None, True),
+                                           ("another job", answer(jobs="7 prox-fan-watch.service start running\n"), None, False), ("no answer", answer(rc=1), None, True), ("none at all", none, None, True),
+                                           ("a process", answer(), lambda: pf.write(events, "populated 1\nfrozen 0\n"), True), ("unreadable", answer(), lambda: os.remove(events), True),
+                                           ("the unit has gone", answer(), lambda: os.rmdir(os.path.dirname(events)), False), ("a restoration", answer(), lambda: pf.write(pf.RESTORING, "{}"), True),
+                                           ("no cgroups", answer(), lambda: (os.remove(pf.RESTORING), os.remove(self.dir + "/cg/cgroup.controllers")), True)):
+                with self.subTest(name):
+                    if make:
+                        make()
+                    with mock.patch.object(pf, "systemctl", says):
+                        self.assertEqual(pf.session_left() is not None, want)
 
     def test_a_reason_finished_while_it_is_cleared_stays(self):
         """Review 46, 386: it was shown as unfinished, and is whole by the time it would go."""

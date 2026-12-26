@@ -663,10 +663,26 @@ RESTORING = "/run/s14/restoring.json"  # a supervised session is putting the pow
 
 
 def session_left():
-    """Why permanent use waits for a supervised session: it still runs, or it did not finish putting the power limits back; None if neither."""
-    r = systemctl("list-units", "--no-legend", "--plain", "--state=active,activating,deactivating,reloading", "s14-*")
-    if r is None or r.returncode != 0 or r.stdout.strip() or os.path.lexists(RESTORING):
+    """Why permanent use waits for a supervised session: something of it runs, is queued or was left behind by its unit, such as an abort that hangs, or it did not finish
+    putting the power limits back; None if surely nothing of that."""
+    units = systemctl("list-units", "--no-legend", "--plain", "--state=active,activating,deactivating,reloading", "s14-*")
+    jobs = systemctl("list-jobs", "--no-legend", "--plain")
+    if (any(r is None or r.returncode != 0 for r in (units, jobs)) or units.stdout.strip() or re.search(r"\bs14-", jobs.stdout) or session_processes() or os.path.lexists(RESTORING)):
         return "a supervised session or its restoration of the power limits is not finished"
+
+
+def session_processes():
+    """Is a process left in the cgroup of any unit of a session, whatever systemd says of the unit? True as well if that cannot be read."""
+    if not os.path.exists(CGROUP_ROOT + "/cgroup.controllers"):
+        return True
+    for d in glob.glob(CGROUP_ROOT + "/system.slice/s14-*"):
+        try:
+            if "populated 0" not in read(d + "/cgroup.events").splitlines():
+                return True
+        except OSError:
+            if os.path.lexists(d):
+                return True
+    return False
 
 
 def clear_inhibit(cut_off=False):
@@ -1283,7 +1299,8 @@ def watcher(rest=False):
 
 
 def watcher_ready():
-    return clock() - watcher(rest=True) < FRESH_S
+    at = watcher(rest=True)  # before the clock
+    return clock() - at < FRESH_S
 
 
 def guard_matches(g, cfg):
@@ -1404,7 +1421,7 @@ class Controller:
         self.started_at = self.manual_at = None
         self.valid_at = now
         self.policy, self.ginv, self.guard_mono = policy(cfg), None, None
-        self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = None
+        self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = self.hot_at = None
 
     def start(self, auth_max_age_s=60, again=None, guard=None):
         """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
@@ -1424,7 +1441,7 @@ class Controller:
             ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
             g = healthy_guard(ginv) if ginv else None
             if g is None:
-                raise Refuse("prox-fan-guard is not running healthy")
+                raise no_guard(c, ginv) if ginv else Refuse("prox-fan-guard is not running healthy")
             if guard is not None and ginv != guard:
                 raise Refuse("not the prox-fan-guard that this run began with")
             self._follow(g, Fault)  # its records are followed from the first one accepted, by a return from before the heat
@@ -1437,8 +1454,7 @@ class Controller:
             self._start_readings(back)  # again under the lock
             if back:
                 self._still_full()
-                if not guard_calm(ginv):
-                    raise NotYet("the guard does not see the machine cool for long enough")
+                guard_admits(ginv, c)
                 self.nonce = again()
             else:
                 try:
@@ -1485,32 +1501,45 @@ class Controller:
     def _acquire_check(self, since, ginv, exc):
         """Under the lock, with no manager call: no inhibit, the readings taken at `since` still within FRESH_S,
         and (with require_guard) the guard record of invocation `ginv` healthy and fresh. The guard record is read
-        first, so the inhibit and age checks also cover a stalled read of it. Last, once nothing is a fault: a stop asked for meanwhile goes no
-        further either."""
+        first, so the inhibit and age checks also cover a stalled read of it; and both records once more after what may wait for the disk, so that every age
+        is judged by the clock of the end (406). Last, once nothing is a fault: a stop asked for meanwhile goes no further either."""
         if self.cfg["require_guard"] and not ginv:
             raise exc("no guard invocation")
-        if ginv is not None:
-            try:
-                g = read_json(GUARD_STATUS)
-                ok = (g.get("invocation") == ginv and g.get("emergency") is None and g.get("healthy") is True
-                      and fresh(g) and guard_matches(g, self.cfg))
-            except (OSError, ValueError, KeyError, TypeError):
-                ok = False
-            if not ok:
-                raise exc("prox-fan-guard record not healthy and fresh during acquisition")
-            self._follow(g, exc)
-        if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
-            self.watch_mono = watcher(rest=exc is Refuse)
-            if clock() - self.watch_mono >= FRESH_S:
-                raise exc("the permanent watcher is not there, or still waits for something")
-            if exc is Refuse and os.path.lexists(RESTORING):
-                raise exc("a supervised session has not put the power limits back")
+        self._protected(ginv, exc)
+        if self.cfg["always"] and exc is Refuse and os.path.lexists(RESTORING):
+            raise exc("a supervised session has not put the power limits back")
         if blocked():
             raise exc(f"inhibited: {why_blocked()}")
-        if clock() - since > FRESH_S:
+        if not 0 <= self._protected(ginv, exc) - since < FRESH_S:
             raise exc("start readings went stale during acquisition")
         if stop_asked():
             raise exc("stopped during start") if exc is Refuse else Stopped("stopped during start")
+
+    def _protected(self, ginv, exc):
+        """The guard and, with `always`, the permanent watcher are there and wait for nothing, by records judged by the time after both were read; that time."""
+        g, seen = None, None
+        if ginv is not None:
+            try:
+                g = read_json(GUARD_STATUS)
+            except (OSError, ValueError):
+                pass
+        if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
+            seen = watcher(rest=exc is Refuse)
+        now = clock()
+        if ginv is not None:
+            try:
+                ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
+            except (KeyError, TypeError, AttributeError):
+                ok = False
+            if not ok:
+                # the heat alone is worth another try, but only before this start is published
+                raise (NotYet if exc is Refuse and self.nonce is None and only_hot(g, ginv, self.cfg) else exc)("prox-fan-guard record not healthy and fresh during acquisition")
+            self._follow(g, exc)
+        if seen is not None:
+            self.watch_mono = seen
+            if not 0 <= now - seen < FRESH_S:
+                raise exc("the permanent watcher is not there, or still waits for something")
+        return now
 
     def _follow(self, g, exc):
         """The next record of the guard that was accepted: never GUARD_LOST_S after the last one by their own time, unless it says itself that it was
@@ -1710,13 +1739,17 @@ class Controller:
             else:
                 self.crit_since = None
             if self.temp >= c["hot_c"]:
-                self.hot_since = self.hot_since or now
+                if self.hot_since is None or c["heat_yields"] and self.temp_ok_at - self.hot_at > 2.5 * c["tick_s"]:
+                    self.hot_since = now
+                self.hot_at = self.temp_ok_at
                 if now - self.hot_since >= c["hot_hold_s"]:
                     heat = heat or f"{self.temp:.0f}C >= hot_c: full speed"
             else:
                 self.hot_since = None
         else:
             self.crit_since = None
+            if c["heat_yields"]:  # without a break is by readings that are there (412)
+                self.hot_since = None
         if heat and not c["heat_yields"]:
             raise Fault(heat)
         if self.rpm is not None:  # missing samples never clear the timers below; only good readings do
@@ -2125,20 +2158,26 @@ class Rest:
         return now >= self.not_before and self.cooling.done() and self.full() and guard_calm(self.ctl.ginv) and (not c["always"] or watcher_ready())
 
 
-def guard_hot():
-    """The heat alone keeps the guard from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
+def only_hot(g, inv, cfg):
+    """The heat alone keeps the guard `inv` from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
     try:
-        cfg, inv = load_config(), unit_invocation("prox-fan-guard.service")
-        g = read_json(GUARD_STATUS)  # after the manager answered
         return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and g["emergency"] is None and g["pending"] is False
                 and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= cfg["guard_abort_c"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return False
 
 
-def no_guard():
+def guard_hot(cfg=None, inv=None):
+    try:
+        cfg, inv = cfg or load_config(), inv or unit_invocation("prox-fan-guard.service")
+        return only_hot(read_json(GUARD_STATUS), inv, cfg)  # read after the manager answered
+    except (OSError, ValueError):
+        return False
+
+
+def no_guard(*which):
     """The refusal without a healthy guard: worth waiting for only if the heat alone is the reason (398)."""
-    return (NotYet if guard_hot() else Refuse)("prox-fan-guard is not running healthy with these settings")
+    return (NotYet if guard_hot(*which) else Refuse)("prox-fan-guard is not running healthy with these settings")
 
 
 def guard_calm(ginv):
@@ -2150,6 +2189,23 @@ def guard_calm(ginv):
         return False
 
 
+def guard_admits(ginv, cfg):
+    """The guard's last word on a return. Only its own good record that the machine is not cool enough is worth another try; one that is missing, or is not of a guard at rest, is a refusal,
+    and its emergency a fault (413)."""
+    try:
+        g = read_json(GUARD_STATUS)
+        rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and not g.get("owes")
+        cool, emergency = g["cool"], g["invocation"] == ginv and g["emergency"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Refuse(f"no usable record of the guard: {e!r}")
+    if emergency:
+        raise Fault(f"guard emergency: {emergency}")
+    if rest and cool is False or only_hot(g, ginv, cfg):
+        raise NotYet("the guard does not see the machine cool for long enough")
+    if not rest or cool is not True:
+        raise Refuse("the guard is not at rest")
+
+
 class Run:
     """One invocation of prox-fan.service, from its start to its end: curve control, and with auto_return the boosts in between."""
 
@@ -2157,6 +2213,7 @@ class Run:
         self.hw, self.cfg, self.nonce = hw, cfg, nonce
         self.ctl, self.cl, self.cl_failed, self.ready = None, None, False, False
         self.look, self.seen, self.rests, self.gen = {}, {}, [], 1
+        self.decided = None  # the reading that decided the last yield
 
     def say(self, mode, **kw):
         """The state of this run while no cycle reports."""
@@ -2232,9 +2289,7 @@ class Run:
             notify("WATCHDOG=1")
         alive()  # the guard's 30 s start here
         t0 = clock()
-        last = self.last()
-        if self.cl is not None and last is not None:  # `rests` keeps only the last ten
-            self.cl.put(dict(last, mode="yield", reason=why))
+        last, self.decided = self.decided, None
         self.record(end=None, reason=why, last=last)
         if not end_of_control(self.hw, why, False, alive):
             return f"full speed not verified after heat ({why})", EXIT_UNVERIFIED
@@ -2316,7 +2371,12 @@ class Run:
         self.open_log()
         while True:
             reason, code = self.curve()
-            if code != EXIT_YIELD or not self.cfg["auto_return"] or stop_asked():
+            if code != EXIT_YIELD or not self.cfg["auto_return"]:
+                return reason, code
+            self.decided = self.last()
+            if self.cl is not None and self.decided is not None:  # every yield, one that a stop cuts short as well: `rests` keeps only the last ten; without auto_return it is the `last` of the run (403)
+                self.cl.put(dict(self.decided, mode="yield", reason=reason))
+            if stop_asked():
                 return reason, code
             ended = self.boost(reason)
             if ended is not None:
@@ -2327,7 +2387,7 @@ class Run:
         everyday_, last = self.cfg["heat_yields"], None
         if everyday_:  # the guard's 30 s start here
             self.say("ending", reason=reason)
-            last = self.last()
+            last = self.decided or self.last()
             self.record(end=None, ending=code, reason=reason, last=last)
         there = dict(self.look)  # who was seen in a test load after the decision and before the kill, if that is known by now
         if not end_of_control(self.hw, reason, code not in (EXIT_STOPPED, EXIT_YIELD)):

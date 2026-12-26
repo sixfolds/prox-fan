@@ -284,19 +284,29 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "not (its_own(y) and under_load", "not (under_load"),
  (S, "(its_own(y) and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])):", "its_own(y):"),
  (S, "            if not its_own(y):", "            if False:"),
- (S, " and bool(tried.get(\"nonce\")) and any(", " and any("),
  (P, "            s = dict(s, invocation=s.get(\"by\"))", "            pass"),
  (P, "            self.unread = v is None", "            self.unread = False"),
  (P, "stock_at=self.judge and self.judge.t0[\"power\"]", "stock_at=0"),
  (P, "reserve=self.reserve and self.reserve.there()", "reserve=True"),
  (P, "and clock() - self.at >= 10:", "and True:"),
- (P, " or not hook and not relieved():", ":"),
  (P, "    if hook:\n        act.protect(", "    if True:\n        act.protect("),
  (P, "        if not here:\n            break", "        if False:\n            break"),
  (S, "o.get(\"invocation\"), o.get(\"nonce\")) == ", "o.get(\"invocation\"), c[\"nonce\"]) == "),
  (S, "    released()\n    archive(pf.OPEN", "    archive(pf.OPEN"),
  (S, "    close_run()\n    archive(", "    archive("),
- (S, "need(not os.path.lexists(pf.INHIBIT + CLAIMED), \"an earlier", "need(True, \"an earlier")]
+ (S, "need(not os.path.lexists(pf.INHIBIT + CLAIMED), \"an earlier", "need(True, \"an earlier"),
+ (P, "                self.cooler.add(None, at)  # a gap in the cooler readings, as for the Enforcer (411)", "                pass"),
+ (P, " or not hook and not relieved(enf):", ":"),
+ (P, " and set(enf.owed) <= set(r.get(\"owed\") or ())", ""),
+ (P, "    enf.adopt(left)\n", ""),
+ (P, "\n                and {d[\"file\"] for d in self.enf.left} <= set(r.get(\"owed\") or ())", ""),
+ (P, " and 0 <= clock() - r[\"at\"] < BEAT_S", ""),
+ (P, "            if mine is not None and mine.get(\"of\") != of:", "            if False:"),
+ (P, "        if self.run.get(\"invocation\") == inv and nonce in", "        if False and nonce in"),
+ (P, "nonce in (None, self.run.get(\"nonce\")) and ", ""),
+ (P, "        if self.nameless is not None:\n", "        if False:\n"),
+ (S, "return all(map(a_name, names)) and names[0]", "return names[0]"),
+ (S, "(a_name(c) and a_name(y[\"reason\"])", "(a_name(y[\"reason\"])")]
 
 RUNNER = """
 import io, json, sys, unittest

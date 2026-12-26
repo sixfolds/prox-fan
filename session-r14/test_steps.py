@@ -652,6 +652,19 @@ class JudgementTest(StepsBase):
                 steps.put("yields", {"list": [bad]})
                 self.stops(steps.history_of, "yields", why="history of this session cannot be read")
 
+    def test_a_start_without_a_name_proves_nothing(self):
+        """Review 49, 371: equal names count only if there are any."""
+        tried = self.e + "/002-load-4"
+        for f in ("001-on", "002-load-4"):
+            os.makedirs(f"{self.e}/{f}")
+        for c, n, ok in ((INV, "n", True), ("", "n", False), (INV, "", False)):
+            with self.subTest(c=c, n=n):
+                pr.pf.write_json_atomic(self.e + "/001-on/control.json", {"controller": c, "nonce": n})
+                pr.pf.write_json_atomic(tried + "/attempted.json", {"controller": c, "nonce": n})
+                y = {"controller": c, "reason": "hot", "under_load": False, "of": None, "at": 950.0, "there": {}, "tried": tried, "halted": False, "returned": None}
+                self.assertIs(steps.its_own(y), ok)
+                self.assertIs(steps.a_yield(y, [c]), c != "")
+
     def test_a_yield_of_unknown_class_is_never_passed_over(self):
         """Review 43, 360: load 4 completed, later a yield whose load the journal does not know any more."""
         folder = self.e + "/001-load-4"

@@ -873,9 +873,6 @@
  "            if not its_own(y): ->             if False:": [
   "test_a_yield_of_unknown_class_is_never_passed_over"
  ],
- " and bool(tried.get(\"nonce\")) and any( ->  and any(": [
-  "test_a_yield_of_unknown_class_is_never_passed_over"
- ],
  "            s = dict(s, invocation=s.get(\"by\")) ->             pass": [
   "test_a_first_start_of_which_only_the_last_word_is_seen"
  ],
@@ -890,9 +887,6 @@
  ],
  "and clock() - self.at >= 10: -> and True:": [
   "test_the_permanent_watcher"
- ],
- " or not hook and not relieved(): -> :": [
-  "test_the_reserve_stays_until_a_later_one_is_there"
  ],
  "    if hook:\n        act.protect( ->     if True:\n        act.protect(": [
   "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
@@ -911,5 +905,41 @@
  ],
  "need(not os.path.lexists(pf.INHIBIT + CLAIMED), \"an earlier -> need(True, \"an earlier": [
   "test_a_second_review_takes_nothing_from_the_first"
+ ],
+ "                self.cooler.add(None, at)  # a gap in the cooler readings, as for the Enforcer (411) ->                 pass": [
+  "test_a_failed_reading_is_not_cooler"
+ ],
+ " or not hook and not relieved(enf): -> :": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ " and set(enf.owed) <= set(r.get(\"owed\") or ()) -> ": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "    enf.adopt(left)\n -> ": [
+  "test_what_was_never_published_is_owed_by_the_reserve"
+ ],
+ "\n                and {d[\"file\"] for d in self.enf.left} <= set(r.get(\"owed\") or ()) -> ": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ " and 0 <= clock() - r[\"at\"] < BEAT_S -> ": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "            if mine is not None and mine.get(\"of\") != of: ->             if False:": [
+  "test_a_name_that_comes_later_changes_no_deadline"
+ ],
+ "        if self.run.get(\"invocation\") == inv and nonce in ->         if False and nonce in": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "nonce in (None, self.run.get(\"nonce\")) and  -> ": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "        if self.nameless is not None:\n ->         if False:\n": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "return all(map(a_name, names)) and names[0] -> return names[0]": [
+  "test_a_start_without_a_name_proves_nothing"
+ ],
+ "(a_name(c) and a_name(y[\"reason\"]) -> (a_name(y[\"reason\"])": [
+  "test_a_start_without_a_name_proves_nothing"
  ]
 }

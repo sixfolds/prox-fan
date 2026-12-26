@@ -29,7 +29,8 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
 - **Always on, reviews 47 and 48** (branch `unattended`, not installed): both required changes. Those of review 48 are made: critical heat now means 5 s at 95 C instead of three readings, a reserve process keeps the watcher's
   deadlines when it is gone, and 371, 394-399, 401 and 403-408. A heat now ends for guard and watcher after 3 s of cooler readings, not 5: the recorded busy quarter of an hour then asks once instead of four times. The new heat rule needs a watched run of its own first. Unattended use is not approved.
 - **Review 49** approved one more watched run of up to 8 h, with critical heat after 5 s at 95 C, 3 s of cooler readings and the return at a mean of 78 C instead of 72: at a steady 65 W the fifth
-  heat of the run above kept the fan at full speed for more than an hour, at 73-78 C. For unattended use it requires more changes (371, 399, 403, 406-408, 410-413).
+  heat of the run above kept the fan at full speed for more than an hour, at 73-78 C. For unattended use it requires more changes (371, 399, 403, 406-408, 410-413). They are
+  written, with tests; 407 is a session around the installed controller in GitHub Actions, over its stall, kill and stop, the review and a fresh start. No review has seen them, and they are not part of that watched run.
 - **All tests run in GitHub Actions only** (operator, 2026-12-26), also those that a session used to repeat on the host. The simulation there still has the session settings of revision 13, not these.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
