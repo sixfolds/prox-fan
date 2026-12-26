@@ -443,7 +443,7 @@ def caps_bad():
         return [repr(e)]
 
 
-OTHER = ("lease", "verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended", "reserve", "told")
+OTHER = ("lease", "verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended", "reserve", "told", "relief")
 
 
 class Crew:
@@ -581,6 +581,7 @@ class Enforcer:
         self.me, self.fan_q, self.temp_q, self.capper = me, fan_q, temp_q, capper
         self.proof, self.cooler, self.beat, self.lock = Proof(), Cooler(), clock(), threading.Lock()
         self.owed, self.seen = {}, set()
+        self.kept = {}                      # the duties of a session that were answered, for a name that comes later (408)
         self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
@@ -597,8 +598,8 @@ class Enforcer:
         """First here, then on disk for the others. An unanswered duty of the same kind and name, and of the same start of the curve, keeps its earlier deadline."""
         f, d = duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of}
         with self.lock:
-            mine = self.owed.get(f)
-            if mine is not None and mine.get("of") != of:  # whose end it is came to light later: the same duty, by the same deadline (408)
+            mine = self.owed.get(f) or self.kept.get(f)
+            if mine is not None and mine.get("of") != of:  # whose end it is came to light later: the same duty, by the same deadline, answered or not (408)
                 mine["of"] = of
                 self.capper.crew.send(("record",), pf.write_json_atomic, f, {k: v for k, v in mine.items() if k != "file"})
             if f in self.seen or any((x["kind"], x["name"], x.get("of")) == (kind, name, of) and x["by"] <= d["by"] for x in self.owed.values()):
@@ -610,13 +611,16 @@ class Enforcer:
         self.copied()
 
     def adopt(self, duties_):
-        """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, and on the disk for whoever comes after."""
+        """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, from now on."""
         with self.lock:
-            new = [d for d in duties_ if d["file"] not in self.seen]
-            self.seen.update(d["file"] for d in new)
-            self.owed.update((d["file"], d) for d in new)
-        for d in new:
+            self.seen.update(d["file"] for d in duties_)
+            self.owed.update((d["file"], d) for d in duties_)
+        for d in duties_:
             log(f"OWED {d['kind']} by {d['by']:.1f} (adopted): {d['why']}")
+
+    def publish(self):
+        """What is owed here also on the disk, for whoever comes after."""
+        for d in self.left:
             self.capper.crew.send(("record",), lambda d=d: os.path.lexists(d["file"]) or pf.write_json_atomic(d["file"], {k: v for k, v in d.items() if k != "file"}))
 
     def _look(self):
@@ -659,6 +663,8 @@ class Enforcer:
     def _met(self, d, how, late):
         with self.lock:
             self.owed.pop(d["file"], None)
+            if ATTENDED:
+                self.kept[d["file"]] = d
         log(f"MET {d['kind']} {d['name']}: {how}")
         if not ATTENDED:  # for months, and nobody else reads them; what a write still under way leaves behind is gone at the next start
             self.capper.crew.send(("record",), pf.remove, d["file"])
@@ -714,7 +720,7 @@ class Judge:
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
         self.run = {}             # the controller's record of its run, read after the one of this round
-        self.nameless = None      # (controller, when, why) of the last end whose start is not known by its whole name yet
+        self.nameless = None      # (what is known of it, when, why) of the last end whose start is not known by its whole name yet
         self.nonce, self.said = None, {}  # of the last such start; the controller's record of this round
         self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
         self.est_at = None        # full speed established since control ended, and not lost again
@@ -739,25 +745,27 @@ class Judge:
         of = self._of(inv)
         self.on, self.inv, self.ended_inv, self.off_since, self.est_at = False, inv, inv, at, None
         self.valid_at = self.exp = self.short = self.took = self.under = None
-        self.nameless = (inv, at, why) if None in of.values() else None
+        self.nameless = (of, at, why) if None in of.values() else None
         self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
 
     def _name(self):
         """The record that says which start it was may come later than its end: it is bound to the duty that there is (408)."""
-        inv, at, why = self.nameless
-        of = self._of(inv)
+        known, at, why = self.nameless
+        of = self._of(known["invocation"], known)
         if None not in of.values():
             self.nameless = None
             self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
 
-    def _of(self, inv):
-        """Which start of the curve it was: as followed, or as the record of this round says if it was never seen running; what that does not know, by the controller's own
-        record of its run, which is written before the override goes off, if both agree about the rest (408)."""
-        s = self.said if self.said.get("invocation") == inv else {}
-        nonce, gen = (s.get("nonce"), s.get("gen")) if self.gen is None or inv != self.inv else (self.nonce, self.gen)
-        if self.run.get("invocation") == inv and nonce in (None, self.run.get("nonce")) and gen in (None, self.run.get("gen")):
-            nonce, gen = self.run.get("nonce"), self.run.get("gen")
-        return {"invocation": inv, "nonce": nonce, "gen": gen}
+    def _of(self, inv, known=None):
+        """Which start of the curve it was: as followed, or as the record of this round says if it was never seen running, after what is `known` of it already; what that does not know,
+        by the controller's own record of its run, which is written before the override goes off (408)."""
+        followed = {"invocation": inv, "nonce": self.nonce, "gen": self.gen}
+        return self._whole(self._whole(known or {"invocation": inv}, self.said if self.gen is None or inv != self.inv else followed), self.run)
+
+    def _whole(self, s, r):
+        """The start that `s` names, with what only `r` knows of it, if that is about the same invocation and contradicts nothing."""
+        who = {k: s.get(k) for k in ("invocation", "nonce", "gen")}
+        return {k: r.get(k) for k in who} if all(v is None and k != "invocation" or v == r.get(k) for k, v in who.items()) else who
 
     def _once(self, key, what, reason, now):
         """A condition that stays true, such as a dead process, is one trip; the deadlines go on without it."""
@@ -886,9 +894,11 @@ class Judge:
     def see(self, o):
         """One round. `o`: lists of samples `temp`, `fan`, `power`, `crit`, `mgr`, `vm`, `host`, and the records and ages read just now."""
         s, g = o["status"] or {}, o["guard"] or {}
-        if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is (408)
+        self.run = o.get("run") or {}
+        if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is, but maybe not its last start (408)
             s = dict(s, invocation=s.get("by"))
-        self.said, self.run = s, o.get("run") or {}
+            s.update(self._whole(s, self.run))
+        self.said = s
         if self.nameless is not None:
             self._name()
         self._boost(s, clock())  # before systemd's answer: a start that is new here explains why the override is off
@@ -1287,14 +1297,14 @@ def reserve():
             last, at = told["owed"], told["at"]
         except ERR:  # cut off by the end of the watcher: what came before it stands
             continue
-        crew.send(("record",), pf.write_json_atomic, f"{RUN}/reserve.json", {"pid": os.getpid(), "at": at, "owed": [d["file"] for d in last]}, most=1, here=False)
+        crew.send(("record",), pf.write_json_atomic, f"{RUN}/reserve.json", {"invocation": os.environ.get("INVOCATION_ID"), "pid": os.getpid(), "at": at, "owed": [d["file"] for d in last]}, most=1, here=False)
     return post("watch", crew=crew, left=last)
 
 
-def relieved(enf):
-    """Has a later watcher a reserve of its own, which holds everything that is still owed here?"""
-    r = rj(f"{RUN}/reserve.json") or {}
-    return r.get("pid") not in (None, os.getpid()) and pf.pid_alive(r["pid"]) and set(enf.owed) <= set(r.get("owed") or ())
+def relieved(enf, r):
+    """Has a later watcher, which spoke to it just now, a reserve of its own that lives and holds everything that is still owed here? `r`: its answer as read last (410)."""
+    return (r.get("invocation") not in (None, os.environ.get("INVOCATION_ID")) and pf.is_num(r.get("at")) and 0 <= clock() - r["at"] < BEAT_S
+            and pf.pid_alive(r.get("pid")) and set(enf.owed) <= set(r.get("owed") or ()))
 
 
 def watch():
@@ -1374,11 +1384,12 @@ def soon(crew, fn, within=2):
 
 def post(name, limit=150, crew=None, left=()):
     """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified. `crew`: as the reserve of a watcher, with the
-    threads that it has already and with what was `left` to do by the watcher's own memory; it only keeps the deadlines, and goes on until nothing is owed or a later one holds all of it."""
+    threads that it has already and with what was `left` to do by the watcher's own memory; it only keeps the deadlines, and goes on until nothing is owed or a later one holds all of it.
+    It keeps them from its first moment on: whether the watcher retired, and whether a later one is there, is read beside that and holds up nothing (414)."""
     env, hook = os.environ.get, crew is None
     how = f"{env('SERVICE_RESULT')} {env('EXIT_CODE')} {env('EXIT_STATUS')}" if hook else "seen by its reserve"
     crew = crew or Crew(zones())
-    if (not hook or how == "success exited 0") and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
+    if hook and how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
         log(f"{name}: retired")
         return 0
     me, now = f"{name} {'stop hook' if hook else 'reserve'}", clock()
@@ -1386,20 +1397,34 @@ def post(name, limit=150, crew=None, left=()):
     enf = Enforcer(me, fan_s.subscribe(), temp_s.subscribe(), Capper(crew))
     act = Act(me, crew, enf.owe)
     enf.adopt(left)
-    enf.owe("full", f"{name}-ended", now, ANSWER_S, f"{name} ended: {how}")
-    if hook:
-        act.protect(f"{name} ended ({how})")
+    seen, open_ = {}, hook  # what was read beside; is this end known to be no retirement, and owed for?
 
     def earlier():  # its last sign of life is where the time began; only now, for this read may hang
         h = rj(f"{RUN}/{name}.hb") or {}
         if pf.is_num(h.get("mono")) and h["mono"] + BEAT_S < now:
             enf.owe("full", f"{name}-ended", h["mono"] + BEAT_S, ANSWER_S, f"{name} ended: {how}")
-    crew.send(("ended",), earlier, here=False)
-    if hook:
+
+    def owes():
+        enf.publish()
+        enf.owe("full", f"{name}-ended", now, ANSWER_S, f"{name} ended: {how}")
+        crew.send(("ended",), earlier, here=False)
+    if not hook:
+        crew.send(("ended",), lambda: seen.update(retired=retired(name, env("INVOCATION_ID"))), here=False)
+    else:
+        owes()
+        act.protect(f"{name} ended ({how})")
         crew.send(("record",), pf.write_json_atomic, f"{RUN}/{name}.ended", {"invocation": env("INVOCATION_ID"), "how": how, "mono": now})
     for key, s in (("fan", fan_s), ("temp", temp_s)):
         crew.send((key,), s._run, here=False)  # without a thread: no reading, so the caps at the deadline
-    while clock() < now + limit or not hook and not relieved(enf):
+    while clock() < now + limit or not hook and not relieved(enf, seen.get("reserve") or {}):
+        if not hook:
+            crew.send(("relief",), lambda: seen.update(reserve=rj(f"{RUN}/reserve.json")), most=1, here=False)
+        if not open_ and seen.get("retired"):
+            log(f"{name}: retired")
+            return 0
+        if not open_ and ("retired" in seen or clock() >= now + 2):
+            open_ = True
+            owes()
         try:
             if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
                 enf.capper.step("no thread to protect with")
@@ -1408,7 +1433,7 @@ def post(name, limit=150, crew=None, left=()):
             log(f"stop hook: {e!r}")
         while crew.last_resort() and any(key[0] == "cap" for key, *_ in list(crew.undone)):  # everything was asked for by now, the caps first
             pass
-        if not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:
+        if open_ and not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:
             break
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")

@@ -1253,26 +1253,26 @@ def trigger(rec, recs, c):
     if t is None or at is None or not recs or last.get("cycle_seq") != recs[-1]["seq"] + 1 or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
         return None
 
-    def held(limit, seconds, when, more=lambda r: True):
-        """`when`: the time by which the controller's own timer of this rule runs."""
+    def held(limit, seconds, more=lambda r: True, apart=("temp_mono",)):
+        """By the times of the temperatures, as the controller counts. `apart`: the times of which none may be more than 2.5 s after the last one."""
         run = []
         for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:
-            if (r.get("valid") is not True or r.get("temp_c") is None or r.get(when) is None or r["temp_c"] < limit or not more(r)
-                    or (run and (run[-1]["seq"] != r["seq"] + 1 or run[-1][when] - r[when] > 2.5))):
+            if (r.get("valid") is not True or r.get("temp_c") is None or any(r.get(k) is None for k in apart) or r["temp_c"] < limit or not more(r)
+                    or (run and (run[-1]["seq"] != r["seq"] + 1 or any(run[-1][k] - r[k] > 2.5 for k in apart)))):
                 break
             run.append(r)
-        span = run[0][when] - run[-1][when] if run else 0
+        span = run[0]["temp_mono"] - run[-1]["temp_mono"] if run else 0
         return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if run and span >= seconds else None
 
     def says(pattern):
         m = re.fullmatch(pattern, reason)
         return m is not None and int(m[1]) == round(t)
     if says(r"critical (\d+)C"):
-        return held(95, 5, "temp_mono")
+        return held(95, 5)
     if says(r"(\d+)C >= hot_c: full speed"):
-        return held(90, 10, "obs_mono")
+        return held(90, 10, apart=("temp_mono", "obs_mono"))
     if says(r"(\d+)C: at or above thermal_high_c for 30 s in the top state"):
-        return held(85, 30, "temp_mono", lambda r: r.get("thermal_high") is True and r.get("state") == 2)
+        return held(85, 30, lambda r: r.get("thermal_high") is True and r.get("state") == 2)
     g = last.get("guard_asked") or {}
     if reason == "the guard saw heat without an answer" and (g.get("invocation"), g.get("policy"), g.get("yield_request")) == (c["guard"], c["policy"], True) \
             and -1 <= at - g["mono"] <= 3:

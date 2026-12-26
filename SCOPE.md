@@ -211,6 +211,11 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 49:** a failed temperature reading is no cooler one for the watcher (411) and begins the 10 s at 90 C of the controller anew (412); every age at an acquisition is judged by one clock at the end, after whatever may wait for a disk (406);
      a return is tried again only if the guard's own good record says that it is not cool enough, and is refused when that record is missing or inconsistent (413); a session counts as left while a job, a process or a restoration of it is there (399); every
      automatic yield is in the cycle log once, also one that a stop cuts short (403); an end whose start is not named gets its name from the controller's record of its run, for the same deadline (408); a start without a name proves nothing (371).
+   - **Changes of review 50:** the reserve keeps the deadlines it took over from its first moment on; whether the watcher retired, and whether a later one is there, is read
+     beside that and holds up nothing (414), and only a later reserve that spoke within the last seconds relieves it (410). A duty that was answered before its start was
+     known by its whole name gets that name afterwards and is not owed again (408). A start is worth another try only when nothing but the heat stands against it (413). The
+     10 s at 90 C count by the times of the temperatures, over complete observations without a gap, in the controller and in the evidence alike (412). Whatever keeps the
+     units of a session from being listed or read counts as a session that is still there (399).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

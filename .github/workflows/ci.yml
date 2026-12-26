@@ -113,7 +113,6 @@ jobs:
   session:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    continue-on-error: true  # new: until it has passed once
     steps:
       - uses: actions/checkout@v4
       - name: A session around the installed controller, over its faults, reviews and fresh starts, under a real systemd

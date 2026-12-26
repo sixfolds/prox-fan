@@ -266,9 +266,6 @@
  "if at - low >= 5: -> if at - low >= 9:": [
   "test_thermal_rule"
  ],
- "run[-1][when] - r[when] > 2.5 -> False": [
-  "test_trigger"
- ],
  "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5 -> False": [
   "test_trigger"
  ],
@@ -849,19 +846,7 @@
  "whole = settled and all( -> whole = all(": [
   "test_a_yield_of_unknown_class_is_never_passed_over"
  ],
- "if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if not hook or how == \"success exited 0\":": [
-  "test_stop_hook"
- ],
- "if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
-  "test_stop_hook"
- ],
- "(not hook or how == \"success exited 0\") and soon -> how == \"success exited 0\" and soon": [
-  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
- ],
  "if run and span >= seconds else -> if run else": [
-  "test_trigger"
- ],
- "held(95, 5, \"temp_mono\") -> held(95, 4, \"temp_mono\")": [
   "test_trigger"
  ],
  "not (its_own(y) and under_load -> not (under_load": [
@@ -888,9 +873,6 @@
  "and clock() - self.at >= 10: -> and True:": [
   "test_the_permanent_watcher"
  ],
- "    if hook:\n        act.protect( ->     if True:\n        act.protect(": [
-  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
- ],
  "        if not here:\n            break ->         if False:\n            break": [
   "test_bye_waits_only_for_a_watcher_that_lives"
  ],
@@ -909,9 +891,6 @@
  "                self.cooler.add(None, at)  # a gap in the cooler readings, as for the Enforcer (411) ->                 pass": [
   "test_a_failed_reading_is_not_cooler"
  ],
- " or not hook and not relieved(enf): -> :": [
-  "test_the_reserve_stays_until_a_later_one_is_there"
- ],
  " and set(enf.owed) <= set(r.get(\"owed\") or ()) -> ": [
   "test_the_reserve_stays_until_a_later_one_is_there"
  ],
@@ -921,17 +900,8 @@
  "\n                and {d[\"file\"] for d in self.enf.left} <= set(r.get(\"owed\") or ()) -> ": [
   "test_the_reserve_is_told_every_duty"
  ],
- " and 0 <= clock() - r[\"at\"] < BEAT_S -> ": [
-  "test_the_reserve_is_told_every_duty"
- ],
  "            if mine is not None and mine.get(\"of\") != of: ->             if False:": [
   "test_a_name_that_comes_later_changes_no_deadline"
- ],
- "        if self.run.get(\"invocation\") == inv and nonce in ->         if False and nonce in": [
-  "test_the_name_of_a_start_from_the_record_of_its_run"
- ],
- "nonce in (None, self.run.get(\"nonce\")) and  -> ": [
-  "test_the_name_of_a_start_from_the_record_of_its_run"
  ],
  "        if self.nameless is not None:\n ->         if False:\n": [
   "test_the_name_of_a_start_from_the_record_of_its_run"
@@ -941,5 +911,77 @@
  ],
  "(a_name(c) and a_name(y[\"reason\"]) -> (a_name(y[\"reason\"])": [
   "test_a_start_without_a_name_proves_nothing"
+ ],
+ "any(run[-1][k] - r[k] > 2.5 for k in apart) -> False": [
+  "test_trigger"
+ ],
+ "held(95, 5) -> held(95, 4)": [
+  "test_trigger"
+ ],
+ "held(90, 10, apart=(\"temp_mono\", \"obs_mono\")) -> held(90, 10)": [
+  "test_trigger"
+ ],
+ "run[0][\"temp_mono\"] - run[-1][\"temp_mono\"] -> run[0][\"obs_mono\"] - run[-1][\"obs_mono\"]": [
+  "test_trigger"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if hook and how == \"success exited 0\":": [
+  "test_stop_hook"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if hook and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_stop_hook"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "    else:\n        owes()\n        act.protect(f\"{name} ended ({how})\")\n ->     act.protect(f\"{name} ended ({how})\")\n    if hook:\n        owes()\n": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ " or not hook and not relieved(enf, seen.get(\"reserve\") or {}): -> :": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "(None, os.environ.get(\"INVOCATION_ID\")) and pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S -> (None, os.environ.get(\"INVOCATION_ID\"))": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "r.get(\"invocation\") not in (None, os.environ.get(\"INVOCATION_ID\")) and  -> ": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "pf.pid_alive(r.get(\"pid\")) and set -> set": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and {d -> {d": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who -> if False else who": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who -> if r.get(\"invocation\") == who[\"invocation\"] else who": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "else followed), self.run) -> else followed), {})": [
+  "test_a_name_that_comes_after_the_answer"
+ ],
+ "self._whole(known or {\"invocation\": inv},  -> self._whole({\"invocation\": inv}, ": [
+  "test_a_name_that_comes_after_the_answer"
+ ],
+ " or self.kept.get(f) -> ": [
+  "test_a_name_that_comes_after_the_answer"
+ ],
+ "s.update(self._whole(s, self.run)) -> pass": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "\"retired\" in seen or clock() >= now + 2 -> \"retired\" in seen": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "        if not open_ and seen.get(\"retired\"):\n ->         if False:\n": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ "        enf.publish()\n -> ": [
+  "test_what_was_never_published_is_owed_by_the_reserve"
+ ],
+ "crew.send((\"relief\",), lambda: seen.update(reserve=rj(f\"{RUN}/reserve.json\")), most=1, here=False) -> seen.update(reserve=rj(f\"{RUN}/reserve.json\"))": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False) -> seen.update(retired=retired(name, env(\"INVOCATION_ID\")))": [
+  "test_the_reserve_waits_for_no_disk"
  ]
 }

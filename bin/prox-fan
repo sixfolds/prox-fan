@@ -673,14 +673,16 @@ def session_left():
 
 def session_processes():
     """Is a process left in the cgroup of any unit of a session, whatever systemd says of the unit? True as well if that cannot be read."""
-    if not os.path.exists(CGROUP_ROOT + "/cgroup.controllers"):
+    try:
+        there = [d for d in os.listdir(CGROUP_ROOT + "/system.slice") if d.startswith("s14-")]  # not glob: that takes an error for nothing there
+    except OSError:
         return True
-    for d in glob.glob(CGROUP_ROOT + "/system.slice/s14-*"):
+    for d in (f"{CGROUP_ROOT}/system.slice/{d}" for d in there):
         try:
-            if "populated 0" not in read(d + "/cgroup.events").splitlines():
+            if [x for x in read(d + "/cgroup.events").splitlines() if x.startswith("populated")] != ["populated 0"]:
                 return True
-        except OSError:
-            if os.path.lexists(d):
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError) or os.path.lexists(d):
                 return True
     return False
 
@@ -1421,7 +1423,7 @@ class Controller:
         self.started_at = self.manual_at = None
         self.valid_at = now
         self.policy, self.ginv, self.guard_mono = policy(cfg), None, None
-        self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = self.hot_at = None
+        self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = self.hot_at = self.hot_obs = None
 
     def start(self, auth_max_age_s=60, again=None, guard=None):
         """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
@@ -1439,22 +1441,28 @@ class Controller:
         checked_at, ginv = clock(), None
         if c["require_guard"]:
             ginv = unit_invocation("prox-fan-guard.service")  # the manager is asked before the lock, never under it
-            g = healthy_guard(ginv) if ginv else None
-            if g is None:
-                raise no_guard(c, ginv) if ginv else Refuse("prox-fan-guard is not running healthy")
+            if not ginv:
+                raise Refuse("prox-fan-guard is not running healthy")
             if guard is not None and ginv != guard:
                 raise Refuse("not the prox-fan-guard that this run began with")
-            self._follow(g, Fault)  # its records are followed from the first one accepted, by a return from before the heat
+            g = healthy_guard(ginv)
+            if g is not None:
+                self._follow(g, Fault)  # its records are followed from the first one accepted, by a return from before the heat
+            elif not guard_hot(c, ginv):  # the heat alone waits for the check under the lock, which asks for everything else first
+                raise Refuse("prox-fan-guard is not running healthy with these settings")
         self.ginv, back = ginv, again is not None
-        self._start_readings(back)
+        warm = self._start_readings(back)
         top_state, top_rpm = self.levels[1]
         with hw_lock(5, required=True):
-            self._acquire_check(checked_at, ginv, Refuse)
+            self._acquire_check(checked_at, ginv, Refuse, warm)
             read_at = clock()  # the readings are as old as their start: a stalled read ages the one before it
-            self._start_readings(back)  # again under the lock
+            warm = self._start_readings(back)  # again under the lock
             if back:
                 self._still_full()
-                guard_admits(ginv, c)
+                warm = guard_admits(ginv, c) or warm
+            if warm:
+                self._acquire_check(read_at, ginv, Refuse, warm)
+            if back:
                 self.nonce = again()
             else:
                 try:
@@ -1498,11 +1506,12 @@ class Controller:
         self.started_at = self.manual_at = self.last_t = self.valid_at = now
         log(f"curve control started at state {top_state}; levels {self.levels}")
 
-    def _acquire_check(self, since, ginv, exc):
+    def _acquire_check(self, since, ginv, exc, warm=None):
         """Under the lock, with no manager call: no inhibit, the readings taken at `since` still within FRESH_S,
         and (with require_guard) the guard record of invocation `ginv` healthy and fresh. The guard record is read
         first, so the inhibit and age checks also cover a stalled read of it; and both records once more after what may wait for the disk, so that every age
-        is judged by the clock of the end (406). Last, once nothing is a fault: a stop asked for meanwhile goes no further either."""
+        is judged by the clock of the end (406). Last, once nothing is a fault: a stop asked for meanwhile goes no further either. `warm`: why the
+        temperature does not allow this start yet. That, and a guard that is unhealthy for the heat alone, is worth another try only when nothing else refuses (413)."""
         if self.cfg["require_guard"] and not ginv:
             raise exc("no guard invocation")
         self._protected(ginv, exc)
@@ -1510,14 +1519,18 @@ class Controller:
             raise exc("a supervised session has not put the power limits back")
         if blocked():
             raise exc(f"inhibited: {why_blocked()}")
-        if not 0 <= self._protected(ginv, exc) - since < FRESH_S:
+        now, hot = self._protected(ginv, exc)
+        if not 0 <= now - since < FRESH_S:
             raise exc("start readings went stale during acquisition")
         if stop_asked():
             raise exc("stopped during start") if exc is Refuse else Stopped("stopped during start")
+        if hot or warm:
+            raise NotYet(hot or warm)
 
     def _protected(self, ginv, exc):
-        """The guard and, with `always`, the permanent watcher are there and wait for nothing, by records judged by the time after both were read; that time."""
-        g, seen = None, None
+        """The guard and, with `always`, the permanent watcher are there and wait for nothing, by records judged by the time after both were read. That time, and why the heat
+        alone keeps this guard from being healthy, if it does and this start is not published yet."""
+        g, seen, hot = None, None, None
         if ginv is not None:
             try:
                 g = read_json(GUARD_STATUS)
@@ -1531,15 +1544,17 @@ class Controller:
                 ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
             except (KeyError, TypeError, AttributeError):
                 ok = False
-            if not ok:
-                # the heat alone is worth another try, but only before this start is published
-                raise (NotYet if exc is Refuse and self.nonce is None and only_hot(g, ginv, self.cfg) else exc)("prox-fan-guard record not healthy and fresh during acquisition")
-            self._follow(g, exc)
+            if ok:
+                self._follow(g, exc)
+            else:
+                hot = "prox-fan-guard record not healthy and fresh during acquisition"
+                if exc is not Refuse or self.nonce is not None or not only_hot(g, ginv, self.cfg):
+                    raise exc(hot)
         if seen is not None:
             self.watch_mono = seen
             if not 0 <= now - seen < FRESH_S:
                 raise exc("the permanent watcher is not there, or still waits for something")
-        return now
+        return now, hot
 
     def _follow(self, g, exc):
         """The next record of the guard that was accepted: never GUARD_LOST_S after the last one by their own time, unless it says itself that it was
@@ -1556,14 +1571,15 @@ class Controller:
             raise Fault("full speed was not there any more when the curve was to return")
 
     def _start_readings(self, back=False):
+        """Refuses for the fan. Returns why the temperature does not allow the start yet, if it does not: _acquire_check() says so once nothing else refuses."""
         c = self.cfg
         t, r = self.hw.temp(), self.hw.rpm()
         if back and r < FULL_RPM_MIN:
             raise Fault(f"full speed lost ({r} RPM) when the curve was to return")
-        if t > c["start_max_c"] or c["heat_yields"] and t >= c["start_max_c"]:
-            raise NotYet(f"CPU at {t:.0f}C, not under start_max_c")
         if r < c["min_safe_rpm"]:
             raise Refuse(f"fan at {r} RPM before start")
+        if t > c["start_max_c"] or c["heat_yields"] and t >= c["start_max_c"]:
+            return f"CPU at {t:.0f}C, not under start_max_c"
 
     def _reassert(self, st):
         """Manual mode, then the state; observations and the inhibit re-checked between the two SMM calls."""
@@ -1738,11 +1754,12 @@ class Controller:
                     heat = f"critical {self.temp:.0f}C"
             else:
                 self.crit_since = None
-            if self.temp >= c["hot_c"]:
-                if self.hot_since is None or c["heat_yields"] and self.temp_ok_at - self.hot_at > 2.5 * c["tick_s"]:
-                    self.hot_since = now
-                self.hot_at = self.temp_ok_at
-                if now - self.hot_since >= c["hot_hold_s"]:
+            if self.temp >= c["hot_c"] and (self.valid or not c["heat_yields"]):
+                # by the times of the temperatures; without a break: every observation complete, and neither those times nor the ends of the observations far apart (412)
+                if self.hot_since is None or c["heat_yields"] and max(self.temp_ok_at - self.hot_at, now - self.hot_obs) > 2.5 * c["tick_s"]:
+                    self.hot_since = self.temp_ok_at
+                self.hot_at, self.hot_obs = self.temp_ok_at, now
+                if self.temp_ok_at - self.hot_since >= c["hot_hold_s"]:
                     heat = heat or f"{self.temp:.0f}C >= hot_c: full speed"
             else:
                 self.hot_since = None
@@ -2161,13 +2178,14 @@ class Rest:
 def only_hot(g, inv, cfg):
     """The heat alone keeps the guard `inv` from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
     try:
-        return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and g["emergency"] is None and g["pending"] is False
+        return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and g["emergency"] is None and g["pending"] is False and g["owes"] == {}
                 and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= cfg["guard_abort_c"])
     except (KeyError, TypeError):
         return False
 
 
 def guard_hot(cfg=None, inv=None):
+    """only_hot() of the guard that runs now."""
     try:
         cfg, inv = cfg or load_config(), inv or unit_invocation("prox-fan-guard.service")
         return only_hot(read_json(GUARD_STATUS), inv, cfg)  # read after the manager answered
@@ -2175,9 +2193,9 @@ def guard_hot(cfg=None, inv=None):
         return False
 
 
-def no_guard(*which):
+def no_guard():
     """The refusal without a healthy guard: worth waiting for only if the heat alone is the reason (398)."""
-    return (NotYet if guard_hot(*which) else Refuse)("prox-fan-guard is not running healthy with these settings")
+    return (NotYet if guard_hot() else Refuse)("prox-fan-guard is not running healthy with these settings")
 
 
 def guard_calm(ginv):
@@ -2190,18 +2208,18 @@ def guard_calm(ginv):
 
 
 def guard_admits(ginv, cfg):
-    """The guard's last word on a return. Only its own good record that the machine is not cool enough is worth another try; one that is missing, or is not of a guard at rest, is a refusal,
-    and its emergency a fault (413)."""
+    """The guard's last word on a return: None, or why it is too early, by its own good record that the machine is not cool enough. One that is missing, or is not of a guard at rest, is a
+    refusal, and its emergency a fault (413)."""
     try:
         g = read_json(GUARD_STATUS)
-        rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and not g.get("owes")
+        rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {}
         cool, emergency = g["cool"], g["invocation"] == ginv and g["emergency"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"no usable record of the guard: {e!r}")
     if emergency:
         raise Fault(f"guard emergency: {emergency}")
     if rest and cool is False or only_hot(g, ginv, cfg):
-        raise NotYet("the guard does not see the machine cool for long enough")
+        return "the guard does not see the machine cool for long enough"
     if not rest or cool is not True:
         raise Refuse("the guard is not at rest")
 

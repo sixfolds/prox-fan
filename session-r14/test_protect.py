@@ -606,6 +606,55 @@ class JudgeTest(Base):
                     self.s.run(3)
                     self.assertEqual((len(self.a.owed), self.a.named), (1, [of] if late and of else []))
 
+    def enforced(self):
+        """Its duties go to a real Enforcer, which reads what the machine of this test shows; one second of both."""
+        fan = collections.deque()
+        enf = pr.Enforcer("watcher", fan, collections.deque(), FakeCapper())
+        self.a.owe, self.a.owing = enf.owe, enf.owing
+
+        def second(n=1):
+            for _ in range(n):
+                self.s.run(1)
+                t = self.clock()
+                fan.append((t - 0.1, t - 0.05, (self.s.rpm, t - 0.08, self.s.ovr, t - 0.06)))
+                enf.step()
+        return enf, second
+
+    def ends(self):
+        return [pr.rj(f) for f in sorted(pr.glob.glob(pr.RUN + "/duty/*-full-end.json"))]
+
+    def test_a_name_that_comes_after_the_answer(self):
+        """Review 50, 408: the archived duty gets it, and nothing is owed again."""
+        self.s.ctl, self.s.inv = "inactive", INV
+        self.s.status = {"mode": "stopped", "by": INV, "nonce": "n", "mono": self.clock()}
+        enf, second = self.enforced()
+        second(6)
+        (d,), whole = self.ends(), {"invocation": INV, "nonce": "n", "gen": 1}
+        self.assertEqual((enf.left, pr.duties(), d["of"]), ([], [], dict(whole, gen=None)))
+        self.s.status = {}  # what was known of it stays known
+        for record, of in ((dict(whole, nonce="other"), d["of"]), (whole, whole), (dict(whole, gen=2), whole)):
+            self.s.record = record
+            second(2)
+            self.assertEqual((enf.left, pr.duties(), self.ends()), ([], [], [dict(d, of=of)]))
+
+    def test_a_return_that_nobody_saw(self):
+        """Review 50, 408: it was over between two looks, and its last word names no start; the controller's own record does, now or later."""
+        for late in (0, 2):
+            for record, n in (({"nonce": "n", "gen": 2}, 1), ({"nonce": "n", "gen": 1}, 0), ({"nonce": "other", "gen": 2}, 0)):
+                with self.subTest(late=late, record=record):
+                    self.setUp()
+                    self.curve()
+                    self.s.valid, self.s.ovr, self.s.rpm = False, True, 5600
+                    self.rests("boost", 1, 5, nonce="n")
+                    self.assertEqual(self.j.rest, True)
+                    enf, second = self.enforced()
+                    self.s.ctl, self.s.status = "inactive", {"mode": "stopped", "by": INV, "mono": self.clock()}
+                    second(late)
+                    self.assertEqual(self.ends(), [])
+                    self.s.record = dict(record, invocation=INV)
+                    second(6)
+                    self.assertEqual(([x["of"] for x in self.ends()], enf.left), ([dict(record, invocation=INV)] * n, []))
+
     def test_a_return_that_systemd_already_stops(self):
         """Review 46, 294: whatever comes first, systemd's answer or the record, and whether or not the override was seen off."""
         for seen_off in (False, True):
@@ -1447,7 +1496,7 @@ class PostTest(Base):
         d = {"kind": "full", "name": "start", "since": t - 16, "by": t + 14, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 16)}
 
         def dies():
-            self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"pid": os.getpid(), "at": t, "owed": [d["file"]]}))
+            self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"invocation": INV, "pid": os.getpid(), "at": t, "owed": [d["file"]]}))
             self.each = lambda: seen.append(pr.rj(d["file"])) or self.clock() - t > 40 and setattr(self, "rpm", 5600)
         self.assertEqual(self.reserve(dies, [d]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
@@ -1475,12 +1524,37 @@ class PostTest(Base):
         self.bad, t = ["not lowered"], self.clock()
 
         def each():
-            if self.clock() - t > 200:  # one that holds not yet what is owed here takes nothing over (review 49, 410)
-                pr.pf.write_json_atomic(pr.RUN + "/reserve.json", {"pid": 1, "owed": [d["file"] for d in pr.duties()] if self.clock() - t > 300 else []})
+            now, owed = self.clock(), [d["file"] for d in pr.duties()]
+            good = {"invocation": INV2, "pid": 1, "at": now, "owed": owed}
+            for at, not_yet in ((300, {}), (280, {"owed": []}), (260, {"pid": 99}), (240, {"at": now - 6}), (220, {"at": None}), (200, {"invocation": INV})):  # reviews 49 and 50, 410
+                if now - t > at:
+                    return pr.pf.write_json_atomic(pr.RUN + "/reserve.json", dict(good, **not_yet))
         self.each = each
         self.assertEqual(self.reserve(), 0)
         self.assertTrue(300 <= self.clock() - t < 303)
         self.assertGreater(len(self.did), 9)  # again and again
+
+    def test_the_reserve_waits_for_no_disk(self):
+        """Review 50, 414: the watcher dies half a second before what it could not publish is due, and neither its retirement nor a later reserve can be read."""
+        t, real = self.clock(), pr.rj
+        d = {"kind": "full", "name": "start", "since": t - 29.5, "by": t + 0.5, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 29.5)}
+        self.bad = ["not lowered"]
+
+        def crew(zones_):
+            c = FakeCrew()
+            c.broken = ("ended", "relief")  # there the read hangs
+            return c
+
+        def each():
+            if self.clock() - t > 200:
+                self.bad, self.rpm = [], 5600
+        self.each = each
+        hangs = lambda f: self.fail("it would hang") if f.endswith(("reserve.json", "watch.retired")) else real(f)
+        with mock.patch.multiple(pr, Crew=crew, rj=hangs, soon=lambda *a: self.fail("it waited")):
+            self.assertEqual(self.reserve(owed=[d]), 0)
+        self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
+        self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
+        self.assertTrue(self.did[-1] - t >= 200 and max(b - a for a, b in zip(self.did, self.did[1:])) <= 3.5, self.did)
 
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):

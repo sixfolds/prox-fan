@@ -195,13 +195,15 @@ class JudgementTest(StepsBase):
         self.assertIsNone(T("critical 95C", [60.0] + [95.0] * 5, 95.0, cycle_seq=7))  # a cycle before it is missing
         self.assertIsNone(T(hot, [], 91.0))
         late = [cycle(i, 91.0, i + 1.0 + 3 * (i > 5)) for i in range(12)]  # a gap among the cycles
-        obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 91.0, "obs_mono": 16.0, "cycle_seq": 12}
+        obs = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 91.0, "obs_mono": 16.0, "temp_mono": 16.0, "cycle_seq": 12}
         self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, late, c))
         whole = [cycle(i, 91.0, i + 4.0) for i in range(12)]
         self.assertIsNotNone(steps.trigger({"reason": hot, "last": obs}, whole, c))
         self.assertIsNone(steps.trigger({"reason": hot, "last": dict(obs, cycle_seq=13)}, whole, c))  # one is missing before the last
         self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, whole[:6] + whole[7:], c))
         self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, whole[:6] + [dict(whole[6], valid=False)] + whole[7:], c))
+        self.assertIsNone(steps.trigger({"reason": hot, "last": obs}, whole[:6] + [dict(whole[6], obs_mono=11.65)] + whole[7:], c))  # review 50, 412: complete 2.65 s after the last one
+        self.assertIsNone(steps.trigger({"reason": hot, "last": dict(obs, temp_mono=13.9)}, whole, c))  # and 9.9 s by the temperatures
         self.assertIsNone(T(hot, [60.0] + [91.0] * 10, 91.0, end=11.9))  # 9.9 s are not 10 s
         self.assertIsNotNone(T(top, [86.0] * 30, 86.0))
         self.assertIsNone(T(top, [86.0] * 29, 86.0))

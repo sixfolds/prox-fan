@@ -161,6 +161,7 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 47 | RETURN CODE APPROVED FOR ATTENDED USE; WATCHED RUN APPROVED | up to eight hours with ordinary work, returns by the software itself; what is left of 294, 371, 383, 386, 391 and new 403 made on branch `unattended` |
 | 48 | CHANGES REQUIRED | unattended use: 371, 394-399, 401-403 and new 404-408; critical heat to be 5 s at 95 C; made |
 | 49 | WATCHED RUN APPROVED WITH CHANGES; unattended use: CHANGES REQUIRED | a heat ends after 3 s of cooler readings, return at a mean of 78 C, both made; 371, 399, 403, 406-408 left and new 410-413 |
+| 50 | CHANGES REQUIRED | unattended use: 371, 403, 406, 407, 411 met; 399, 408, 410, 412, 413 left and new 414, all made; lists what a clean watched run and a boot must show |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -184,4 +185,4 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 2. The attended run of up to eight hours approved by review 47, begun 2026-12-26: temperatures at the new low speeds, returns after heat, sound.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
 4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
-   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 48 are made on branch `unattended`; next is review 49.
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 50 are made on branch `unattended`; next is review 51.
