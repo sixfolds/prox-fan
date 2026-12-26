@@ -2020,7 +2020,7 @@ class MonitorTest(Base):
                                   (pr, "rapl", dict), (pr, "msr", lambda *a: 0), (pr, "manager", lambda: self.units()), (pr, "critical", lambda: ([], [])), (pr, "guest", lambda: 1.0),
                                   (pr, "host", lambda: (14_000_000, 0.0, [])), (pr, "temp", lambda: 50.0), (pr, "zones", lambda: ["z"]), (pr, "attend_age", lambda: 1.0),
                                   (pr, "fan_reading", lambda: (self.fan, self.clock(), self.ovr, self.clock())), (pr.Sampler, "start", lambda s: s), (pr, "caps_bad", lambda: []),
-                                  (pr, "lower", lambda z, i: self.acts.append(("cap", i, self.clock()))), (pr.time, "sleep", lambda s: None), (pr.pf, "notify", lambda m: None),
+                                  (pr, "lower", lambda z, i: self.acts.append(("cap", i, self.clock()))), (pr.time, "sleep", lambda s: None), (pr.pf, "notify", lambda m: None), (pr.pf, "set_inhibit", lambda why: True),
                                   (pr.Act, "protect", lambda a, why: self.acts.append((a.me, why, self.clock())))):
             m = mock.patch.object(target, name, new)
             m.start()
@@ -2255,7 +2255,7 @@ class MonitorTest(Base):
                 self.assertEqual(pr.host(), (14_000_000, 0.0, []))
 
     def test_no_start_without_every_emergency_thread(self):
-        with mock.patch.object(FakeCrew, "whole", False, create=True), mock.patch.object(FakeCrew, "__init__", lambda c, z=(): c.__dict__.update(sent=[], busy={}, broken=(), undone=[])):
+        with mock.patch.object(FakeCrew, "whole", False, create=True), mock.patch.object(FakeCrew, "__init__", lambda c, z=(): c.__dict__.update(sent=[], busy={}, broken=(), undone=[], zones=z)):
             for one in (pr.watch, pr.keeper):
                 with self.assertRaisesRegex(RuntimeError, "emergency thread"):
                     one()
