@@ -2392,7 +2392,7 @@ class TestAlways(FakeTime):
                 self.hw = FakeHw(ovr=True, temp=temp)
                 self.authorise()
                 if name == "stopped":
-                    pf._stop_asked.set()
+                    pf._stop_asked.append(True)
                 with mock.patch.object(pf, "RESTORING", self.dir if "restores" in name else self.dir + "/none"), self.assertRaisesRegex(pf.Refuse, why) as cm:
                     pf.Controller(self.hw, dict(self.c0), IDENT).start(**dict(kw, again=lambda: self.fail("asked")) if kw else {})
                 self.assertIs(type(cm.exception), kind)
