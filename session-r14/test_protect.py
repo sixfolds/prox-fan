@@ -47,7 +47,7 @@ def heavy():
     11th reading missing; and with every 10th 0.9 s late."""
     with open(os.path.join(pr.HERE, "heavy-1hz.txt")) as f:
         rec = [(float(a), float(b)) for a, b in map(str.split, f)]
-    return {"as recorded": rec, "missing": [(t, None if i % 11 == 3 else c) for i, (t, c) in enumerate(rec)], "late": [(t + 0.9 * (i % 10 == 4), c) for i, (t, c) in enumerate(rec)]}
+    return {"as recorded": rec, "missing": [(t, None if i % 11 == 5 else c) for i, (t, c) in enumerate(rec)], "late": [(t + 0.9 * (i % 10 == 4), c) for i, (t, c) in enumerate(rec)]}
 
 
 class Recorder:
@@ -475,9 +475,9 @@ class JudgeTest(Base):
                         cool, at = now if cool is None or now - at > 2.5 else cool, now
                         since = None if now - cool >= 5 else since
                     self.assertEqual(self.j.hot is not None, since is not None, t)
-                    if since is not None and now - since >= 15.05:
+                    if since is not None and now - since >= 14.95:  # each reading is 0.05 s old when it is judged
                         stops += 1
-                        self.assertEqual((len(self.a.stops), self.j.halted), (1, {INV}))
+                        self.assertEqual((len(self.a.stops), self.j.halted), (1, {self.s.inv}), t)
                         self.s.end()
                         self.s.ctl, self.s.rpm, self.s.ovr, self.s.temp = "inactive", 5600, True, 60
                         self.s.run(8)
@@ -486,7 +486,7 @@ class JudgeTest(Base):
                         owed = [x for x in self.a.owed if x[0] == "heat"]
                         self.a.stops.clear()
                         self.j.halted.clear()
-                        self.s.on()
+                        self.s.on(f"{stops:032x}")  # another start
                         self.s.run(8)
                         self.a.owed[:] = owed
                         since = cool = None
@@ -1400,8 +1400,7 @@ class MonitorTest(Base):
 
     def test_the_permanent_watcher(self):
         """Nobody attends, the guest is silent and the power is not stock: none of it stops anything or lowers the power. Lost cooling is answered as ever."""
-        for d in (pr.RUN + "/duty/old.json", pr.RUN + "/tripped"):  # of a watcher before, whose stop hook has ended
-            pr.pf.write_sync(d, "{}")
+        pr.pf.write_sync(pr.RUN + "/tripped", "{}")  # of a watcher before, whose stop hook has ended
         self.pwr, stops = "other", []
 
         def silent():
@@ -1617,8 +1616,8 @@ class MonitorTest(Base):
             if f == pr.pf.OWNER:  # the disk hangs here
                 before.append(list(seen))
             return real(f)
-        w.act.stop("the guest does not answer")
         with mock.patch.object(w.act.crew, "send", lambda key, *a, **k: seen.append(key[0])), mock.patch.object(pr, "rj", rj), mock.patch.dict(os.environ, INVOCATION_ID=INV):
+            w.act.stop("the guest does not answer")
             w.look()
         self.assertEqual((before, seen), ([["lease", "note", "stop"]], ["lease", "note", "stop"]))
 

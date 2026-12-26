@@ -161,7 +161,7 @@ def heavy():
     11th reading missing; and with every 10th 0.9 s late."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../session-r14/heavy-1hz.txt")) as f:
         rec = [(float(a), float(b)) for a, b in map(str.split, f)]
-    return {"as recorded": rec, "missing": [(t, None if i % 11 == 3 else c) for i, (t, c) in enumerate(rec)], "late": [(t + 0.9 * (i % 10 == 4), c) for i, (t, c) in enumerate(rec)]}
+    return {"as recorded": rec, "missing": [(t, None if i % 11 == 5 else c) for i, (t, c) in enumerate(rec)], "late": [(t + 0.9 * (i % 10 == 4), c) for i, (t, c) in enumerate(rec)]}
 
 
 class Base(unittest.TestCase):
@@ -2030,7 +2030,8 @@ class TestEveryday(FakeTime):
         for running, there in ((True, True), (False, False)):
             with mock.patch.object(pf, "owner_running", lambda: running):
                 self.assertEqual((pf.main(["prox-fan", "clear-inhibit"]), os.path.exists(pf.OPEN)), (0, there))
-        self.assertEqual(self.run_to_the_end(96), pf.EXIT_YIELD)
+        self.guard()  # a fresh record: the commands above took their time
+        self.assertEqual(self.run_to_the_end(96), pf.EXIT_YIELD, pf.read(pf.EVERYDAY_RUN))
         self.assertEqual((self.hook("success", "exited", 8), os.path.exists(pf.OPEN)), (0, False))
 
     def test_a_failed_restore_keeps_a_yield_unconfirmed_without_an_inhibit(self):
@@ -3331,6 +3332,7 @@ class TestEverydayGuard(FakeTime):
                         self.clock.t += t - last - 1
                         last = t
                         self.hw.fail.clear()
+                        late = since is not None and t - since >= 30  # judged before what this reading may answer
                         if c is None:
                             self.hw.fail["temp"], cool = OSError("x"), None
                         else:
@@ -3341,6 +3343,10 @@ class TestEverydayGuard(FakeTime):
                                 cool, at = t if cool is None or t - at > 2.5 else cool, t
                                 since = None if t - cool >= 5 else since
                         self.run_g()
+                        self.assertEqual(self.g.emergency is not None, late, (t, self.g.emergency))
+                        if late:
+                            self.assertFalse(answers)
+                            break
                         self.assertEqual(self.g.heat_since is not None, since is not None, t)
                         if since is None or t - since < 10:
                             self.assertFalse(self.g.ask, t)
@@ -3348,9 +3354,6 @@ class TestEverydayGuard(FakeTime):
                             self.assertTrue(self.g.ask, t)
                         if since is not None:
                             self.assertAlmostEqual(self.g.owes()["heat"], self.clock.t - (t - since) + 30)
-                        self.assertEqual(self.g.emergency is not None, since is not None and t - since >= 30, t)
-                        if self.g.emergency:
-                            break
                         if answers and self.g.ask:
                             asked += 1
                             self.ctl_mode, self.hw.ovr, self.hw.fan = None, True, 5600
@@ -3360,7 +3363,7 @@ class TestEverydayGuard(FakeTime):
                             self.run_g(4)
                             self.curve()
                             since = cool = None
-                    self.assertTrue(asked or not answers)
+                    self.assertTrue(asked if answers else late)
 
     def test_a_deadline_that_is_carried_is_kept_although_an_observation_hangs(self):
         """Review 46, 395."""

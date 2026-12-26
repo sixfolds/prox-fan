@@ -3,7 +3,6 @@
 hardware is a stand-in: folders bound over /sys and /dev in every unit and for this script, with a fan that follows them. A boot is new ones of
 /run/prox-fan and /run/prox-fan-watch and another boot id. Refuses to run on prox."""
 import glob
-import hashlib
 import json
 import os
 import shutil
@@ -13,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -138,11 +138,12 @@ def power_on(ovr="Enabled"):
     sh("systemctl", "stop", "--no-block", *(u + ".service" for u in UNITS))  # else the watcher comes back by itself
     ok("all units are gone", wait(gone, 200))
     if not before:
-        clear()  # what their stop hooks left: without power there are none
+        for f in glob.glob(INHIBIT + "*"):  # what their stop hooks left: without power there are none
+            os.remove(f)
     sh("systemctl", "reset-failed")
     for d in ("/run/prox-fan", "/run/prox-fan-watch"):
         shutil.rmtree(d, ignore_errors=True)
-    fixture.put(ROOT, "boot_id", hashlib.md5(os.urandom(8)).hexdigest())
+    fixture.put(ROOT, "boot_id", str(uuid.uuid4()))
     if os.path.exists(f"{ROOT}/{OVR}"):
         swap(OVR, ovr)
     for i, w in ((0, 65), (1, 175)):
@@ -163,7 +164,7 @@ fixture.build(ROOT)
 for rel, v in {"sys/class/hwmon/hwmon0/temp1_label": "Package id 0", ENABLE: "2", "sys/class/thermal/cooling_device0/type": "dell-smm-fan1", "sys/class/thermal/cooling_device0/max_state": "2",
                STATE: "2", "sys/module/dell_smm_hwmon/srcversion": "75382D657E888C1546A3278", "sys/module/dell_smm_hwmon/parameters/fan_control": "2",
                "sys/class/dmi/id/product_name": "OptiPlex Micro Plus 7010", "sys/class/dmi/id/board_name": "B", "sys/class/dmi/id/bios_version": "1.0", "sys/class/dmi/id/bios_date": "D",
-               "boot_id": "11111111111111111111111111111111"}.items():
+               "boot_id": "11111111-1111-4111-8111-111111111111"}.items():
     fixture.put(ROOT, rel, v)
 os.chmod(f"{ROOT}/{ENABLE}", 0o200)
 threading.Thread(target=machine, daemon=True).start()
