@@ -935,9 +935,6 @@ class Judge:
         self.run = o.get("run") or {}
         if s.get("mode") == "stopped":  # by the stop hook: it names the controller whose end it is, but maybe not its last start (408)
             s = dict(s, invocation=s.get("by"))
-            if s["invocation"] == self.inv and self.gen is not None and s.get("nonce") is None:
-                s["nonce"] = self.nonce  # all starts of one controller have the same, and this one was followed
-            s.update(self._whole(s, self.run))
         self.said = s
         if self.nameless is not None:
             self._name()

@@ -313,7 +313,6 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who", "if False else who"),
  (P, "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who", "if r.get(\"invocation\") == who[\"invocation\"] else who"),
  (P, " or self.kept.get(f)", ""),
- (P, "s.update(self._whole(s, self.run))", "pass"),
  (P, "\"retired\" in seen or clock() >= now + 2", "\"retired\" in seen"),
  (P, "        if not open_ and seen.get(\"retired\"):\n", "        if False:\n"),
  (P, "        enf.publish()\n", ""),
@@ -327,9 +326,9 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, now, why, known)"),
  (P, "self._ended(self.inv, at, why, known)", "self._ended(self.inv, at, why)"),
  (P, "        self._last_word(clock())\n", ""),
- (P, "                s[\"nonce\"] = self.nonce  #", "                str(self.nonce)  #"),
  (P, "os.link(tmp, path)", "os.replace(tmp, path)"),
- (P, "((\"record\",), create, d[\"file\"],", "((\"record\",), pf.write_json_atomic, d[\"file\"],")]
+ (P, "((\"record\",), create, d[\"file\"],", "((\"record\",), pf.write_json_atomic, d[\"file\"],"),
+ (P, "known[\"invocation\"] == self.inv, self._learn(known), \"a", "known[\"invocation\"] == self.inv, known, \"a")]
 
 RUNNER = """
 import io, json, sys, unittest

@@ -960,9 +960,6 @@
  " or self.kept.get(f) -> ": [
   "test_a_name_that_comes_after_the_answer"
  ],
- "s.update(self._whole(s, self.run)) -> pass": [
-  "test_a_return_that_nobody_saw"
- ],
  "\"retired\" in seen or clock() >= now + 2 -> \"retired\" in seen": [
   "test_the_reserve_waits_for_no_disk"
  ],
@@ -1002,13 +999,13 @@
  "        self._last_word(clock())\n -> ": [
   "test_a_return_that_nobody_saw"
  ],
- "                s[\"nonce\"] = self.nonce  # ->                 str(self.nonce)  #": [
-  "test_a_return_that_nobody_saw"
- ],
  "os.link(tmp, path) -> os.replace(tmp, path)": [
   "test_the_first_record_of_a_duty_comes_after_its_name"
  ],
  "((\"record\",), create, d[\"file\"], -> ((\"record\",), pf.write_json_atomic, d[\"file\"],": [
   "test_the_first_record_of_a_duty_comes_after_its_name"
+ ],
+ "known[\"invocation\"] == self.inv, self._learn(known), \"a -> known[\"invocation\"] == self.inv, known, \"a": [
+  "test_a_return_that_nobody_saw"
  ]
 }
