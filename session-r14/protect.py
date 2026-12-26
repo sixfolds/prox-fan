@@ -1293,11 +1293,11 @@ def post(name, limit=150):
         crew.send((key,), s._run, here=False)  # without a thread: no reading, so the caps at the deadline
     while clock() < now + limit:
         try:
+            if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
+                enf.capper.step("no thread to protect with")
             enf.step()
         except Exception as e:
             log(f"stop hook: {e!r}")
-        if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
-            enf.capper.step("no thread to protect with")
         while crew.last_resort() and any(key[0] == "cap" for key, *_ in list(crew.undone)):  # everything was asked for by now, the caps first
             pass
         if not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:

@@ -692,6 +692,8 @@ class JudgementTest(StepsBase):
             steps.put("yields", {"list": [y]})
             self.stops(steps.on, [], kind=steps.Failed, why="went on")
             self.assertEqual(self.got(steps.close, None)[1]["overall"], "PASS")
+            steps.put("yields", {"list": [y, dict(entry, returned=INV2, of="idle")]})
+            self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")  # one more, at idle
 
     def test_the_short_way_back_only_from_the_demonstration(self):
         did = []

@@ -270,7 +270,7 @@ ok(f"after {time.monotonic() - t0:.0f} s, inhibited", bool(inhibited()))
 stuck.clear()
 clear()
 
-power_on(meanwhile=lambda: (shutil.move(f"{ROOT}/{OVR}", ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
+power_on(meanwhile=lambda: (shutil.move(os.path.dirname(f"{ROOT}/{OVR}"), ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
 ok("no firmware interface and a slow fan at boot: 30 W, no curve", wait(lambda: fixture.limits(ROOT) == [30, 30], 150) and bool(inhibited()) and not active("prox-fan"))
 print(f"{N} of {N} system checks passed", flush=True)
 os._exit(0)
