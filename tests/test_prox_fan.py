@@ -1458,12 +1458,14 @@ class TestEveryday(FakeTime):
     def test_heat_during_verification_is_a_fault(self):
         c = self.begun(verified=False)
         self.hw.temp_c = 95
+        self.sec(c)
         self.ends(pf.Fault, "critical", c)
 
     def test_heat_without_a_complete_observation_is_a_fault(self):
         c = self.begun()
         self.hw.temp_c = 95
         self.hw.fail["rpm"] = OSError("x")
+        self.sec(c)
         self.ends(pf.Fault, "critical", c)
 
     def test_a_fan_fault_wins_over_heat(self):
@@ -2470,10 +2472,10 @@ class TestEverydayTogether(FakeTime):
             guard_second()
         return end, at and at - first, g, aborts
 
-    def test_alternating_heat_yields_on_the_second_hot_reading(self):
+    def test_alternating_heat_yields_after_ten_seconds(self):
         end, after, g, aborts = self.together()
         self.assertIsInstance(end, pf.Yield)
-        self.assertEqual(after, 2)  # hot, cooler, hot
+        self.assertEqual(after, 10)  # hot, cooler, hot, and never 5 s cooler
         self.assertIn("guard saw heat", str(end))
         self.assertEqual((g.emergency, g.healthy, aborts), (None, False, []))  # 79/85 C stays; full speed answers it
         self.assertFalse(g.pending())
