@@ -996,7 +996,8 @@ class EnforcerTest(Base):
                         else:
                             with mock.patch.object(os, "link", linking):
                                 jobs[0][0](*jobs[0][1])
-                            removal[0].join(10)
+                            for x in removal:
+                                x.join(10)
                         self.assertEqual((os.listdir(pr.RUN + "/duty"), e.left), ([], []))
             jobs.clear()
             e = pr.Enforcer("test", self.fan, self.temp, self.capper)
