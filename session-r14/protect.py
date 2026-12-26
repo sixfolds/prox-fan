@@ -1199,7 +1199,10 @@ def bye(within=20):
     inv = os.environ["INVOCATION_ID"]
     pf.write_json_atomic(f"{RUN}/watch.retire", {"invocation": inv, "inhibit": inhibited(), "at": clock()})
     end = clock() + within
-    while clock() < end and not retired("watch", inv):
+    while clock() < end:
+        if retired("watch", inv):
+            pf.let_go()
+            break
         sleep(0.5)
     return 0
 

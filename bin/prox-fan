@@ -3108,10 +3108,19 @@ def guard_bye(hw=None):
         while True:
             try:
                 ask_disarm(inv)
+                let_go()
                 return 0
             except Refuse:  # not cool yet, for instance
                 if clock() >= end:
                     raise
+
+
+def let_go(within=10):
+    """The last thing of an ExecStop: the main process has said that it ends. When this command returns, systemd signals one that is still there, and its
+    clean end would count as a crash."""
+    pid, end = os.environ.get("MAINPID"), clock() + within
+    while pid and os.path.exists(f"/proc/{pid}") and clock() < end:
+        sleep(0.1)
 
 
 def ask_disarm(inv):

@@ -489,7 +489,7 @@ class JudgementTest(StepsBase):
             self.assertIsNone(self.got(steps.fan_on))
 
     def test_every_end_of_a_curve_is_accounted_for(self):
-        c = {"controller": INV, "nonce": "n", "mono": 900.0}
+        c = {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"}
         rec, did = {"invocation": INV, "nonce": "n", "end": pr.pf.EXIT_YIELD, "reason": "hot", "last": {"obs_mono": 950.0, "invocation": INV}, "load": {"from": 950.1, "to": 950.2, "by": {"u": ["1:7"]}}}, []
         write = lambda **k: pr.pf.write_json_atomic(pr.pf.EVERYDAY_RUN, dict(rec, **k))
         steps_ = [("load-4", "PASS", self.e + "/001-load-4")]

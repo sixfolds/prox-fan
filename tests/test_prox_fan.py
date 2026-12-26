@@ -160,6 +160,7 @@ class Base(unittest.TestCase):
         self._saved_fns = pf.on_signals, pf.unit_invocation, pf.guard_down
         pf.guard_down = lambda: not os.path.exists(pf.GUARD_STATUS)
         pf._stop_asked.clear()
+        pf._leased[0] = False
         pf.on_signals = lambda handler: None
         pf.unit_invocation = lambda unit, timeout=None: "GUARDINV" if "guard" in unit else "CTLINV"
         pf._BLIND[0] = -1e9
@@ -2252,6 +2253,24 @@ class TestAlways(FakeTime):
             with self.assertRaisesRegex(pf.Refuse, "not at rest"):
                 pf.guard_bye(self.hw)
         self.assertFalse(os.path.exists(pf.DISARM))
+
+
+class TestLetGo(Base):
+    def test_a_stop_command_waits_for_the_process_that_ends(self):
+        """Found by the system test: retired, but still on its way out when systemd sent the signal."""
+        there = [1] * 5
+        with mock.patch.object(os.path, "exists", lambda p: p == "/proc/77" and bool(there and there.pop())):
+            for env, left in (({"MAINPID": "77"}, 0), ({}, 5)):
+                there[:] = [1] * 5
+                with mock.patch.dict(os.environ, env):
+                    if not env:
+                        os.environ.pop("MAINPID", None)
+                    pf.let_go()
+                self.assertEqual(len(there), left)
+        with mock.patch.object(os.path, "exists", lambda p: True), mock.patch.dict(os.environ, MAINPID="77"):
+            t0 = self.clock.t
+            pf.let_go()
+            self.assertTrue(10 <= self.clock.t - t0 < 11)
 
 
 class TestBoost(FakeTime):
