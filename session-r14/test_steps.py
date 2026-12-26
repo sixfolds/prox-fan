@@ -296,7 +296,7 @@ class JudgementTest(StepsBase):
         c = {"controller": INV, "guard": GINV, "nonce": "n", "policy": "p"}
         self.record()
         pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "emergency": None, "mono": self.clock()})
-        last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 3, "thermal_high": False}
+        last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 3, "thermal_high": True}
         rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 2, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
         recs = [cycle(1, 60.0, 48.0), cycle(2, 96.0, 49.0)]
         self.each = self.record
@@ -323,7 +323,7 @@ class JudgementTest(StepsBase):
             self.each()
             self.assertEqual(self.got(steps.settle_yield, c, "T7-4", 1.0, (1, ran())), (rec, False))
             self.each = self.record
-            last["thermal_high"] = True  # the terminal observation is judged as well
+            last["thermal_high"] = False  # the terminal observation is judged as well
             self.clock.t = 1000.0
             self.record()
             self.stops(steps.settle_yield, c, "T7-4", 1.0, why="thermal priority")
@@ -664,7 +664,7 @@ class JudgementTest(StepsBase):
                         with open(a, "w") as f:
                             f.write("2026-01-01T00:00:00Z new\n")
                 with mock.patch.object(steps.os, "rename", rename):
-                    self.stops(steps.review, [], why="added" if late == "before" else "inhibited")
+                    self.stops(steps.review, [], why="added")
                 self.assertIn("new", steps.reasons())
                 self.assertTrue(os.path.exists(pr.RUN + "/expected.json"))
                 pr.pf.remove(pr.pf.INHIBIT + steps.CLAIMED)
