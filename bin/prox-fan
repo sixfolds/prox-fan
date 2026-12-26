@@ -1634,8 +1634,8 @@ class Controller:
         """Refuses for the fan. Returns why the temperature does not allow the start yet, if it does not: _acquire_check() says so once nothing else refuses."""
         c = self.cfg
         t, r = self.hw.temp(), self.hw.rpm()
-        if back and r < FULL_RPM_MIN:
-            raise Fault(f"full speed lost ({r} RPM) when the curve was to return")
+        if (back or c["always"]) and r < FULL_RPM_MIN:  # before any word on the temperature (451)
+            raise Fault(f"full speed lost ({r} RPM) when the curve was to begin")
         if r < c["min_safe_rpm"]:
             raise Refuse(f"fan at {r} RPM before start")
         if t > c["start_max_c"] or c["heat_yields"] and t >= c["start_max_c"]:
@@ -2245,9 +2245,14 @@ def only_hot(g, inv, cfg):
         return False
 
 
+def timely(g, at):
+    """The guard's record, and what the permanent watcher said by `at` (None: not asked), still count by the clock of now: asked last, for every lookup and reading before may have taken time."""
+    return 0 <= time.monotonic() - g["mono"] < FRESH_S and (at is None or clock() - at < FRESH_S)
+
+
 def guard_for_start(cfg):
-    """The one record of the guard that a start is decided by before it is submitted, read after the watcher and its reserve. Without a healthy guard, or with `always` without a
-    watcher at rest, a refusal: worth another try only if the heat alone is the reason, by this same record, and everything else is there (398, 413, 448)."""
+    """The one record of the guard that a start is decided by before it is submitted, read after the watcher and its reserve, and by when the watcher was at rest. Without a healthy
+    guard, or with `always` without a watcher at rest, a refusal: worth another try only if the heat alone is the reason, by this same record, and everything else is there (398, 413, 448)."""
     inv = unit_invocation("prox-fan-guard.service")
     at, judged = watcher_rests() if cfg["always"] else (None, None)
     try:
@@ -2255,13 +2260,13 @@ def guard_for_start(cfg):
         hot, good = only_hot(g, inv, cfg), good_guard(g, inv)
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
-    if not good and not hot:
+    if good == hot:  # neither, or a record that contradicts itself
         raise Refuse("prox-fan-guard is not running healthy with these settings")
-    if cfg["always"] and not (clock() - at < FRESH_S and (hot or judged_since_well(judged, g))):
-        raise Refuse("the permanent watcher is not there, or still waits for something")
+    if cfg["always"] and not (hot or judged_since_well(judged, g)) or not timely(g, at):
+        raise Refuse("the permanent watcher is not there, or still waits for something, or the record of the guard is too old")
     if hot:
         raise NotYet("prox-fan-guard is not running healthy with these settings, for the heat alone")
-    return g
+    return g, at
 
 
 def guard_calm(ginv, always=False):
@@ -2272,7 +2277,7 @@ def guard_calm(ginv, always=False):
         g = read_guard()
         no_emergency(g, ginv)
         return (good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
-                and (not always or clock() - at < FRESH_S and judged_since_well(judged, g)) and time.monotonic() - g["mono"] < FRESH_S)
+                and (not always or judged_since_well(judged, g)) and timely(g, at))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -3516,13 +3521,14 @@ def resume(hw=None):
         return _resume(hw)
 
 
-def cool_start(hw, cfg, g):
-    """An operator's start: a reading at or under start_max_c - 10, or in everyday use the rule of a return (Cooling) as the running guard has seen it, by its record `g`."""
+def cool_start(hw, cfg, g, at=None):
+    """An operator's start: a reading at or under start_max_c - 10, or in everyday use the rule of a return (Cooling) as the running guard has seen it, by its record `g`. That
+    must say it one way or the other, and it and the watcher's `at` must still count after the reading, or the start is refused for good (448)."""
     t = hw.temp()
     if t <= cfg["start_max_c"] - 10:
         return
     if cfg["heat_yields"]:
-        if g is None or not guard_matches(g, cfg) or g.get("pending") is not False or g.get("owes") != {}:
+        if g is None or not guard_matches(g, cfg) or g.get("pending") is not False or g.get("owes") != {} or type(g.get("cool")) is not bool or not timely(g, at):
             raise Refuse("prox-fan-guard is not running healthy with these settings")
         if g.get("cool") is True and t < cfg["start_max_c"]:
             return
@@ -3548,7 +3554,7 @@ def _resume(hw):
             raise Refuse(why)
     if other_guard(cfg):
         raise Refuse("a prox-fan-guard of another configuration may be running")
-    cool_start(hw, cfg, guard_for_start(cfg) if cfg["require_guard"] else None)
+    cool_start(hw, cfg, *(guard_for_start(cfg) if cfg["require_guard"] else (None,)))
     a = systemctl("is-active", "prox-fan.service")
     if a is None or a.stdout.strip() not in ("inactive", "failed"):
         raise Refuse(f"prox-fan.service is {a.stdout.strip() if a else 'unknown'}")

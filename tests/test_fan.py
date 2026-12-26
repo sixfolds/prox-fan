@@ -335,6 +335,18 @@ class FanTest(unittest.TestCase):
             self.units, pf.healthy_guard = ["prox-fan-watch.service", "prox-fan-guard.service"], lambda inv=None: g
             calls.clear()
             self.assertEqual((self.run_fan("on")[0], ("resume",) in calls), (rc, rc == 0))
+        for took, rc in ((50, 1), (44, 0)):  # review 64, 448: it is lost between the two waits, and its new start counts towards the 45 s of the second
+            with self.subTest(took=took):
+                self.units, calls, up, limit = ["prox-fan-watch.service", "prox-fan-guard.service"], self.switch(), [], []
+                answer = pf.systemctl
+
+                def slow(*args, **kw):
+                    if args == ("start", "prox-fan-watch.service"):
+                        limit.append(kw["timeout"])
+                        up.append(pf.sleep(took))
+                    return answer(*args, **kw)
+                pf.systemctl, pf.watcher_ready = slow, lambda g=None: g is None or bool(up)
+                self.assertEqual((self.run_fan("on")[0], ("resume",) in calls, limit), (rc, rc == 0, [45]))
         pf.watcher_ready = lambda *a: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)
@@ -491,7 +503,7 @@ class FanTest(unittest.TestCase):
                     wait(s)
                     if s == 60:
                         pf.guard_healthy = lambda inv=None: True
-                with mock.patch.multiple(pf, sleep=nap, fresh=lambda g, now=None: True, watcher_ready=lambda *a: True,
+                with mock.patch.multiple(pf, sleep=nap, fresh=lambda g, now=None: True, watcher_ready=lambda *a: True, timely=lambda g, at: at > -pf.math.inf,
                                          watcher_rests=lambda: (-pf.math.inf, -pf.math.inf) if gone else (pf.clock(), pf.clock())):
                     rc, out = self.run_fan("boot")
                 self.assertEqual((rc, calls.count(("resume",)), "for the heat alone" in out, "permanent watcher" in out), (1, 0, False, True) if gone else (0, 1, True, False), out)

@@ -2369,7 +2369,8 @@ class TestAlways(FakeTime):
         self.assertEqual(self.hw.writes(), [])
 
     def test_only_the_heat_is_worth_another_try(self):
-        """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest."""
+        """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest.
+        Review 64 as well: the record says itself whether the machine is cool, contradicts itself nowhere, and is not too old when everything was read."""
         hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0), dict(pending=False, owes={}, cool=False)
         t = self.clock.t
         for name, guard, beat, temp, kind in (
@@ -2378,8 +2379,15 @@ class TestAlways(FakeTime):
                 ("hot, other limits", hot, {"stock": False}, 92, pf.Refuse), ("hot, old limits", hot, {"stock_at": t - 4}, 92, pf.Refuse), ("warm, not judged since", dict(warm, healthy_since=t + 0.1), {}, 70, pf.Refuse),
                 ("hot, an emergency", dict(hot, emergency="x"), {}, 92, pf.Refuse), ("hot and waits", dict(hot, pending=True), {}, 92, pf.Refuse), ("hot and owes", dict(hot, owes={"heat": 1.0}), {}, 92, pf.Refuse),
                 ("warm and waits", dict(warm, pending=True), {}, 70, pf.Refuse), ("hot, other settings", dict(hot, policy="x"), {}, 92, pf.Refuse), ("hot, another one", dict(hot, invocation="X"), {}, 92, pf.Refuse),
-                ("hot, an old record", dict(hot, mono=t - 4), {}, 92, pf.Refuse), ("one that could not be read, then hot", hot, {}, 92, pf.Refuse)):
+                ("hot, an old record", dict(hot, mono=t - 4), {}, 92, pf.Refuse), ("one that could not be read, then hot", hot, {}, 92, pf.Refuse),
+                ("warm, no word on that", dict(pending=False, owes={}), {}, 70, pf.Refuse), ("warm, null", dict(warm, cool=None), {}, 70, pf.Refuse), ("warm, a number", dict(warm, cool=0), {}, 70, pf.Refuse),
+                ("hot and healthy", dict(hot, healthy=True, healthy_since=0.0), {}, 92, pf.Refuse), ("hot, just in time", dict(hot, mono=t - 2.9), {}, 92, pf.NotYet),
+                ("hot, a slow lookup", dict(hot, mono=t - 2.9, pid=-7), {}, 92, pf.Refuse), ("warm, just in time", dict(warm, mono=t - 2.9), {"stock_at": t - 2.9}, 70, pf.NotYet),
+                ("warm, a slow reading", dict(warm, mono=t - 2.9), {}, 70, pf.Refuse), ("warm, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 70, pf.Refuse)):
             with self.subTest(name):
+                self.clock.t, hw = t, FakeHw(ovr=True, temp=temp)
+                if "slow reading" in name:
+                    hw.temp = lambda: self.clock.sleep(0.2) or temp
                 self.guard(**guard)
                 self.beat(**beat)
                 real, first = pf.read_json, ["then" in name]
@@ -2388,9 +2396,9 @@ class TestAlways(FakeTime):
                     if path == pf.GUARD_STATUS and first.pop() if first else False:
                         raise OSError("x")
                     return real(path)
-                with mock.patch.multiple(pf, read_json=read, load_config=lambda *a: dict(self.c0), qualify=lambda *a: [], identity=lambda hw: IDENT, session_left=lambda: None, other_guard=lambda *a: False), \
-                        self.assertRaises(pf.Refuse) as cm:
-                    pf._resume(FakeHw(ovr=True, temp=temp))
+                with mock.patch.multiple(pf, read_json=read, load_config=lambda *a: dict(self.c0), qualify=lambda *a: [], identity=lambda hw: IDENT, session_left=lambda: None, other_guard=lambda *a: False,
+                                         pid_alive=lambda pid: pid == os.getpid() or pid == -7 and self.clock.sleep(0.2) is None), self.assertRaises(pf.Refuse) as cm:
+                    pf._resume(hw)
                 self.assertIs(type(cm.exception), kind, cm.exception)
                 self.assertFalse(os.path.exists(pf.RESUME_AUTH))
 
@@ -2531,7 +2539,7 @@ class TestAlways(FakeTime):
         def sleep(s):
             real(s)
             self.beat()
-        with mock.patch.multiple(pf, sleep=sleep, full_now=lambda hw: self.clock.t):  # this fan knows no full speed
+        with mock.patch.multiple(pf, sleep=sleep, full_now=lambda hw: self.clock.t, FULL_RPM_MIN=3900):  # this fan knows no full speed
             c = self.begun(verified=False)
         while not (c.verified and c.valid):
             self.beat()
@@ -3256,6 +3264,30 @@ class TestBoost(FakeTime):
                 self.assertNotIn(("set_manual",), self.hw.events)
                 self.assertNotIn(self.hw.events[did[0]:][:1], ([("set_state", 1)], [("set_state", 2)]))
 
+    def test_heat_does_not_hide_that_the_first_start_saw_no_full_speed(self):
+        """Review 64, 451: 80 C and 3,000 RPM in one and the same observation, before or under the lock, and full speed again a moment later."""
+        real = pf.Controller._start_readings
+        for n in (1, 2):
+            with self.subTest(n):
+                self.tearDown()
+                self.setUp()
+                os.makedirs(pf.WATCH_RUN)
+                watch_beat(self.clock.t)
+                self.c0, seen = dict(self.c0, always=True), []
+
+                def readings(ctl, back=False):
+                    seen.append(back)
+                    if len(seen) == n:
+                        t, self.hw.temp_c = self.clock.t, 80
+                        self.hw.fan = lambda: 5600 if self.clock.t > t else 3000
+                    return real(ctl, back)
+                with mock.patch.object(pf.Controller, "_start_readings", readings):
+                    rc, rec = self.go(self.heat, until=60)
+                self.assertEqual((rc, seen, self.offs, os.path.exists(pf.INHIBIT)), (pf.EXIT_FAULT, [False] * n, [], True), rec)
+                self.assertIn("full speed lost (3000 RPM)", rec["reason"])
+                self.assertIsNot(rec.get("warm"), True)
+                self.assertNotIn(("set_manual",), self.hw.events)
+
     def test_a_return_starts_under_its_limit_only(self):
         self.hw.ovr, self.hw.temp_c = True, 75
         self.guard()
@@ -3431,11 +3463,11 @@ class TestCoolStart(FakeTime):
     def test_when(self):
         c0 = everyday_cfg()
         for name, t, g, ok in (("cold", 65, None, True), ("no guard", 66, None, None), ("cool", 74, {}, True), ("at the limit", 75, {}, False), ("not cool for long", 66, {"cool": False}, False),
-                               ("an older guard", 66, {"cool": None}, False), ("other settings", 66, {"policy": "x"}, None), ("one that waits", 66, {"cool": False, "pending": True}, None),
+                               ("an older guard", 66, {"cool": None}, None), ("an old record", 66, {"cool": False, "mono": self.clock.t - 3}, None), ("other settings", 66, {"policy": "x"}, None), ("one that waits", 66, {"cool": False, "pending": True}, None),
                                ("one that owes", 66, {"cool": False, "owes": {"heat": 1.0}}, None)):
             with self.subTest(name):
                 self.hw.temp_c = t
-                rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True, "pending": False, "owes": {}}, **g)
+                rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True, "pending": False, "owes": {}, "mono": self.clock.t}, **g)
                 if ok:
                     pf.cool_start(self.hw, c0, rec)
                 else:
@@ -5460,7 +5492,7 @@ class TestResume(Base):
         self.start = lambda: subprocess.CompletedProcess([], 1, "", "")
         pf.curve_verified = lambda nonce, wait_s=5: False
         pf.load_config = lambda: everyday_cfg()
-        with mock.patch.multiple(pf, guard_for_start=lambda cfg: {}):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: ({}, None)):
             for rec, rc, aborts in (({"end": 5, "reason": "CPU at 68C"}, 5, 0), ({"end": 0, "reason": "stopped"}, 5, 0), (None, pf.EXIT_ERROR, 1)):
                 self.aborted.clear()
                 with mock.patch.object(pf, "ended_well", lambda hw, nonce: rec):
@@ -5476,7 +5508,7 @@ class TestResume(Base):
         self.start = lambda: during.append(signal.getsignal(signal.SIGTERM)) or subprocess.CompletedProcess([], 1, "", "")
         pf.load_config, pf.curve_verified, pf.on_signals = (lambda: everyday_cfg()), (lambda nonce, wait_s=5: False), self._saved_fns[0]
         pf.abort = lambda *a, **k: during.append(signal.getsignal(signal.SIGTERM)) or 0
-        with mock.patch.multiple(pf, guard_for_start=lambda cfg: {}):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: ({}, None)):
             with mock.patch.object(pf, "ended_well", lambda hw, nonce: {"end": 5, "reason": "CPU at 76C"}):
                 self.assertEqual(pf.resume(self.hw), 5)
             self.assertIs(signal.getsignal(signal.SIGTERM), mine)

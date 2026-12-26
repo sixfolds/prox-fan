@@ -265,7 +265,7 @@ def turn_on(hw, curve=True):
             break
         pf.sleep(0.5)
     if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then; if that is not healthy any more, the start itself says why
-        ready(lambda: pf.watcher_ready(pf.healthy_guard()), "prox-fan-watch.service", "the permanent watcher")
+        ready(lambda: pf.watcher_ready(pf.healthy_guard()), "prox-fan-watch.service", "the permanent watcher", again=True)
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
@@ -279,16 +279,21 @@ def turn_on(hw, curve=True):
     return 0
 
 
-def ready(good, unit, what):
-    """Start `unit`, which does nothing if it runs, and wait until it is `good`."""
+def ready(good, unit, what, again=False):
+    """Start `unit`, which does nothing if it runs, and wait until it is `good`. `again`: it was already, so that its start has no time of its own."""
+    end = pf.clock() + 45
     if not good():
-        r = pf.systemctl("start", unit, timeout=100)
+        r = pf.systemctl("start", unit, timeout=max(1, end - pf.clock()) if again else 100)
         if r is None or r.returncode != 0:
             raise ValueError(f"{what} did not start; the curve stays off")
-    end = pf.clock() + 45  # its own first proof of full speed
-    while not good():
+    if not again:
+        end = pf.clock() + 45  # its own first proof of full speed
+    while True:
+        there = good()
         if pf.clock() >= end:
             raise ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
+        if there:
+            return
         pf.sleep(0.5)
 
 

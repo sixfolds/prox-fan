@@ -255,6 +255,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 63:** before a start is submitted, one record of the guard decides, read after the watcher and its reserve. The heat is worth another try at boot only if these are at rest
      and that same record shows nothing else (448). `fan on` waits for the watcher also when the guard is not healthy any more, 45 s at most. In permanent use the first start, too, goes on only
      from full speed that is still there, else it is a fault with an inhibit (449); and a reading of the power limits counts only from before the watcher's own report (450).
+   - **Changes of review 64:** that record of the guard must also say itself whether the machine is cool, must not be healthy and hot at once, and it and the watcher's must still be fresh after the last
+     lookup and the temperature reading; else the start is refused for good (448). The second wait of `fan on` ends 45 s after it began, a new start of the watcher included. In permanent use the start's own
+     readings must show full speed before heat is any reason to try again (451).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
