@@ -527,6 +527,8 @@ class App:
             state = body.get("state")
             if state not in ("on", "off"):
                 raise Refused("Not on or off.")
+            if state == "on":  # shortcut: refused outright, until revision 14 is approved to run without somebody watching it
+                raise Refused("The fan software may only be started in a watched run until it is approved.")
             return self.changes.do(f"Software {state}", "software", state)
         return None
 

@@ -160,6 +160,13 @@ class Machine(Base):
         self.assertTrue(self.app.changes.do("t", "software", "on")["ok"])
         self.assertIn((self.fake.host.FAN, "on"), self.fake.calls)
 
+    def test_the_page_cannot_switch_the_software_on(self):
+        self.fake.help = fake.HELP_14
+        with self.assertRaises(ui.Refused):
+            self.app.post("/api/software", {"state": "on"})
+        self.assertNotIn((self.fake.host.FAN, "on"), self.fake.calls)
+        self.assertTrue(self.app.post("/api/software", {"state": "off"})["ok"])
+
     def test_no_answer_is_not_called_unchanged(self):
         self.fake.run = lambda *a: (None, "", "connection lost")
         for verb, arg in (("mode", "Enabled"), ("curve", "45:1200"), ("software", "off")):

@@ -250,8 +250,9 @@ function renderControls(live, slow) {
   }
   $("mode-why").textContent = why || "This is a setting in the BIOS. It stays after a restart.";
   const has = live && slow?.software_switch;
-  $("b-on").disabled = $("b-off").disabled = busy || !has;
-  $("soft-why").textContent = !live ? "Off while the page is not live." : !slow ? "" : has ? "The software uses its own fixed curve when it is switched on here."
+  $("b-on").disabled = true;  // the server refuses it too
+  $("b-off").disabled = busy || !has;
+  $("soft-why").textContent = !live ? "Off while the page is not live." : !slow ? "" : has ? "Switching on is blocked here until the software is approved to run without somebody watching. It uses its own fixed curve."
     : slow.fan_command ? "Not available: the fan command on the machine has no on or off. They come with revision 14." : "Not available: the machine has no working fan command.";
   $("b-save").disabled = busy || !live || !good;
 }
