@@ -613,8 +613,12 @@ class Server(ThreadingHTTPServer):
         super().__init__((address, port), Handler)
 
     def verify_request(self, request, client_address):
-        """On another address only the named devices get an answer; everyone else's connection is closed unread."""
-        return self.server_address[0] == "127.0.0.1" or client_address[0] in self.allow
+        """On another address only the named devices and this computer itself get an answer; any other connection is closed unread."""
+        own = self.server_address[0]
+        ok = own == "127.0.0.1" or client_address[0] == own or client_address[0] in self.allow
+        if not ok:
+            print(f"refused: {client_address[0]} is not in allow", flush=True)
+        return ok
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

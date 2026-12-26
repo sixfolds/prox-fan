@@ -16,7 +16,7 @@ Python 3 standard library only (3.11 or later) and the `ssh` command. Nothing is
 | `data` | folder for the readings, curves and the list of changes; without it, the folder of `ui.json` |
 | `history` | older logs to show in the graph: CSV files with `utc,cpu_c,fan_rpm,power_w,cpu_busy_pct,override` |
 | `port` | 8790 if not given |
-| `listen`, `allow` | optional: one more address of this computer to listen on, and the list of the only devices (IPv4 addresses) that get an answer there |
+| `listen`, `allow` | optional: one more address of this computer to listen on, and the list of the only other devices (IPv4 addresses) that get an answer there |
 
 `--host`, `--key`, `--data` and `--port` replace the same setting. `--fake --data FOLDER` starts the page with a pretend machine:
 use another folder than the real one.

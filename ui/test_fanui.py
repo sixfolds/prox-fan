@@ -294,8 +294,8 @@ class Web(Base):
         self.assertIn("must not be slower", json.loads(body)["message"])
 
     def test_another_address_answers_the_named_devices_only(self):
-        # 127.0.0.2 stands for the other address; the requests come from 127.0.0.1 or .3
-        for source, ok in (("127.0.0.3", True), ("127.0.0.1", False)):
+        # 127.0.0.2 stands for the other address; the requests come from a named device, this computer and a stranger
+        for source, ok in (("127.0.0.3", True), ("127.0.0.2", True), ("127.0.0.1", False)):
             server = ui.Server(self.app, 0, "127.0.0.2", ["127.0.0.3"])
             threading.Thread(target=server.serve_forever, daemon=True).start()
             port = server.server_address[1]
