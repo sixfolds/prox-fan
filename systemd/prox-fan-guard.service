@@ -1,5 +1,6 @@
 [Unit]
 Description=prox-fan test guard (independent abort on heat, fast rise, low or unreadable fan speed)
+After=prox-fan-watch.service
 
 [Service]
 Type=notify
@@ -13,6 +14,8 @@ WatchdogSec=20
 # Longer than the 30 s an everyday guard gives full speed to appear.
 TimeoutStartSec=45
 TimeoutAbortSec=10
+# Does something only when the machine goes down: then the guard may end cleanly. Any other stop ends in the abort below.
+ExecStop=/usr/local/sbin/prox-fan guard-bye
 # A clean exit 0 only follows `prox-fan guard-disarm` for this invocation; only then, and with full speed verified once
 # more, is the disarm acknowledged. Any other end, `systemctl stop` included, or a failed acknowledgement aborts.
 ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && /usr/local/sbin/prox-fan guard-ack || /usr/local/sbin/prox-fan abort "guard ended: $$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS"'

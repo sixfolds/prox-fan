@@ -304,6 +304,54 @@ class FanTest(unittest.TestCase):
             self.assertEqual(pf.load_config(pf.CONF), dict(saved, auto_return=value))
         self.assertEqual(self.run_fan("return", "maybe")[0], 2)
 
+    def test_always(self):
+        """Its watcher and its start at boot are no reason that settings cannot change, and `fan on` starts the watcher first."""
+        self.units, self.jobs = ["prox-fan-watch.service", "prox-fan-boot.service"], ["prox-fan-boot.service"]
+        self.assertEqual(self.run_fan("boot")[0], 1)  # not without the setting
+        self.assertEqual(self.run_fan("always", "on")[0], 0)
+        saved = pf.load_config(pf.CONF)
+        self.assertEqual((saved["always"], saved["auto_return"], saved), (True, True, pf.everyday(saved)))
+        self.assertEqual((self.run_fan("always", "x")[0], self.run_fan("return", "on")[0], pf.load_config(pf.CONF)), (2, 0, saved))
+        self.assertIn("NOT reporting", self.status())
+        self.units, self.jobs, there = [], [], []
+        self.addCleanup(setattr, pf, "watcher_ready", pf.watcher_ready)
+        pf.watcher_ready = lambda: bool(there)
+        calls = self.switch()
+        rc, out = self.run_fan("on")
+        self.assertEqual((rc, calls), (1, [("start", "prox-fan-watch.service")]), out)
+        self.assertIn("the permanent watcher is not ready", out)
+        there.append(1)
+        self.units = ["prox-fan-watch.service"]
+        calls.clear()
+        self.assertEqual(self.run_fan("on")[0], 0)
+        self.assertEqual(calls, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service"), ("resume",)])
+        self.units = ["prox-fan-watch.service"]
+        self.switch(start_rc=1)
+        there.clear()
+        self.assertIn("the permanent watcher did not start", self.run_fan("on")[1])
+
+    @unittest.skipIf(os.name == "nt", "flock is POSIX only")
+    def test_boot_waits_only_for_the_heat(self):
+        self.assertEqual(self.run_fan("always", "on")[0], 0)
+        self.addCleanup(setattr, pf, "watcher_ready", pf.watcher_ready)
+        pf.watcher_ready = lambda: True
+        temps = [90.0, 80.0, 48.0]
+
+        class Cooling(FakeHw):
+            def temp(self):
+                return temps.pop(0) if len(temps) > 1 else temps[0]
+        calls = self.switch(hw=Cooling)
+        rc, out = self.run_fan("boot")
+        self.assertEqual((rc, calls[-1], out.count("not yet: CPU at")), (0, ("resume",), 2), out)
+        self.assertEqual(pf.clock(), 120)
+        self.units = []
+        calls = self.switch(why=["kernel"])
+        self.assertEqual(self.run_fan("boot")[0], 1)
+        self.assertEqual(calls, [])
+        with open(pf.INHIBIT, "w") as f:
+            f.write("T x\n")
+        self.assertIn("blocked until reviewed", self.run_fan("boot")[1])
+
     def test_a_reason_beside_the_inhibit_blocks_as_well(self):
         with open(pf.INHIBIT + ".late-1-1", "w") as f:
             f.write("T alone\n")

@@ -5,6 +5,7 @@
   fan on                   quiet fan curve on, with its guard (the CPU must be at or under 65 C)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
   fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 70:2000 80:3200 86:4017
+  fan always on|off        start at boot and run with nobody watching? Needs its permanent watcher (used from the next `fan on`)
   fan return on|off        after heat, does the curve come back by itself? (used from the next `fan on`)
   fan settings             the settings you can change, with their allowed range
   fan set NAME VALUE       change one setting            fan set ema_tau_s 15
@@ -59,8 +60,11 @@ def attempt(fn):
         return None
 
 
+OWN = ("prox-fan-watch.service", "prox-fan-boot.service")  # they read no settings, and the watcher stays when the curve is off
+
+
 def running():
-    """prox-fan and test-session units that are active or queued, or None if systemd did not answer."""
+    """prox-fan and test-session units that are active or queued, or None if systemd did not answer; not those of OWN."""
     # jobs first: a queued start that leaves the queue in between is then seen as an active unit
     j = pf.systemctl("list-jobs", "--no-legend", "--plain")
     r = pf.systemctl("list-units", "--all", "--no-legend", "--plain",
@@ -68,8 +72,8 @@ def running():
     if r is None or r.returncode != 0 or j is None or j.returncode != 0:
         return None
     jobs = [line.split()[1] for line in j.stdout.splitlines() if len(line.split()) > 1]
-    return ([line.split()[0] for line in r.stdout.splitlines() if line.strip()]
-            + [f"{u} (queued)" for u in jobs if u.startswith(("prox-fan", "r11-watch"))])
+    return ([line.split()[0] for line in r.stdout.splitlines() if line.strip() and line.split()[0] not in OWN]
+            + [f"{u} (queued)" for u in jobs if u.startswith(("prox-fan", "r11-watch")) and u not in OWN])
 
 
 def check_idle():
@@ -146,6 +150,8 @@ def status(hw=None):
     print(f"Fan          {val(rpm, 'RPM')}")
     print(f"Fan curve    {control}")
     print(f"Guard        {guard}")
+    if attempt(lambda: pf.load_config(pf.CONF)["always"]):
+        print(f"Watcher      {'on' if pf.clock() - pf.watcher() < pf.WATCH_LOST_S else 'NOT reporting; the curve does not run without it'}")
     print(f"CPU power    {val(power, 'W')} (limits: {val(limits[0], 'W')} long, {val(limits[1], 'W')} short)")
     try:
         print(f"Curve set    {show('curve', pf.load_config(pf.CONF)['curve'])}")
@@ -231,12 +237,14 @@ def turn_on(hw, curve=True):
             raise ValueError("; ".join(why))
         t = hw.temp()
         if t > pf.everyday(cfg)["start_max_c"] - 10:
-            raise ValueError(f"CPU at {t:.0f} C; wait until it is at or under {pf.everyday(cfg)['start_max_c'] - 10} C")
+            raise pf.NotYet(f"CPU at {t:.0f} C; wait until it is at or under {pf.everyday(cfg)['start_max_c'] - 10} C")
         if not (pf.wait_rpm(hw, pf.FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True):
             raise ValueError("the BIOS does not hold the fan at full speed; `prox-fan restore` first")
         if not cfg["heat_yields"]:
             check_idle()
             save(pf.everyday(cfg))
+    if cfg["always"]:
+        ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
         r = pf.systemctl("start", "prox-fan-guard.service", timeout=60)
@@ -252,14 +260,42 @@ def turn_on(hw, curve=True):
         return 0
     rc = pf._resume(hw)
     if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
-        raise ValueError(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
+        warm = rc == pf.EXIT_REFUSED and (attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["reason"]) or "").startswith("CPU at ")  # Controller._start_readings
+        raise (pf.NotYet if warm else ValueError)(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
     if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
     print("The fan curve is on" + ("; it rests at full speed after heat." if resting() else "."))
     return 0
 
 
+def ready(good, unit, what):
+    """Start `unit` if it is not there, and wait until it is `good`."""
+    if not good():
+        r = pf.systemctl("start", unit, timeout=100)
+        if r is None or r.returncode != 0:
+            raise ValueError(f"{what} did not start; the curve stays off")
+    end = pf.clock() + 45  # its own first proof of full speed
+    while not good():
+        if pf.clock() >= end:
+            raise ValueError(f"{what} is not ready; the curve stays off")
+        pf.sleep(0.5)
+
+
+def boot(hw):
+    """prox-fan-boot.service: `fan on`, as soon as the CPU is cool enough. Every other refusal ends it, at full speed: then somebody has to look."""
+    if not pf.load_config(pf.CONF)["always"]:
+        raise ValueError("`fan always on` first")
+    while True:
+        try:
+            with pf.admission():
+                return turn_on(hw)
+        except pf.NotYet as e:
+            print(f"not yet: {e}", flush=True)
+        pf.sleep(60)
+
+
 def turn_off(hw):
+    pf.systemctl("stop", "prox-fan-boot.service")  # under the admission lock, so it is only waiting
     units = running()
     if units is None:
         raise ValueError("systemd did not answer; nothing stopped")
@@ -317,6 +353,10 @@ def main(argv):
                 return turn_on(pf.Hw(), not args) if cmd == "on" else turn_off(pf.Hw())
         if cmd == "curve" and args:
             return set_everyday("curve", parse("curve", args))
+        if cmd == "boot" and not args:
+            return boot(pf.Hw())
+        if cmd == "always" and args in (["on"], ["off"]):
+            return set_everyday("always", args == ["on"])
         if cmd == "return" and args in (["on"], ["off"]):
             return set_everyday("auto_return", args == ["on"])
         if cmd == "settings" and not args:

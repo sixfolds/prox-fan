@@ -846,6 +846,7 @@ class Raise:
         self.z = pr.p("/sys/class/powercap/intel-rapl:0")
         self.token, self.end, self.before = None, None, {k: self.was[k] for k in ("tripped", "inhibit")}
         self.capper = pr.Capper(pr.Crew(pr.zones()))  # its threads are there before anything is written
+        need(self.capper.crew.whole, "not every emergency thread could be started")
 
     @staticmethod
     def noted():

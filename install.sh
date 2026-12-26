@@ -8,7 +8,7 @@ PKG=dell-smm-hwmon-fanctl
 VER=7.0.14.1
 KVER=$(uname -r)
 STOCK_SRCVERSION=8458A40D2AFB98EBD7A8045  # stock dell_smm_hwmon of 7.0.14-33-pve, read on prox 2026-12-23
-UNITS="prox-fan.service prox-fan-probe.service prox-fan-calibrate.service prox-fan-guard.service prox-fan-load@.service"
+UNITS="prox-fan.service prox-fan-probe.service prox-fan-calibrate.service prox-fan-guard.service prox-fan-load@.service prox-fan-watch.service prox-fan-boot.service"
 die() { echo "install: $*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "run as root"
@@ -74,6 +74,10 @@ if [[ -e /usr/local/sbin/fan ]] && ! grep -qs '^"""fan: see what the fan is doin
     die "/usr/local/sbin/fan exists and is not this project's"
 fi
 install -m0755 bin/fan /usr/local/sbin/fan
+# The permanent watcher's own copy, apart from the helper it calls. Its units are installed, not enabled.
+for f in bin/prox-fan session-r11/r11.py session-r11/fixtures/T2b-rapl-pre-write.json session-r11/fixtures/T9-1b2.txt session-r14/protect.py; do
+    install -D -m0644 "$f" "/usr/local/lib/prox-fan/$f"
+done
 for u in $UNITS; do install -m0644 "systemd/$u" /etc/systemd/system/; done
 install -d -m0755 /var/lib/prox-fan
 [[ -e /etc/prox-fan.json ]] || echo '{}' > /etc/prox-fan.json
@@ -83,6 +87,7 @@ vdir=$(mktemp -d)
 cp systemd/prox-fan-load@.service "$vdir/prox-fan-load@4.service"
 systemd-analyze verify --man=no /etc/systemd/system/prox-fan.service /etc/systemd/system/prox-fan-probe.service \
     /etc/systemd/system/prox-fan-calibrate.service /etc/systemd/system/prox-fan-guard.service \
+    /etc/systemd/system/prox-fan-watch.service /etc/systemd/system/prox-fan-boot.service \
     "$vdir/prox-fan-load@4.service" || die "systemd-analyze verify failed"
 rm -rf "$vdir"
 

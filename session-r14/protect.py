@@ -13,6 +13,10 @@ process keeps its duties in its own memory and shares them as files in RUN/duty;
 that process lower the package limits to 30 W directly through sysfs, every limit in its own thread, and verify them in sysfs and the MSR.
 Nothing here raises a limit. Heat alone never lowers power: only cooling that is not verified in time, or a power state that is not verified.
 
+  watch always        prox-fan-watch.service, the permanent watcher for everyday use with nobody there: the same readings, judgement, deadlines and
+                      caps, without attendance, keeper and session. What a power state other than stock, or a guest that does not answer, means for
+                      a session means nothing for the cooling, so it lowers no power for them; the guard and the controller watch over it instead
+  bye                 ExecStop of that unit: it retires if everything is at rest; otherwise its stop hook protects
   post watch|keeper   ExecStopPost of those units: any end but the acknowledged retirement protects, with the same deadlines
   attend              reads lines from the attended ssh session; without them the curve and the load are stopped
 
@@ -64,6 +68,7 @@ FULL_RPM, CAP_W, HOT_C, ANSWER_S = 4500, 30, 90, 30
 RETIRE_S = 25  # an acknowledged retirement asked for longer ago is refused
 BEAT_S, ATTEND_S, VM_S, HOST_S, MOVING_S = 6, 15, 25, 10, 20  # longest silence of a process, of the attendance, of VM 100, of the host's figures; longest power restoration
 MIN_FREE_KB, MAX_PRESSURE = 2 * 1024 * 1024, 20.0  # host memory; share of 10 s in which a thread of VM 100 waited for a CPU
+ATTENDED = True  # False: the permanent watcher
 clock, sleep = time.monotonic, time.sleep
 ERR = (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError)
 
@@ -437,24 +442,40 @@ OTHER = ("verify", "store", "record", "abort", "kill", "inhibit", "note", "stop"
 
 
 class Crew:
-    """Every kind of work that must happen whatever else blocks has its own thread, started beforehand: one that blocks holds up only its own kind.
-    What comes while it is busy gets a new thread; without any to be had it waits for its own, and the caller does it itself where even that one
-    is missing. `busy` counts by key."""
+    """Every kind of work that must happen whatever else blocks has two threads of its own, started beforehand: one that blocks holds up neither another
+    kind nor the next attempt of its own. What comes while both are busy gets a new thread; without any to be had it waits for the first of them. The
+    caller never does such work in between: what nobody could take is in `undone`, for a caller that has nothing else left to ask for (345).
+    `whole`: every thread is there; a process that is to protect does not start without. `busy` counts by key."""
+    LANES = 2
 
     def __init__(self, zones_=()):
-        self.lock, self.busy, self.lanes = threading.Lock(), collections.Counter(), {}
+        self.lock, self.busy, self.lanes, self.undone, self.whole = threading.Lock(), collections.Counter(), {}, collections.deque(), True
         for key in [("cap", z, i) for z in zones_ for i in range(3)] + [("cap", "mode")] + [(k,) for k in OTHER]:
-            jobs = queue.SimpleQueue()
-            try:
-                spawn(self._lane, jobs)
-            except RuntimeError as e:
-                log(f"{key}: {e!r}")
-                continue
-            self.lanes[key] = jobs
+            for _ in range(self.LANES):
+                lane = [0, queue.SimpleQueue()]  # its jobs, those under way included
+                try:
+                    spawn(self._lane, lane)
+                except RuntimeError as e:
+                    log(f"{key}: {e!r}")
+                    self.whole = False
+                    continue
+                self.lanes.setdefault(key, []).append(lane)
 
-    def _lane(self, jobs):
+    def _lane(self, lane):
         while True:
-            self._do(*jobs.get())
+            self._do(*lane[1].get())
+            with self.lock:
+                lane[0] -= 1
+
+    def last_resort(self):
+        """One piece of the work that no thread could take, by the caller, which may block in it: the caps first."""
+        with self.lock:
+            job = next((j for j in self.undone if j[0][0] == "cap"), self.undone[0] if self.undone else None)
+            if job is not None:
+                self.undone.remove(job)
+        if job is not None:
+            self._do(*job)
+        return job is not None
 
     def _do(self, key, fn, args):
         try:
@@ -466,26 +487,30 @@ class Crew:
                 self.busy[key] -= 1
 
     def send(self, key, fn, *args, most=20, here=True):
-        """`here`: may the caller do it itself if there is no thread at all? False: nobody took it."""
+        """`here`: leave it in `undone` if there is no thread at all? False: nobody took it."""
+        job = (key, fn, args)
         with self.lock:
             if self.busy[key] >= most:
                 return False
             self.busy[key] += 1
-            first = self.busy[key] == 1
-        lane, job = self.lanes.get(key), (key, fn, args)
-        if first and lane is not None:
-            lane.put(job)
-            return True
+            lane = min(self.lanes.get(key, ()), key=lambda x: x[0], default=None)
+            if lane is not None and lane[0] == 0:
+                lane[0] = 1
+                lane[1].put(job)
+                return True
         try:
             spawn(self._do, *job)
+            return True
         except RuntimeError:  # no new thread
+            pass
+        with self.lock:
             if lane is not None:
-                lane.put(job)
+                lane[0] += 1
+                lane[1].put(job)
             elif here:
-                self._do(*job)
+                self.undone.append(job)
             else:
-                with self.lock:
-                    self.busy[key] -= 1
+                self.busy[key] -= 1
                 return False
         return True
 
@@ -536,6 +561,7 @@ def rollback(capper, why, within=20):
     while capper.ok_at is None and clock() < end:
         sleep(0.5)
         capper.step(why)
+        capper.crew.last_resort()
     return capper.ok_at is not None
 
 
@@ -613,6 +639,9 @@ class Enforcer:
         with self.lock:
             self.owed.pop(d["file"], None)
         log(f"MET {d['kind']} {d['name']}: {how}")
+        if not ATTENDED:  # for months, and nobody else reads them; what a write still under way leaves behind is gone at the next start
+            self.capper.crew.send(("record",), pf.remove, d["file"])
+            return
         self.capper.crew.send(("record",), pf.write_json_atomic, f"{d['file'][:-5]}.{self.me.replace(' ', '-')}.met", {"how": how, "at": clock(), "late": late})
 
     def step(self):
@@ -792,11 +821,12 @@ class Judge:
         self.pbad = 0 if good else self.pbad + 1  # two samples in a row: one may be older than the mode
         if self.pbad == 2 and state in ("capped", "low"):
             self.act.product_capped("found at or under 30 W, not by this session")
-        self._while("capped", self.pbad >= 2 and state in ("capped", "low"), "prox-fan capped the power", now)
+        self._while("capped", (ATTENDED or self.on is True) and self.pbad >= 2 and state in ("capped", "low"), "prox-fan capped the power", now)
         self._power_lost(self.pbad >= 2 and state not in ("capped", "low"), "state", f"limits are {state}, expected {mode}", now)
 
     def _power_lost(self, bad, key, why, now):
-        if bad:
+        bad = bad and (ATTENDED or self.on is True)
+        if bad and ATTENDED:
             self.act.owe("power", key, now, 0, why)
         self._while(f"power-{key}", bad, f"power state not verified: {why}", now)
 
@@ -900,6 +930,8 @@ class Judge:
 
     def unwell(self, attend_age, now):
         """Why no curve or load may go on, though nothing is wrong with the cooling."""
+        if not ATTENDED:
+            return None
         if attend_age is None or attend_age > ATTEND_S:
             return "attendance lost"
         if now - self.at["vm"] > VM_S:
@@ -951,6 +983,7 @@ class Act:
     def __init__(self, me, crew, owe, owing=None):
         self.me, self.crew, self.owe, self.owing = me, crew, owe, owing
         self.want, self.aborting, self.aborted, self.halt, self.lock = None, False, None, None, threading.Lock()
+        self.by = f"s14 {me}" if ATTENDED else me
 
     def trip(self, key, reason, since):
         self.owe("full", key, since, ANSWER_S, reason)
@@ -964,15 +997,12 @@ class Act:
         if start and not self.crew.send(("abort",), self._aborts, here=False):  # no thread to wait for it: then nobody waits
             with self.lock:
                 self.want, self.aborting = None, False
-            try:
-                self._abort(reason)
-            except OSError as e:
-                log(f"abort: {e!r}")
+            self.crew.send(("abort",), self._abort, reason)
         self.crew.send(("kill",), pf.kill_units, list(LOADS))
-        self.crew.send(("inhibit",), pf.set_inhibit, f"s14 {self.me}: {reason}")
+        self.crew.send(("inhibit",), pf.set_inhibit, f"{self.by}: {reason}")
 
     def _abort(self, reason):
-        return subprocess.Popen([PROX_FAN, "abort", f"s14 {self.me}: {reason}"], stdin=subprocess.DEVNULL, start_new_session=True)
+        return subprocess.Popen([PROX_FAN, "abort", f"{self.by}: {reason}"], stdin=subprocess.DEVNULL, start_new_session=True)
 
     def _aborts(self):
         while True:
@@ -1023,9 +1053,11 @@ class Monitor:
         self.qs = {k: s.subscribe() for k, s in self.src.items()}
         self.enf = Enforcer(me, self.src["fan"].subscribe(), self.src["temp"].subscribe(), Capper(self.crew))
         self.act = Act(me, self.crew, self.enf.owe, self.enf.owing)
-        self.crit, self.ask_at = None, None
+        self.crit, self.ask_at, self.logged = None, None, (None, 0)
 
     def start(self):
+        if not self.crew.whole:
+            raise RuntimeError("not every emergency thread could be started")  # no READY: nothing is admitted; its stop hook protects
         for s in self.src.values():
             s.start()
         spawn(self.enf.run)
@@ -1061,6 +1093,10 @@ class Monitor:
             pf.write_json_atomic(f"{RUN}/{self.me}.json", state)
         finally:
             self.act.dispatch()  # before anything else is read for the log
+        what = [state[k] for k in ("on", "rest", "gen", "controller", "guard", "guard_state", "owed", "power", "loads", "inhibit", "caps")]
+        if not ATTENDED and what == self.logged[0] and now - self.logged[1] < 10:  # for months, into the journal: every change, else every 10 s
+            return state
+        self.logged = what, now
         log(json.dumps(dict(state, units={u: [d["ActiveState"], d["Result"], d["MainPID"], d["Job"]] for u, d in (j.units or {}).items() if d["ActiveState"] != "inactive" or d["Job"] not in ("", "0")},
                             owner=rj(pf.OWNER), handback_failed=os.path.exists(pf.HB_FAILED), errors={k: v.err for k, v in self.src.items() if v.err},
                             ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
@@ -1071,11 +1107,13 @@ class Monitor:
         """`issued` at most RETIRE_S ago, and at rest, by readings that all began after `asked` and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
         host well. What may take time comes first; the ages are judged last, by the clock of then."""
         j = self.judge
-        if j is None or duties() or os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock":
+        if j is None or duties() or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
-        return (0 <= now - issued <= RETIRE_S and j.on is False and j.est_at is not None and full is not None and now - full <= 5 and j.state == "stock" and j.pbad == 0
-                and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("rpm", 3), ("ovr", 3), ("power", BEAT_S), ("mgr", BEAT_S), ("vm", VM_S), ("host", HOST_S)))
+        more = (("power", BEAT_S), ("vm", VM_S), ("host", HOST_S)) if ATTENDED else ()
+        return (0 <= now - issued <= RETIRE_S and j.on is False and j.est_at is not None and full is not None and now - full <= 5
+                and (not ATTENDED or j.state == "stock" and j.pbad == 0)
+                and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("rpm", 3), ("ovr", 3), ("mgr", BEAT_S), *more))
                 and j.ovr is True and j.unwell(here, now) is None
                 and not self.enf.owed and not j.loads and not self.enf.capper.writers() and not self.act.aborting)
 
@@ -1133,6 +1171,9 @@ class Monitor:
 
 
 def watch():
+    if not ATTENDED:  # what an earlier watcher owed was answered or capped by its stop hook, which has ended; this one begins with a duty of its own
+        for f in glob.glob(f"{RUN}/duty/*") + [f"{RUN}/{x}" for x in ("tripped", "stopped", "power.json", "watch.hb", "watch.retire", "watch.retired", "watch.ended")]:
+            pf.remove(f)
     m = Monitor("watcher", True)
     m.start()
 
@@ -1140,6 +1181,16 @@ def watch():
         m.look(beat_age("keeper"))
         return m.leave("watch")
     return m.go("watch", one)
+
+
+def bye(within=20):
+    """Ask the permanent watcher to retire and wait for it."""
+    inv = os.environ["INVOCATION_ID"]
+    pf.write_json_atomic(f"{RUN}/watch.retire", {"invocation": inv, "inhibit": inhibited(), "at": clock()})
+    end = clock() + within
+    while clock() < end and not retired("watch", inv):
+        sleep(0.5)
+    return 0
 
 
 def keeper():
@@ -1203,7 +1254,8 @@ def post(name, limit=150):
             enf.step()
         except Exception as e:
             log(f"stop hook: {e!r}")
-        if not enf.owed and not act.aborting and not enf.capper.writers():
+        crew.last_resort()  # everything was asked for by now
+        if not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:
             break
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
@@ -1218,6 +1270,10 @@ def attend():
 
 
 def main(a):
+    global ATTENDED, RUN
+    if a[-1] == "always" and len(a) > 2 or a[1:] == ["bye"]:
+        ATTENDED, RUN = False, pf.WATCH_RUN
+        a = [x for x in a if x != "always"]
     try:
         os.makedirs(RUN + "/duty", exist_ok=True)
     except OSError as e:
@@ -1226,11 +1282,13 @@ def main(a):
         return watch()
     if a[1:] == ["keeper"]:
         return keeper()
+    if a[1:] == ["bye"]:
+        return bye()
     if a[1:] == ["attend"]:
         return attend()
     if len(a) == 3 and a[1] == "post" and a[2] in ("watch", "keeper"):
         return post(a[2])
-    sys.exit("usage: protect.py watch|keeper|post watch|post keeper|attend")
+    sys.exit("usage: protect.py watch [always]|keeper|post watch [always]|post keeper|attend|bye")
 
 
 if __name__ == "__main__":

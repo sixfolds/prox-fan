@@ -1,5 +1,6 @@
 {
  "config": {
+  "always": false,
   "auto_return": false,
   "calib_abort_c": 85,
   "calib_high_match": 0.15,
@@ -81,5 +82,5 @@
   "valid_timeout_s": 5,
   "zero_rpm_reads": 2
  },
- "policy": "cbf2ecdec32a3d44"
+ "policy": "9b64213f82ec60ab"
 }

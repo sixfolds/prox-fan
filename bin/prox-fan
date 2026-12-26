@@ -77,7 +77,7 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     """All state paths in one place (tests point them at a temporary folder)."""
     global STATE_DIR, RUN_DIR, INHIBIT, OWNER, HB_FAILED, PROBE, CALIB, OVR_STAMP
     global STATUS, GUARD_STATUS, DISARM, DISARM_TAKEN, DISARM_USED, DISARM_ACK, RESUME_AUTH, LOCK, HW_LOCK, INHIBIT_LOCK
-    global ADMISSION, EVERYDAY_RUN, RETURNED
+    global ADMISSION, EVERYDAY_RUN, RETURNED, CARRY, WATCH_RUN
     global OVR_STAMP_RUN, BLIND_LOCK, CYCLES
     STATE_DIR, RUN_DIR = state_dir, run_dir
     INHIBIT = state_dir + "/inhibit"
@@ -87,6 +87,8 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     CALIB = state_dir + "/calibration.json"
     OVR_STAMP = state_dir + "/ovr-blind-write"
     RETURNED = state_dir + "/returns.json"  # when the curve returned by itself (take_return)
+    CARRY = state_dir + "/carry.json"  # the machine and the calibration that may be used again after a reboot (carry)
+    WATCH_RUN = run_dir + "-watch"  # where the permanent watcher keeps its records
     STATUS = run_dir + "/status.json"
     CYCLES = run_dir + "/cycles.jsonl"  # one controller record per cycle (revision 11)
     GUARD_STATUS = run_dir + "/guard.json"
@@ -163,15 +165,16 @@ DEFAULTS = {
     "cycle_log": True,              # append every controller record to CYCLES
     "heat_yields": False,           # everyday use at stock power; needs exactly the everyday() settings
     "auto_return": False,           # everyday use: after heat the curve comes back by itself (`fan return on|off`)
+    "always": False,                # everyday use with nobody watching: no control without the permanent watcher (`fan always on|off`)
 }
 CALIBRATED = ("levels", "qualified_kernel", "qualified_srcversion", "qualified_fan_control", "ec_auto_rpm")
 
 
 def everyday(cfg):
     """The one everyday configuration: this calibration, the settings that passed T6 in revision 13, and the everyday heat limits, for about 80 C
-    under load (review 44). Only its curve, never slower than everyday_floor() (validate), and auto_return are the operator's."""
+    under load (review 44). Only its curve, never slower than everyday_floor() (validate), auto_return and always are the operator's."""
     own, (lo, hi) = cfg["heat_yields"], sorted(l[1] for l in cfg["levels"])
-    return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, ema_tau_s=30,
+    return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, always=cfg["always"], ema_tau_s=30,
                 curve=cfg["curve"] if own else [[55, max(lo, 1500)], [70, max(lo, 2000)], [80, 3200], [86, hi]], shortfall_ratio=0.75,
                 start_max_c=75, hot_c=90, hot_hold_s=10, crit_c=95, crit_enter_n=3, guard_abort_c=90,
                 thermal_high_c=85, thermal_release_c=81)
@@ -319,11 +322,11 @@ def validate(cfg):
         raise ValueError("ramp modulation needs tick_s 1: the fan's response was identified at one command a second")
     if type(cfg["require_guard"]) is not bool:
         raise ValueError("require_guard must be true or false")
-    for k in ("cycle_log", "heat_yields", "auto_return"):
+    for k in ("cycle_log", "heat_yields", "auto_return", "always"):
         if type(cfg[k]) is not bool:
             raise ValueError(f"{k} must be true or false")
-    if not cfg["heat_yields"] and (cfg["auto_return"] or cfg["crit_enter_n"] != 1):
-        raise ValueError("auto_return, and crit_enter_n over 1, are for everyday use only")
+    if not cfg["heat_yields"] and (cfg["auto_return"] or cfg["always"] or cfg["crit_enter_n"] != 1):
+        raise ValueError("auto_return, always, and crit_enter_n over 1, are for everyday use only")
     if not cfg["thermal_release_c"] < cfg["thermal_high_c"]:
         raise ValueError("need thermal_release_c < thermal_high_c")
     for k in ("qualified_kernel", "qualified_srcversion"):
@@ -1164,6 +1167,26 @@ def good_guard(g, inv, now=None):
     return inv is not None and g.get("invocation") == inv and g.get("emergency") is None and g.get("healthy") is True and fresh(g, now)
 
 
+WATCH_LOST_S = 8  # the watcher reports every second, and trips by itself when it stood still for 6 s
+
+
+def watcher(rest=False):
+    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, and
+    has not seen the power capped (when that was put right, it is started again)."""
+    try:
+        if rest and os.path.exists(WATCH_RUN + "/power.json"):
+            return -math.inf
+        h = read_json(WATCH_RUN + "/watch.hb")
+        good = is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"]) and not (rest and (h["owed"] != 0 or h["writers"] != 0 or h["aborting"] is not False))
+        return h["mono"] if good else -math.inf
+    except (OSError, ValueError, KeyError, TypeError):
+        return -math.inf
+
+
+def watcher_ready():
+    return clock() - watcher(rest=True) < FRESH_S
+
+
 def guard_matches(g, cfg):
     """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration."""
     return g.get("everyday", False) is cfg["heat_yields"] and (not cfg["heat_yields"] or g.get("policy") == policy(cfg))
@@ -1187,6 +1210,37 @@ def other_guard(cfg):
         return True
 
 
+DMI = "/sys/class/dmi/id"
+
+
+def machine():
+    """What identifies this machine and its firmware, beside the kernel and the driver, which the calibration names itself."""
+    return {k: read(f"{DMI}/{k}") for k in ("product_name", "board_name", "bios_version", "bios_date")}
+
+
+def carried():
+    """May the calibration of an earlier boot be used on this one? Only after `prox-fan carry`, and for exactly the same machine, firmware, probe and
+    calibration. The kernel, the driver, the command pair and the driver's capability are looked at afresh by qualify, whatever this says."""
+    try:
+        c = read_json(CARRY)
+        return c["machine"] == machine() and all(c[k] == hashlib.sha256(read(f).encode()).hexdigest() for k, f in (("calibration", CALIB), ("probe", PROBE)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def carry(hw=None):
+    """`prox-fan carry`, by the operator on the boot of the calibration itself: from now on it is good for later boots of the same machine."""
+    remove(CARRY)
+    hw = hw or Hw()
+    reasons = qualify(hw, load_config(), identity(hw))
+    if reasons:
+        raise Refuse("; ".join(reasons))
+    c = {"machine": machine(), "time": now_utc()}
+    write_json_atomic(CARRY, dict(c, **{k: hashlib.sha256(read(f).encode()).hexdigest() for k, f in (("calibration", CALIB), ("probe", PROBE))}))
+    log(f"this calibration is good for later boots of {c['machine']}")
+    return 0
+
+
 def qualify(hw, cfg, ident):
     """Read-only: why curve control may not run here (empty = qualified). Shared by run, resume and validate."""
     reasons = []
@@ -1200,8 +1254,8 @@ def qualify(hw, cfg, ident):
             reasons.append(f"{field} {ident[field]} is not the qualified {cfg[key]}")
     try:
         c = read_json(CALIB)
-        keys = ("kernel", "srcversion", "fan_control", "boot_id")
-        if not (c["ok"] is True and c["handback_ok"] is True and all(c[k] == ident[k] for k in keys)):
+        keys = ("kernel", "srcversion", "fan_control")
+        if not (c["ok"] is True and c["handback_ok"] is True and all(c[k] == ident[k] for k in keys) and (c["boot_id"] == ident["boot_id"] or carried())):
             reasons.append("calibration.json is not a passing calibration of this boot, kernel, driver and "
                            "command pair")
         elif cfg["levels"] is not None and (sorted(c["levels"]) != cfg["levels"]
@@ -1210,7 +1264,7 @@ def qualify(hw, cfg, ident):
         else:
             p = read_json(PROBE)
             if not (p["ok"] is True and p["handback_ok"] is True and p["run"] == c["probe_run"]
-                    and all(p[k] == ident[k] for k in keys) and p["ec_auto_rpm"] == c["ec_auto_rpm"]):
+                    and all(p[k] == ident[k] for k in keys) and p["boot_id"] == c["boot_id"] and p["ec_auto_rpm"] == c["ec_auto_rpm"]):
                 reasons.append("probe.json is not the passing probe this calibration was made from")
     except (OSError, ValueError, KeyError, TypeError) as e:
         reasons.append(f"no usable calibration.json and probe.json ({e!r})")
@@ -1342,6 +1396,10 @@ class Controller:
             if self.cfg["heat_yields"] and self.guard_mono is not None and g["mono"] - self.guard_mono >= GUARD_LOST_S:
                 raise exc("the guard was silent during acquisition")
             self.guard_mono = g["mono"]
+        if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
+            self.watch_mono = watcher(rest=exc is Refuse)
+            if clock() - self.watch_mono >= FRESH_S:
+                raise exc("the permanent watcher is not there, or still waits for something")
         if blocked():
             raise exc(f"inhibited: {why_blocked()}")
         if clock() - since > FRESH_S:
@@ -1507,6 +1565,10 @@ class Controller:
             pass
         if time.monotonic() - self.guard_mono >= GUARD_LOST_S:
             raise Fault("no good record of the guard")
+        if self.cfg["always"]:
+            self.watch_mono = max(self.watch_mono, watcher())
+            if clock() - self.watch_mono >= WATCH_LOST_S:
+                raise Fault("the permanent watcher is silent")
         return ask
 
     def _check(self, now):
@@ -1799,6 +1861,7 @@ class Rest:
         self.not_before = self.since + RETURN_DWELL_S
         self.temps, self.temp, self.rpm, self.low_since = [], None, None, None
         ctl.guard_mono = time.monotonic()  # nobody followed its records during the recovery
+        ctl.watch_mono = clock()
 
     def later(self):
         self.not_before = clock() + RETURN_AGAIN_S
@@ -2496,6 +2559,7 @@ class Guard:
         self.answered = False  # full speed was verified since curve control was last seen; full_n is what it is now
         self.controlled, self.ovr_ok_at = False, now
         self.run = self.missed = None  # the last start (invocation, gen) seen in control or known to be over; one that was over when it was first seen
+        self.watch_at = now  # when the permanent watcher was last heard, or not needed
         self.done_at, self.acting = now, False  # the end of the last observation; inside an abort, which has its own caps
 
     def _raise(self, reason):
@@ -2512,6 +2576,8 @@ class Guard:
             self.done_at, self.next_try, self.acting, self.aborted = now, now + 30, False, True
             if self.resolved:
                 self.carry, self.cool = None, True
+            elif self.carry is not None and self.carry > now:  # neither cooling nor caps, and a deadline still to come: again by then (289)
+                self.next_try = min(self.next_try, self.carry)
             self.heat_since = self.absent_since = self.low_full_since = None  # carry holds what is still owed
             # fresh observation: evidence from before the abort is not judged against its length
             self.temp_ok_at = self.rpm_ok_at = self.energy_ok_at = self.ovr_ok_at = now
@@ -2627,6 +2693,10 @@ class Guard:
                 why = "full speed not verifiable: FanCtrlOvrd unreadable"
             elif self.low_full_since is not None and now - self.low_full_since >= 5:
                 why = "full speed lost: fan under full speed for 5 s"
+        # the controller gives up by itself when the watcher is silent; this is for one that does not
+        self.watch_at = max(self.watch_at, watcher()) if controlled and self.cfg["always"] else now
+        if why is None and now - self.watch_at >= WATCH_LOST_S + 4:
+            why = "the permanent watcher is silent and control goes on"
         return why and "guard: " + why
 
     def owes(self):
@@ -2651,12 +2721,17 @@ class Guard:
         return self.heat_since is not None or (self.absent_since is not None and not self.answered)
 
     def watched(self, fb):
-        """After an observation: the CapFallback beside it for the next one. If `fb` tried its caps, that is an emergency."""
+        """After an observation: the CapFallback beside it for the next one. If `fb` tried its caps, that is an emergency, also after one that was
+        resolved, and the next observation has a fresh one from its start, whatever became of that attempt (288)."""
         if fb.tried:
-            self._raise("guard: an observation took too long; power caps " + ("applied" if fb.ok else "NOT verified"))
+            why = "guard: an observation took too long; power caps " + ("applied" if fb.ok else "NOT verified")
+            if self.emergency is not None and self.resolved:
+                self.resolved, self.next_try = False, 0.0
+                self.emergency += f"; again: {why}"
+                log(f"GUARD EMERGENCY: {self.emergency}")
+            self._raise(why)
             self.healthy = False
-            if not fb.busy:
-                fb = CapFallback(self.hw, due=self.self_due)
+            fb = CapFallback(self.hw, due=self.self_due)
         if fb.threaded and fb.thread is None:
             self._raise("guard: no thread to watch over it")
             self.healthy = False
@@ -2814,6 +2889,9 @@ def guard():
 
     g = Guard(cfg, Hw(), do_abort)
     watch = CapFallback(g.hw, due=g.self_due) if cfg["heat_yields"] else None
+    if watch is not None and watch.threaded and watch.thread is None:  # before the first observation, which may hang (291)
+        log("guard: no thread to watch over it; not starting (the stop hook protects)")
+        return EXIT_ERROR
     last_log, sent_ready, began = 0.0, False, clock()
     while True:
         if not cfg["heat_yields"] and clock() - began >= GUARD_TEST_S:
@@ -2881,6 +2959,45 @@ def _guard_disarm(hw):
     # recover can take seconds: the same invocation must still be healthy and nothing may have started since
     if not writers_quiet() or unit_invocation("prox-fan-guard.service") != inv or not guard_healthy(inv):
         raise Refuse("guard health, identity or writer quiescence changed during recovery")
+    nonce = ask_disarm(inv)
+    end, state = clock() + 170, None  # past its stop hook, an abort included
+    while state not in ("inactive", "failed") and clock() < end:
+        sleep(0.5)
+        act = systemctl("is-active", "prox-fan-guard.service")
+        state = act.stdout.strip() if act is not None else None
+    try:
+        a = read_json(DISARM_ACK)
+        acked = a["invocation"] == inv and a["nonce"] == nonce
+    except (OSError, ValueError, KeyError, TypeError):
+        acked = False
+    remove(DISARM_ACK)
+    clean = acked and state == "inactive"
+    log(f"guard-disarm: acknowledged {acked}, unit {state}: {'clean' if clean else 'NOT clean (its abort hook ran)'}")
+    return 0 if clean else EXIT_ERROR
+
+
+def guard_bye(hw=None):
+    """ExecStop of the guard. Only when the whole machine goes down, and the controller has ended before (the order of the units): a clean end like that of
+    `fan off`, so that the next boot is not inhibited. Any other stop, or a refusal here, goes on to the stop signal, and the stop hook aborts."""
+    r = systemctl("is-system-running")
+    if r is None or r.stdout.strip() != "stopping":
+        return 0
+    with admission():
+        inv = os.environ.get("INVOCATION_ID")
+        if not writers_quiet() or not guard_healthy(inv) or not recover(hw or Hw()):
+            raise Refuse("the guard is not at rest")
+        end = clock() + 60
+        while True:
+            try:
+                ask_disarm(inv)
+                return 0
+            except Refuse:  # not cool yet, for instance
+                if clock() >= end:
+                    raise
+
+
+def ask_disarm(inv):
+    """Ask the guard `inv` to end; its nonce once the guard took the request."""
     nonce = uuid.uuid4().hex
     remove(DISARM_ACK)
     try:
@@ -2900,20 +3017,7 @@ def _guard_disarm(hw):
                 raise Refuse("the guard goes on: it does not see a cool CPU, full speed and no control right now")
     finally:
         remove(ticket_lock(nonce))
-    end, state = clock() + 170, None  # past its stop hook, an abort included
-    while state not in ("inactive", "failed") and clock() < end:
-        sleep(0.5)
-        act = systemctl("is-active", "prox-fan-guard.service")
-        state = act.stdout.strip() if act is not None else None
-    try:
-        a = read_json(DISARM_ACK)
-        acked = a["invocation"] == inv and a["nonce"] == nonce
-    except (OSError, ValueError, KeyError, TypeError):
-        acked = False
-    remove(DISARM_ACK)
-    clean = acked and state == "inactive"
-    log(f"guard-disarm: acknowledged {acked}, unit {state}: {'clean' if clean else 'NOT clean (its abort hook ran)'}")
-    return 0 if clean else EXIT_ERROR
+    return nonce
 
 
 def owner_ok():
@@ -2926,6 +3030,8 @@ def guard_ack(hw=None):
     speed: nobody watches from here on. Otherwise the hook goes on to `abort`, with what is left of the 30 s that begin here."""
     hw = hw or Hw()
     fb = CapFallback(hw)  # before the first hardware access, which may block
+    if fb.threaded and fb.thread is None:  # nothing would act while that blocks: `abort` instead (291)
+        return 1
     try:
         u = read_json(DISARM_USED)
         remove(DISARM_USED)
@@ -2989,7 +3095,7 @@ def _resume(hw):
         raise Refuse("a prox-fan-guard of another configuration may be running")
     t = hw.temp()
     if t > cfg["start_max_c"] - 10:
-        raise Refuse(f"CPU at {t:.0f}C; wait until it is under {cfg['start_max_c'] - 10}C")
+        raise NotYet(f"CPU at {t:.0f}C; wait until it is under {cfg['start_max_c'] - 10}C")
     a = systemctl("is-active", "prox-fan.service")
     if a is None or a.stdout.strip() not in ("inactive", "failed"):
         raise Refuse(f"prox-fan.service is {a.stdout.strip() if a else 'unknown'}")
@@ -3089,6 +3195,16 @@ def restore_cmd(hw=None):
     file first: under the hardware lock the owner then sees it before any further manual write."""
     if owner_running():
         set_inhibit("restore while a manual owner was running")
+    return 0 if recover(hw or Hw()) else EXIT_UNVERIFIED
+
+
+def settle(hw=None):
+    """`prox-fan settle`, before the permanent watcher starts, at boot above all: full speed by the BIOS, whatever the last run left. Manual control that
+    was never released means that the machine or the controller went down in control: nothing starts until that was reviewed."""
+    if not writers_quiet():
+        raise Refuse("something of prox-fan is running")  # the watcher was started beside it, and judges it
+    if owner_state() == "held":
+        set_inhibit("manual control was never released: the machine or the controller went down while the curve ran")
     return 0 if recover(hw or Hw()) else EXIT_UNVERIFIED
 
 
@@ -3241,6 +3357,12 @@ def main(argv):
             return guard_ack()
         if cmd == "guard-disarm":
             return guard_disarm()
+        if cmd == "guard-bye":
+            return guard_bye()
+        if cmd == "settle":
+            return settle()
+        if cmd == "carry":
+            return carry()
         if cmd == "load-ok":
             return load_ok(argv[2:] == ["running"])
         if cmd == "writers-quiet":
@@ -3283,7 +3405,7 @@ def main(argv):
         log(f"{cmd}: {e!r}")
         return EXIT_ERROR
     sys.exit(f"usage: {argv[0]} [run|run-ended|resume|restore|abort [reason]|probe|calibrate|result-ok NAME|guard|"
-             "guard-ack|guard-disarm|load-ok|writers-quiet|loads-quiet|owner-ok|inhibit REASON|rapl [seconds]|rapl-check PL1 PL2|validate|clear-inhibit|status]")
+             "guard-ack|guard-disarm|guard-bye|settle|carry|load-ok|writers-quiet|loads-quiet|owner-ok|inhibit REASON|rapl [seconds]|rapl-check PL1 PL2|validate|clear-inhibit|status]")
 
 
 if __name__ == "__main__":

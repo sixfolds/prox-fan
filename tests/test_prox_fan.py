@@ -2040,6 +2040,133 @@ class TestEveryday(FakeTime):
         self.assertIn(("cap_power",), self.hw.events)
 
 
+class TestAlways(FakeTime):
+    """`always`: nobody is there, so nothing runs without the permanent watcher, over a boot or a shutdown either."""
+    begun, sec, guard, ends = TestEveryday.begun, TestEveryday.sec, TestEveryday.guard, TestEveryday.ends
+
+    def setUp(self):
+        super().setUp()
+        self.c0 = everyday_cfg(auto_return=False, always=True)
+        os.makedirs(pf.WATCH_RUN)
+        self.guard()
+        self.beat()
+
+    def beat(self, **kw):
+        pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", dict({"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False}, **kw))
+
+    def test_the_setting(self):
+        self.assertEqual(pf.validate(dict(self.c0)), self.c0)
+        self.assertNotEqual(pf.policy(self.c0), pf.policy(dict(self.c0, always=False)))
+        self.assertIs(pf.everyday(self.c0)["always"], True)
+        for bad in (cfg(always=True), dict(self.c0, always=1)):
+            with self.assertRaisesRegex(ValueError, "always"):
+                pf.validate(bad)
+
+    def test_no_start_without_a_watcher_at_rest(self):
+        for name, make in (("none", lambda: pf.remove(pf.WATCH_RUN + "/watch.hb")), ("old", lambda: self.beat(mono=self.clock.t - 4)), ("of another time", lambda: self.beat(mono=self.clock.t + 9)),
+                           ("dead", lambda: self.beat(pid=-5)), ("owes", lambda: self.beat(owed=1)), ("caps", lambda: self.beat(writers=1)), ("aborts", lambda: self.beat(aborting=True)),
+                           ("no such field", lambda: pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid()})),
+                           ("capped before", lambda: self.beat() or pf.write_json_atomic(pf.WATCH_RUN + "/power.json", {}))):
+            with self.subTest(name):
+                make()
+                self.assertFalse(pf.watcher_ready())
+                self.hw = FakeHw(ovr=True)
+                c = pf.Controller(self.hw, dict(self.c0), IDENT)
+                self.authorise()
+                with self.assertRaisesRegex(pf.Refuse, "permanent watcher"):
+                    c.start()
+                self.assertEqual(self.hw.writes(), [])
+        pf.remove(pf.WATCH_RUN + "/power.json")
+        self.beat()
+        self.assertTrue(pf.watcher_ready())
+
+    def test_control_ends_when_the_watcher_is_silent(self):
+        real = self.clock.sleep
+
+        def sleep(s):
+            real(s)
+            self.beat()
+        with mock.patch.object(pf, "sleep", sleep):
+            c = self.begun(verified=False)
+        while not (c.verified and c.valid):
+            self.beat()
+            self.sec(c)
+        for _ in range(20):
+            self.beat(owed=1)  # it waits for something: that is its own business now
+            self.sec(c)
+        t0 = pf.read_json(pf.WATCH_RUN + "/watch.hb")["mono"]
+        self.ends(pf.Fault, "the permanent watcher is silent", c, 20)
+        self.assertTrue(pf.WATCH_LOST_S <= self.clock.t - t0 < pf.WATCH_LOST_S + 1, self.clock.t - t0)
+
+    def test_a_calibration_carried_over_a_boot(self):
+        """Only by the operator, and only while everything it was made on is the same."""
+        dmi = {"product_name": "P", "board_name": "B", "bios_version": "1", "bios_date": "D"}
+        later = dict(IDENT, boot_id="BOOT2")
+        why = lambda ident=later: pf.qualify(self.hw, dict(self.c0), ident)
+        with mock.patch.multiple(pf, machine=lambda: dict(dmi), load_config=lambda: dict(self.c0), identity=lambda hw: now[0]):
+            now = [later]
+            self.assertTrue(why())
+            with self.assertRaises(pf.Refuse):
+                pf.carry(self.hw)  # not on another boot than its own
+            self.assertFalse(os.path.exists(pf.CARRY))
+            now[0] = IDENT
+            self.assertEqual((pf.carry(self.hw), why(), why(IDENT)), (0, [], []))
+            for k, v in (("kernel", "7.0.15-1-pve"), ("srcversion", "OTHER"), ("fan_control", 1)):
+                self.assertTrue(why(dict(later, **{k: v})), k)
+            dmi["bios_version"] = "2"
+            self.assertTrue(why())
+            self.assertEqual(why(IDENT), [])
+            dmi["bios_version"] = "1"
+            for f in (pf.CALIB, pf.PROBE):
+                old = pf.read_json(f)
+                pf.write_json_atomic(f, dict(old, x=1))
+                self.assertTrue(why(), f)
+                pf.write_json_atomic(f, old)
+                self.assertEqual(why(), [])
+            pf.write(pf.CARRY, "{")
+            self.assertTrue(why())
+        self.assertEqual(self.hw.writes(), [])
+
+    def test_settle(self):
+        """What the watcher's start does first, at boot above all."""
+        with mock.patch.object(pf, "writers_quiet", lambda: False):
+            self.hold()
+            with self.assertRaisesRegex(pf.Refuse, "running"):
+                pf.settle(self.hw)
+            self.assertEqual((self.hw.writes(), os.path.exists(pf.INHIBIT)), ([], False))
+        with mock.patch.object(pf, "writers_quiet", lambda: True):
+            self.assertEqual((pf.settle(self.hw), self.hw.ovr, pf.owner_state()), (0, True, "released"))
+            self.assertIn("manual control was never released", pf.read(pf.INHIBIT))
+            pf.remove(pf.INHIBIT)
+            self.assertEqual((pf.settle(self.hw), os.path.exists(pf.INHIBIT)), (0, False))
+            self.hw.fan = 1900
+            self.assertEqual((pf.settle(self.hw), os.path.exists(pf.INHIBIT)), (pf.EXIT_UNVERIFIED, True))
+
+    @unittest.skipIf(os.name == "nt", "flock is POSIX only")
+    def test_the_guard_ends_cleanly_only_when_the_machine_goes_down(self):
+        says, takes, healthy = ["running"], [0], [True]
+
+        def nap(s):
+            self.clock.t += s
+            if os.path.exists(pf.DISARM) and self.clock.t >= takes[0]:
+                os.replace(pf.DISARM, pf.DISARM_USED)
+        with mock.patch.multiple(pf, systemctl=lambda *a, **k: subprocess.CompletedProcess(a, 1, says[0] + "\n", ""), writers_quiet=lambda: True, guard_healthy=lambda inv=None: healthy[0] and inv == "GUARDINV",
+                                 sleep=nap), mock.patch.dict(os.environ, INVOCATION_ID="GUARDINV"):
+            self.assertEqual((pf.guard_bye(self.hw), self.hw.writes(), os.path.exists(pf.DISARM_USED)), (0, [], False))
+            says[0], takes[0] = "stopping", self.clock.t + 25  # too hot at first
+            self.assertEqual(pf.guard_bye(self.hw), 0)
+            self.assertEqual((pf.read_json(pf.DISARM_USED)["invocation"], self.hw.ovr), ("GUARDINV", True))
+            pf.remove(pf.DISARM_USED)
+            takes[0], t = math.inf, self.clock.t
+            with self.assertRaisesRegex(pf.Refuse, "the guard goes on"):
+                pf.guard_bye(self.hw)
+            self.assertTrue(60 <= self.clock.t - t <= 100)  # inside TimeoutStopSec
+            healthy[0] = False
+            with self.assertRaisesRegex(pf.Refuse, "not at rest"):
+                pf.guard_bye(self.hw)
+        self.assertFalse(os.path.exists(pf.DISARM))
+
+
 class TestBoost(FakeTime):
     """auto_return: after heat the same process rests at full speed and takes control again when it is cool."""
 
@@ -2626,13 +2753,57 @@ class TestEverydayGuard(FakeTime):
         self.clock.t += 16
         fb.poll()
         self.assertIn(("cap_power",), self.hw.events)
-        fb.busy = True
-        self.assertIs(self.g.watched(fb), fb)
+        fb.busy = True  # its attempt hangs: the next observation is watched all the same (288)
+        new = self.g.watched(fb)
         self.assertIn("took too long; power caps applied", self.g.emergency)
         self.assertFalse(self.g.healthy)
-        fb.busy = False
-        new = self.g.watched(fb)
-        self.assertEqual((new is fb, new.tried, new.own == self.g.self_due), (False, False, True))
+        self.assertEqual((new is fb, new.tried, new.busy, new.own == self.g.self_due), (False, False, False, True))
+        self.assertIs(self.g.watched(new), new)
+
+    def test_a_second_stall_is_answered_like_the_first(self):
+        """Review 35, 288: also after the emergency of the first one was resolved."""
+        fb = pf.CapFallback(self.hw, due=self.g.self_due)
+        self.g.abort_fn = lambda reason: self.aborts.append(reason) or 0
+        for n in (1, 2):
+            self.clock.t += 16
+            fb.poll()
+            fb = self.g.watched(fb)
+            self.assertEqual((self.g.resolved, self.g.healthy, self.hw.events.count(("cap_power",))), (False, False, n))
+            self.run_g(4)
+            self.assertEqual((self.g.resolved, len(self.aborts)), (True, n))
+        self.assertIn("; again: guard: an observation took too long", self.g.emergency)
+
+    def test_a_deadline_that_is_carried_brings_the_next_abort_forward(self):
+        """Review 35, 289."""
+        self.heat_emergency((4, self.clock.t + 50, False))
+        t0 = self.aborts[0][0]
+        by = self.g.carry
+        self.assertTrue(t0 < by < t0 + 30, (t0, by))
+        self.run_g(int(by - self.clock.t) + 1)
+        self.assertEqual([(round(t - by), due) for t, _, due in self.aborts[1:2]], [(0, by)])
+
+    def test_the_guard_does_not_start_without_its_thread(self):
+        """Review 35, 291: before the first reading, which may hang; its stop hook then protects."""
+        self.hw.fail["temp"], before = AssertionError("read before that was known"), list(self.hw.events)
+        with mock.patch.multiple(pf, in_unit=lambda u: True, load_config=lambda: self.c0, Hw=lambda: self.hw), mock.patch.object(pf.CapFallback, "threaded", True), \
+                mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("x")):
+            self.assertEqual(pf.guard(), pf.EXIT_ERROR)
+            self.assertEqual(pf.guard_ack(self.hw), 1)
+        self.assertEqual(self.hw.events, before)
+
+    def test_control_that_goes_on_without_the_permanent_watcher(self):
+        self.g.cfg = dict(self.g.cfg, always=True)
+        os.makedirs(pf.WATCH_RUN)
+        beat = lambda: pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid(), "owed": 0, "writers": 0, "aborting": False})
+        self.run_g(20)
+        self.assertIsNone(self.g.emergency)  # no control, nothing to watch
+        beat()
+        self.curve()
+        beat()
+        self.run_g(11)
+        self.assertIsNone(self.g.emergency)
+        self.run_g(2)
+        self.assertIn("the permanent watcher is silent and control goes on", self.g.emergency)
 
     def test_a_guard_without_a_thread_to_watch_it_does_not_serve(self):
         with mock.patch.object(pf.CapFallback, "threaded", True), mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("x")):

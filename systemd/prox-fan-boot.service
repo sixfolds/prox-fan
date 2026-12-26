@@ -1,0 +1,14 @@
+[Unit]
+Description=prox-fan: turn the everyday curve on after a boot, once the CPU is cool enough
+# What the watcher does not see at rest is never started; anything else that is wrong ends this, at full speed.
+Wants=prox-fan-watch.service
+After=prox-fan-watch.service
+ConditionPathExists=!/var/lib/prox-fan/inhibit
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/fan boot
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -10,7 +10,7 @@ KVER=$(uname -r)
 STOCK_SRCVERSION=8458A40D2AFB98EBD7A8045  # stock dell_smm_hwmon of 7.0.14-33-pve
 PF=/usr/local/sbin/prox-fan
 ST=/var/lib/prox-fan
-UNITS="prox-fan.service prox-fan-probe.service prox-fan-calibrate.service prox-fan-guard.service prox-fan-load@.service"
+UNITS="prox-fan.service prox-fan-probe.service prox-fan-calibrate.service prox-fan-guard.service prox-fan-load@.service prox-fan-watch.service prox-fan-boot.service"
 die() { echo "uninstall: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 ABNORMAL=no  # --abnormal-guard: the guard handled an emergency and cannot be disarmed cleanly (SCOPE.md section 4)
@@ -63,6 +63,7 @@ hb_check
 install -d -m0755 $ST
 $PF inhibit "uninstall in progress" || die "cannot write the inhibit file"  # serialised, earlier reasons kept
 
+if [[ -e /etc/systemd/system/prox-fan-boot.service ]]; then systemctl disable --now prox-fan-boot.service; fi  # it starts the curve
 systemctl stop 'prox-fan-load@*.service'
 for u in prox-fan-probe prox-fan-calibrate prox-fan; do
     if [[ -e /etc/systemd/system/$u.service ]]; then systemctl stop "$u.service"; fi
@@ -93,6 +94,10 @@ if systemctl is-active --quiet prox-fan-guard.service; then
 fi
 guard=$(systemctl show -p ActiveState --value prox-fan-guard.service)
 [[ "$guard" == inactive || "$guard" == failed ]] || die "guard is $guard"
+
+# The watcher is the last to go: it retires at rest, else its stop hook aborts.
+if [[ -e /etc/systemd/system/prox-fan-watch.service ]]; then systemctl disable --now prox-fan-watch.service; fi
+$PF writers-quiet || die "an owner or load unit appeared while the watcher ended"
 
 hb_check
 $PF owner-ok || die "ownership record not reconciled ($(cat $ST/manual-owner 2>/dev/null || echo unreadable))"
@@ -137,6 +142,7 @@ systemctl daemon-reload
 rm -rf "/usr/src/$PKG-$VER"
 # the optional shell command, only if that file is this project's
 if grep -qs '^"""fan: see what the fan is doing' /usr/local/sbin/fan; then rm -f /usr/local/sbin/fan; fi
+rm -rf /usr/local/lib/prox-fan
 rm -f $PF  # last
 echo "removed; dell_smm_hwmon now $path ($stock_src); FanCtrlOvrd Enabled"
 echo "left in place: packages dkms build-essential proxmox-headers-*, /etc/prox-fan.json, $ST"

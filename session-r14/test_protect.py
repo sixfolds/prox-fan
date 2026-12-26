@@ -570,17 +570,26 @@ class FakeCrew:
     """Does it at once."""
 
     def __init__(self, zones_=()):
-        self.sent, self.busy, self.broken = [], {}, ()
+        self.sent, self.busy, self.broken, self.undone, self.whole = [], {}, (), [], True
 
     def send(self, key, fn, *args, most=20, here=True):
         self.sent.append(key)
         if key[0] in self.broken:
-            return False
+            if here:
+                self.undone.append((fn, args))
+            return here
         try:
             fn(*args)
         except Exception:
             pass
         return True
+
+    def last_resort(self):
+        if self.undone:
+            fn, args = self.undone.pop(0)
+            fn(*args)
+            return True
+        return False
 
 
 class FakeCapper:
@@ -1012,9 +1021,11 @@ class CrewTest(Base):
         self.addCleanup(gate.set)
         crew = pr.Crew(["z"])
         with mock.patch.object(pr, "spawn", mock.Mock(side_effect=RuntimeError("can't start new thread"))):
-            for key in list(crew.lanes)[1:]:  # every kind but the first limit hangs, and no new thread is to be had
-                self.assertTrue(crew.send(key, gate.wait, 20))
-            crew.send(("cap", "z", 0), did.append, 0)
+            for key in list(crew.lanes)[1:]:  # every kind but the first limit hangs, twice, and no new thread is to be had
+                for _ in range(2):
+                    self.assertTrue(crew.send(key, gate.wait, 20))
+            crew.send(("cap", "z", 0), gate.wait, 20)
+            crew.send(("cap", "z", 0), did.append, 0)  # its second attempt does not wait for the first (345)
             end = time.monotonic() + 5
             while not did and time.monotonic() < end:
                 time.sleep(0.01)
@@ -1026,7 +1037,8 @@ class CrewTest(Base):
             self.assertEqual(did, [0, 1])
 
     def test_without_the_reserve(self):
-        """Some or all of the threads could not be started beforehand: what they were for is still done, by the caller if need be."""
+        """Some or all of the threads could not be started beforehand: nothing that is asked for holds up the caller, and what nobody took is still
+        done when it asks for that, the caps first (345)."""
         real, n, did = pr.spawn, [0], []
 
         def some(fn, *a):
@@ -1034,16 +1046,23 @@ class CrewTest(Base):
             if n[0] > most:
                 raise RuntimeError("can't start new thread")
             real(fn, *a)
-        for most in (0, 1, 2):
+        for most in (0, 1, 2, 1000):
             n[0] = 0
             did.clear()
             with mock.patch.object(pr, "spawn", some):
                 crew = pr.Crew(["z"])
+                self.assertEqual(crew.whole, most == 1000)
+                self.assertTrue(crew.send(("note",), did.append, "n"))
                 for i in range(3):
                     self.assertTrue(crew.send(("cap", "z", i), did.append, i))
-                self.assertFalse(crew.send(("store",), did.append, "s", here=False))
+                self.assertEqual(crew.send(("store",), did.append, "s", here=False), most == 1000)
+            left = {0: 4, 1: 3, 2: 3, 1000: 0}[most]
+            self.assertEqual(len(crew.undone), left)
+            self.assertEqual([crew.last_resort() for _ in range(left + 1)], [True] * left + [False])
             self.quiet(crew)
-            self.assertEqual((sorted(did), sum(crew.busy.values())), ([0, 1, 2], 0))
+            self.assertEqual((sorted(map(str, did)), sum(crew.busy.values())), (["0", "1", "2", "n"] + ["s"] * (most == 1000), 0))
+            if most < 1000:
+                self.assertEqual(did[-1], "n")
 
     def test_a_store_that_hangs(self):
         """The duties cannot be read any more: what is owed already is enforced in time."""
@@ -1124,7 +1143,10 @@ class ActTest(Base):
                 self.crew.broken = (broken,)
                 self.act.trip("x", "why", 1000.0)
                 self.assertEqual([d["name"] for d in self.enf.left], ["x"])
-                self.assertEqual([len(x) for x in (self.kills, self.inhibits, self.aborts)], [int(broken != k) for k in ("kill", "inhibit")] + [1])  # an abort that no thread can wait for is started all the same
+                self.assertEqual([len(x) for x in (self.kills, self.inhibits, self.aborts)], [int(broken != k) for k in ("kill", "inhibit", "abort")])
+                while self.crew.last_resort():
+                    pass
+                self.assertEqual([len(x) for x in (self.kills, self.inhibits, self.aborts)], [1, 1, 1])
 
     def test_stop_hook(self):
         env = {"SERVICE_RESULT": "watchdog", "EXIT_CODE": "killed", "EXIT_STATUS": "ABRT", "INVOCATION_ID": INV}
@@ -1231,6 +1253,56 @@ class MonitorTest(Base):
         self.pwr, t = "other", self.clock()
         self.run_all(24, keeper)
         self.assertEqual([a[2] - t for a in self.acts if a[0] == "cap"][:1], [21])
+
+    def test_the_permanent_watcher(self):
+        """Nobody attends, the guest is silent and the power is not stock: none of it stops anything or lowers the power. Lost cooling is answered as ever."""
+        for d in (pr.RUN + "/duty/old.json", pr.RUN + "/tripped"):  # of a watcher before, whose stop hook has ended
+            pr.pf.write_sync(d, "{}")
+        self.pwr, stops = "other", []
+
+        def silent():
+            raise OSError("no guest")
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None, guest=silent), mock.patch.object(pr.Act, "stop", lambda a, why: stops.append(why)):
+            w, watch = self.process(pr.watch, INV)
+            self.assertFalse(os.path.exists(pr.RUN + "/tripped"))
+            pr.log.reset_mock()
+            self.run_all(60, watch)
+            said = [c for c in pr.log.call_args_list if str(c.args[0]).startswith("{")]
+            self.assertTrue(6 <= len(said) <= 12, len(said))  # not every second into the journal
+            self.assertEqual((self.acts, stops, w.enf.left, os.listdir(pr.RUN + "/duty")), ([], [], [], []))
+            hb = pr.rj(pr.RUN + "/watch.hb")
+            self.assertEqual((hb["owed"], hb["writers"], hb["aborting"], hb["mono"]), (0, 0, False, self.clock()))
+            self.fan = 2000
+            self.run_all(45, watch)
+            self.assertIn("full speed lost: under 4,500 RPM for 5 s", [a[1] for a in self.acts])
+            self.assertIn("cap", [a[0] for a in self.acts])
+            self.fan, self.pwr = 5600, "capped"
+            pr.pf.write_sync(pr.RUN + "/tripped", "x")
+            self.run_all(20, watch)
+            pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock()})
+            self.fan = 2000  # not without full speed
+            self.run_all(3, watch)
+            self.assertFalse(pr.retired("watch", INV))
+            self.fan = 5600
+            self.run_all(15, watch)
+            self.assertTrue(pr.retired("watch", INV))  # what had tripped is over and inhibits by itself
+
+    def test_no_start_without_every_emergency_thread(self):
+        with mock.patch.object(FakeCrew, "whole", False, create=True), mock.patch.object(FakeCrew, "__init__", lambda c, z=(): c.__dict__.update(sent=[], busy={}, broken=(), undone=[])):
+            for one in (pr.watch, pr.keeper):
+                with self.assertRaisesRegex(RuntimeError, "emergency thread"):
+                    one()
+
+    def test_the_units_say_which_watcher_it_is(self):
+        with mock.patch.multiple(pr, ATTENDED=True, RUN=pr.RUN, watch=lambda: (pr.ATTENDED, pr.RUN), post=lambda n: (n, pr.ATTENDED, pr.RUN), bye=lambda: (pr.ATTENDED, pr.RUN)):
+            session, own = pr.RUN, pr.pf.WATCH_RUN
+            self.assertEqual(pr.main(["x", "watch"]), (True, session))
+            self.assertEqual(pr.main(["x", "post", "watch"]), ("watch", True, session))
+            self.assertEqual(pr.main(["x", "watch", "always"]), (False, own))
+            self.assertEqual(pr.main(["x", "post", "watch", "always"]), ("watch", False, own))
+            self.assertEqual(pr.main(["x", "bye"]), (False, own))
+            with self.assertRaises(SystemExit):
+                pr.main(["x", "always"])
 
     def test_what_was_never_read_has_no_time(self):
         with mock.patch.object(pr, "Meter", lambda: lambda: (None,) * 4):

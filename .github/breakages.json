@@ -198,7 +198,7 @@
   "test_a_store_that_hangs",
   "test_the_answer_to_the_challenge"
  ],
- "            elif here:\n                self._do(*job) ->             elif here:\n                pass": [
+ "            elif here:\n                self.undone.append(job) ->             elif here:\n                pass": [
   "test_without_the_reserve"
  ],
  "moving=(self.enf.moving or (None, None))[1]) -> moving=None)": [
@@ -214,7 +214,7 @@
  "and rd(zone + \"/enabled\") == \"1\" -> ": [
   "test_a_zone_that_is_off_is_left_alone"
  ],
- "            if lane is not None:\n                lane.put(job) ->             if lane is not None:\n                pass": [
+ "                lane[0] += 1\n                lane[1].put(job) ->                 lane[0] += 1": [
   "test_one_that_blocks_holds_up_only_its_own_kind"
  ],
  "        self.last, self.tries = clock(), self.tries + 1 ->         self.last, self.tries = clock(), self.tries + 1; rapl()": [
