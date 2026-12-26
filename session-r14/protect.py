@@ -416,9 +416,14 @@ def sound(d, f):
 
 
 def duties():
-    """Every duty on disk that nobody has met yet. A file that cannot be read is due now; one that is gone again was answered by another process meanwhile, in permanent use (425)."""
+    """Every duty on disk that nobody has met yet. A file that cannot be read is due now; one that is gone again was answered by another process meanwhile, in permanent use (425).
+    Raises OSError if the folder cannot be read: that says nothing about what is in it (436)."""
     out = []
-    for f in sorted(glob.glob(f"{RUN}/duty/*.json")):
+    try:
+        names = os.listdir(f"{RUN}/duty")
+    except FileNotFoundError:  # nobody ever left any
+        names = []
+    for f in sorted(f"{RUN}/duty/{n}" for n in names if n.endswith(".json")):
         if not glob.glob(f[:-5] + ".*.met"):
             try:
                 d = pf.read_json(f)
@@ -438,8 +443,8 @@ def told_duties(owed):
     out, used = [], {none}
     for d in owed:
         f = d.get("file") if isinstance(d, dict) and isinstance(d.get("file"), str) else ""
-        where, name = os.path.split(f)
-        good = where == f"{RUN}/duty" and name.endswith(".json") and name != ".json" and f.isprintable() and f not in used  # each names one file, and no other does (437)
+        name = os.path.basename(f)
+        good = f == f"{RUN}/duty/{name}" and name.endswith(".json") and name != ".json" and f.isprintable() and f not in used  # each names one file, and no other does (437)
         out.append(sound(d if good else None, f if good else none))
         used.add(f)
     return out
@@ -880,6 +885,7 @@ class Judge:
             self.act.trip(key, reason, since)
 
     def _lost(self, how, since):
+        since = self.origin(since)  # another sign of the same loss may have been there first (438)
         self.est_at, self.off_since, self.under = None, since, None
         self.act.trip("full-lost", f"full speed lost: {how}", since)
 
@@ -1290,7 +1296,11 @@ class Monitor:
         """`issued` at most RETIRE_S ago, and at rest, by readings that all began after `asked` and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
         host well. What may take time comes first; the ages are judged last, by the clock of then."""
         j = self.judge
-        if j is None or duties() or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
+        try:
+            owed = duties()
+        except OSError:
+            return False
+        if j is None or owed or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
         more = (("power", BEAT_S), ("vm", VM_S), ("host", HOST_S)) if ATTENDED else ()

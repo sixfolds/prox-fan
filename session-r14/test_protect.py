@@ -183,6 +183,26 @@ class JudgeTest(Base):
         self.s.run(3)
         self.assertEqual(self.a.keys(), ["full-lost"] * 2)
 
+    def test_two_signs_of_one_loss(self):
+        """Review 58, 438: it is owed from the first of them, whichever is confirmed first."""
+        for first in ("slow", "disabled"):
+            with self.subTest(first):
+                self.setUp()
+                t, units = self.clock(), self.s.units
+                if first == "slow":
+                    self.s.rpm = 1200
+                    self.s.run(4)
+                    self.s.ovr = False
+                else:
+                    self.s.ovr, self.s.units = False, lambda: None  # systemd does not answer yet
+                    self.s.run(1)
+                    self.s.rpm = 1200
+                self.s.run(7)
+                self.s.units = units
+                self.s.run(2)
+                self.assertEqual([round(x[3] - t, 2) for x in self.a.trips if x[1] == "full-lost"], [0.92 if first == "slow" else 0.94])
+                self.assertAlmostEqual(self.j.off_since, t + (0.92 if first == "slow" else 0.94), 2)
+
     def test_the_start_of_the_curve_is_no_loss(self):
         """The override goes off before systemd's next answer; one that was asked for earlier proves nothing."""
         self.s.ovr = False
@@ -983,7 +1003,7 @@ class EnforcerTest(Base):
                         self.assertEqual(self.e.left, [])
 
     def test_an_old_file_that_is_found_during_control(self):
-        """Review 56, 436: the scan came late; full speed was there after that duty began, and nothing needs it now. What began later needs new readings."""
+        """Review 57, 436: the scan came late; full speed was there after that duty began, and nothing needs it now. What began later needs new readings."""
         with mock.patch.object(pr, "ATTENDED", False):
             pr.owe("full", "old", self.clock() - 60, 30, "why")
             self.capper.crew.broken = ("store",)
@@ -997,6 +1017,16 @@ class EnforcerTest(Base):
             pr.owe("full", "new", t - 22, 30, "why")
             self.run_for(20, rpm=2000, on=False)
             self.assertEqual(self.capper.calls[:1], [t + 8])
+
+    def test_a_folder_that_cannot_be_read_is_no_empty_one(self):
+        """Review 58, 436: what is in it is not known yet."""
+        with mock.patch.object(pr, "ATTENDED", False):
+            pr.pf.write_json_atomic(pr.RUN + "/duty/000000000001-full-bad.json", [1])
+            with mock.patch.object(pr.os, "listdir", side_effect=OSError(5, "I/O")):
+                self.run_for(5)
+                self.assertEqual((self.e.scanned, self.e.looked, self.e.left, self.capper.calls), (False, None, [], []))
+            self.run_for(3)
+            self.assertEqual((self.e.scanned, len(self.capper.calls) > 0), (True, True))
 
     def test_a_damaged_duty_holds_up_no_other(self):
         """Review 56, 430: it parses, but is none."""
@@ -1784,9 +1814,10 @@ class PostTest(Base):
         t = self.clock()
         d = {"kind": "full", "name": "start", "since": t - 1, "by": t + 29, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 1)}
         none, self.rpm = pr.RUN + "/duty/unreadable.json", 5600
-        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none] * 7 + [d["file"], none])
+        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none] * 8 + [d["file"], none])
         at = pr.RUN + "/duty/"
-        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), dict(d, file=at), dict(d, file=at + ".json"), dict(d, file=at + "x"), dict(d, file=at + "\0.json"), d, dict(d, by=t + 900)]), 0)
+        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), dict(d, file=at), dict(d, file=at + ".json"), dict(d, file=at + "x"), dict(d, file=at + "\0.json"),
+                                             dict(d, file=at + "/" + os.path.basename(d["file"])), d, dict(d, by=t + 900)]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])
         self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
 
@@ -2141,6 +2172,8 @@ class MonitorTest(Base):
         with mock.patch.object(pr, "duties", lambda: setattr(self.clock, "t", self.clock.t + 6) or []):
             self.assertFalse(w.may_go(t, self.clock()))  # the disk took so long that they are old
         self.run_all(3, watch)
+        with mock.patch.object(pr.os, "listdir", side_effect=OSError(5, "I/O")):
+            self.assertFalse(w.may_go(t, self.clock()))  # what is owed is not known
         self.assertTrue(w.may_go(t, self.clock()))
         with mock.patch.object(pr, "attend_age", lambda: setattr(self.clock, "t", self.clock.t + 0.5) or 1.0):
             ask = lambda ago: pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock() - ago})

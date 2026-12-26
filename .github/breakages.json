@@ -1048,9 +1048,6 @@
  "f.isprintable() and f not in used -> f.isprintable()": [
   "test_damage_in_the_pipe"
  ],
- "good = where == f\"{RUN}/duty\" and name.endswith -> good = name.endswith": [
-  "test_damage_in_the_pipe"
- ],
  "name.endswith(\".json\") and name -> name": [
   "test_damage_in_the_pipe"
  ],
@@ -1068,5 +1065,20 @@
  ],
  "self.enf.judged = j.origin(began) -> self.enf.judged = began": [
   "test_what_was_seen_and_not_concluded_yet_is_told"
+ ],
+ "good = f == f\"{RUN}/duty/{name}\" and name.endswith -> good = name.endswith": [
+  "test_damage_in_the_pipe"
+ ],
+ "good = f == f\"{RUN}/duty/{name}\" and -> good = os.path.dirname(f) == f\"{RUN}/duty\" and": [
+  "test_damage_in_the_pipe"
+ ],
+ "        since = self.origin(since) ->         since = since": [
+  "test_two_signs_of_one_loss"
+ ],
+ "    except FileNotFoundError:  # nobody ever left any ->     except OSError:": [
+  "test_a_folder_that_cannot_be_read_is_no_empty_one"
+ ],
+ "        except OSError:\n            return False\n        if j is None or owed ->         except OSError:\n            owed = []\n        if j is None or owed": [
+  "test_no_retirement_by_old_readings_or_at_other_power"
  ]
 }
