@@ -18,6 +18,13 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   asked for a stricter 222 test and T9 fixtures (238, 239), made since.
 - **Everyday use at stock power** (same branch): written and tested offline with the changes of review 31, with a manual return to the curve
   (`fan on`). Reviews 32 to 35 of the code required changes; 240-287 are made, 288-295 stay open for unattended use. Review 36 approved the code for planning one attended session, with one small change (296), made. Not installed, never run. An automatic return is the operator's choice and not written.
+- **Watched run at stock power, 2026-12-26 04:32-05:11 UTC** (approved by review 44 for one attended run): the curve ran 12 min at 3,978 RPM and 57.5 C on average
+  (21-39 W, 65/175 W limits), then yielded at 99 C by the old rule of two readings at 95 C; full speed was verified 6 s later. It did not start again: the
+  machine was busier than that run's limit allowed. It ended clean at full speed. Short spikes to 95-100 C come at every fan speed.
+- **About 80 C, always on** (branch `always-on`, not installed): the curve reaches full speed at 86 C, short spikes no longer end it, and it returns by itself.
+  Review 45 accepted these settings for an attended evaluation, set the return at a mean of 72 C, and required changes 293-295, 371, 372 and 379-392. They are
+  made; no review has seen them. Unattended use is not approved.
+- **All tests run in GitHub Actions only** (operator, 2026-12-26), also those that a session used to repeat on the host. The simulation there still has the session settings of revision 13, not these.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.

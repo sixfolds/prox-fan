@@ -2,7 +2,8 @@
 """fan: see what the fan is doing, turn the curve on or off, or change a curve setting.
 
   fan                      current status
-  fan on                   quiet fan curve on, with its guard (the CPU must be at or under 65 C)
+  fan on                   quiet fan curve on, with its guard (the CPU at or under 65 C, or at or under 72 C on average
+                           after five minutes at full speed with the guard on)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
   fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 70:2000 80:3200 86:4017
   fan always on|off        start at boot and run with nobody watching? Needs its permanent watcher (used from the next `fan on`)
@@ -235,9 +236,6 @@ def turn_on(hw, curve=True):
         why = pf.qualify(hw, cfg, pf.identity(hw))
         if why:
             raise ValueError("; ".join(why))
-        t = hw.temp()
-        if t > pf.everyday(cfg)["start_max_c"] - 10:
-            raise pf.NotYet(f"CPU at {t:.0f} C; wait until it is at or under {pf.everyday(cfg)['start_max_c'] - 10} C")
         if not (pf.wait_rpm(hw, pf.FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True):
             raise ValueError("the BIOS does not hold the fan at full speed; `prox-fan restore` first")
         if not cfg["heat_yields"]:
@@ -253,7 +251,8 @@ def turn_on(hw, curve=True):
     end = pf.clock() + 15
     while not pf.guard_healthy():
         if pf.clock() >= end:
-            raise ValueError("the guard is not healthy; the curve stays off")
+            hot = attempt(hw.temp)
+            raise (pf.NotYet if hot is not None and hot >= pf.everyday(cfg)["start_max_c"] else ValueError)("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
     if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then
         ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")

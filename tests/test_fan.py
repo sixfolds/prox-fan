@@ -338,14 +338,16 @@ class FanTest(unittest.TestCase):
         self.assertEqual(self.run_fan("always", "on")[0], 0)
         self.addCleanup(setattr, pf, "watcher_ready", pf.watcher_ready)
         pf.watcher_ready = lambda: True
-        temps = [90.0, 80.0, 48.0]
+        calls, temps = self.switch(), [90, 80]
 
-        class Cooling(FakeHw):
-            def temp(self):
-                return temps.pop(0) if len(temps) > 1 else temps[0]
-        calls = self.switch(hw=Cooling)
+        def resume(hw):
+            calls.append(("resume",))
+            if temps:
+                raise pf.NotYet(f"CPU at {temps.pop(0)}C; wait until it is under 65C")
+            return 0
+        pf._resume = resume
         rc, out = self.run_fan("boot")
-        self.assertEqual((rc, calls[-1], out.count("not yet: CPU at")), (0, ("resume",), 2), out)
+        self.assertEqual((rc, calls.count(("resume",)), calls[-1], out.count("not yet: CPU at")), (0, 3, ("resume",), 2), out)  # the guard is on, and sees when it is cool
         self.assertTrue(120 <= pf.clock() < 125, pf.clock())
         self.units = []
         calls = self.switch(why=["kernel"])
@@ -414,18 +416,28 @@ class FanTest(unittest.TestCase):
                 self.assertEqual(self.run_fan("on")[0], 1)
                 self.assertNotIn(("resume",), calls)
 
-    def test_on_checks_everything_before_it_changes_anything(self):
+    def test_a_guard_that_is_not_healthy_for_heat_is_waited_for(self):
+        """Review 45, 382: the guard starts on a warm machine, so that it can see when that is cool."""
         class Hot(FakeHw):
             def temp(self):
                 return 90.0
+        calls = self.switch(hw=Hot, healthy=False)
+        with self.assertRaises(pf.NotYet):
+            fan.turn_on(Hot())
+        self.assertEqual(calls[-1], ("start", "prox-fan-guard.service"))
+        self.units = []
+        with self.assertRaises(ValueError) as cm:
+            fan.turn_on(FakeHw())
+        self.assertNotIsInstance(cm.exception, pf.NotYet)
 
+    def test_on_checks_everything_before_it_changes_anything(self):
         class Slow(FakeHw):
             def rpm(self):
                 return 1900
 
         class Off(FakeHw):
             ovr = False
-        for text, over in (("no calibration of this boot", {"why": ["no calibration of this boot"]}), ("CPU at 90 C", {"hw": Hot}),
+        for text, over in (("no calibration of this boot", {"why": ["no calibration of this boot"]}),
                            ("does not hold", {"hw": Slow}), ("does not hold", {"hw": Off})):
             with self.subTest(over):
                 calls = self.switch(**over)

@@ -50,7 +50,7 @@ def swap(rel, text):
 def machine():
     """The fan and the limits' register."""
     rpm, fd = 5600.0, os.open(ROOT + "/dev/cpu/0/msr", os.O_RDWR | os.O_CREAT)
-    for reg, v in ((0x606, 0xA0E03), (0x1B2, 0x2000003), (0x1B1, 0), (0x19C, 0)):
+    for reg, v in ((0x606, 0xA0E03), (0x1B2, 0x2000003)):  # a file, so neighbours overlap; the thermal status registers read 0 without
         os.pwrite(fd, v.to_bytes(8, "little"), reg)
     while True:
         try:
@@ -130,9 +130,12 @@ def shutdown():
 
 def power_on():
     """The next boot: /run is empty, the BIOS has the fan, the two enabled units start."""
+    before = inhibited()
     for u in UNITS:
         sh("systemctl", "kill", "--signal=KILL", u + ".service")
-    wait(gone, 200)
+    ok("all units are gone", wait(gone, 200))
+    if not before:
+        clear()  # what their stop hooks left: without power there are none
     sh("systemctl", "reset-failed")
     for d in ("/run/prox-fan", "/run/prox-fan-watch"):
         shutil.rmtree(d, ignore_errors=True)
@@ -192,7 +195,7 @@ levels = [[1, 1188], [2, 4017]]
 pf.write_json_atomic(pf.PROBE, dict(ident, ok=True, handback_ok=True, run="P", ec_auto_rpm=1910))
 pf.write_json_atomic(pf.CALIB, dict(ident, ok=True, handback_ok=True, levels=levels, ec_auto_rpm=1910, probe_run="P"))
 pf.write_json_atomic("/etc/prox-fan.json", {"levels": levels, "ec_auto_rpm": 1910, "qualified_kernel": ident["kernel"], "qualified_srcversion": ident["srcversion"], "qualified_fan_control": 2})
-for a in (("fan", "always", "on"), ("prox-fan", "carry")):
+for a in (("fan", "always", "on"), ("prox-fan", "carry"), ("prox-fan", "returns")):
     r = sh(*a)
     ok(f"{' '.join(a)}: {(r.stdout + r.stderr)[-200:]}", r.returncode == 0)
 

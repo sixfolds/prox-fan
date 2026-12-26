@@ -17,6 +17,9 @@ P, S = "protect.py", "steps.py"
 TOTAL = json.load(open(f"{ROOT}/session-r14/totals.json"))["session"]
 M = [  # what is judged, who answers, the caps, the two processes, the steps' judgements, their order, stock power back (that needs the POSIX tests)
  (P, "stuck = quiet is not None and now - quiet >= 5", "stuck = False"),
+ (P, "elif mode == \"ending\" and begun and not self.on and self.gen is not None:", "elif False:"),
+ (P, "            pf.end_lease()  # first", "            pass  # first"),
+ (S, " and not glob.glob(f\"{E}/[0-9][0-9][0-9]-on/control.json\")", ""),
  (P, "self.valid_at if self.valid_at is not None else self.took", "self.valid_at"),
  (P, "0 <= now - e[\"at\"] < 30", "True"),
  (P, "e.get(\"invocation\") == self.inv and pf", "pf"),
@@ -183,7 +186,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "if old or here is None or here > pr.ATTEND_S:", "if here is None or here > pr.ATTEND_S:"),
  (S, "if old or here is None or here > pr.ATTEND_S:", "if old:"),
  (P, "[(began, ra, oa)]", "[(ra, ra, oa)]"),
- (P, "(\"rpm\", 3), (\"ovr\", 3), (\"power\",", "(\"power\","),
+ (P, "(\"rpm\", 3), (\"ovr\", 3), (\"mgr\",", "(\"mgr\","),
  (P, "            if on or self.rest:\n                self.halted.add(self.inv)\n", ""),
  (P, "        self.halt = reason\n\n", "        self.halt = reason\n        self.dispatch()\n\n"),
  (P, "            self._read(\"energy\", began, ended)", "            self._read(\"energy\", began, now)"),

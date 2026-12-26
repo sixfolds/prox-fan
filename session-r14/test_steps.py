@@ -544,7 +544,9 @@ class JudgementTest(StepsBase):
         self.record()
         for name, uses in (("control", (lambda: steps.account(), lambda: steps.on([]), lambda: steps.close(None), lambda: steps.running())),
                            ("yields", (lambda: steps.account(), lambda: steps.unsettled(), lambda: steps.belongs(ended, None, False), lambda: steps.on([]), lambda: steps.close(None)))):
-            for how in ("gone", "", "{", "[]", "{}", '{"list": [{}]}'):
+            bad = [json.dumps({"list": x}) for x in ({}, [dict(entry, controller=1)], [dict(entry, of="x")], [dict(entry, under_load=None)], [dict(entry, returned="")])]
+            bad += [json.dumps(x) for x in ({"controller": INV}, dict(c, nonce=None), dict(c, mono="1"), dict(c, controller=""), dict(c, controller=None))]
+            for how in ("gone", "", "{", "[]", "{}", '{"list": [{}]}', *bad):
                 steps.put("control", c)
                 steps.put("last-end", {"kind": "yield", "controller": INV})
                 steps.put("yields", {"list": [entry]})
@@ -607,6 +609,14 @@ class JudgementTest(StepsBase):
             with mock.patch.object(pr.pf, "guard_down", lambda: False):
                 self.stops(steps.on, [], why="a guard runs with other settings")
             self.assertEqual(did, ["guard"])
+
+    def test_no_curve_yet_is_not_believed_after_one(self):
+        """Review 45, 371."""
+        steps.put("control", {"controller": None})
+        self.assertEqual(steps.history_of("control"), {"controller": None})
+        os.makedirs(self.e + "/004-on")
+        pr.pf.write_json_atomic(self.e + "/004-on/control.json", {"controller": INV})
+        self.stops(steps.history_of, "control", why="history of this session cannot be read")
 
     def test_a_yield_of_unknown_class_is_never_passed_over(self):
         """Review 43, 360: load 4 completed, later a yield whose load the journal does not know any more."""

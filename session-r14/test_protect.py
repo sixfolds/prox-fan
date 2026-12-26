@@ -478,6 +478,11 @@ class JudgeTest(Base):
         self.a.owed.clear()
         self.rests("recovering", 2, 5)
         self.assertEqual([x[:2] for x in self.a.owed], [("full", "end")])
+        self.a.owed.clear()
+        self.rests("ending", 2, 5)
+        self.assertEqual(self.a.owed, [])  # no control in between
+        self.rests("ending", 3, 5)  # review 45, 294: a return that failed at once
+        self.assertEqual([x[:2] for x in self.a.owed], [("full", "end")])
 
     def test_full_speed_is_owed_all_through_the_rest(self):
         self.curve()
@@ -1118,6 +1123,16 @@ class ActTest(Base):
         self.assertEqual([(d["since"], d["by"]) for d in self.enf.left], [(990.0, 1020.0)])
         self.assertEqual([(d["since"], d["by"]) for d in pr.duties()], [(990.0, 1020.0)])
         self.assertIn("watcher: why", pr.rd(pr.RUN + "/tripped"))
+
+    def test_a_stop_takes_the_lease_back_first(self):
+        """Review 45, 387: systemd may answer late, or never."""
+        until = []
+        pr.pf.set_paths(self.root + "/var/lib/prox-fan", self.root + "/run/prox-fan")
+        self.addCleanup(pr.pf.set_paths)
+        pr.pf.write_json_atomic(pr.pf.LEASE, {"until": 1e9})
+        with mock.patch.object(pr.pf, "kill_units", lambda u: until.append(pr.pf.read_json(pr.pf.LEASE)["until"])), mock.patch.object(pr.pf, "systemctl", lambda *a, **k: None):
+            self.act._stop()
+        self.assertEqual(until, [0])
 
     def test_a_loss_during_an_abort_is_followed_by_another(self):
         def during():

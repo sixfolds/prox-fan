@@ -774,6 +774,8 @@ class Judge:
         begun = self.gen is None or gen > self.gen
         if self.rest and (self.on or begun):
             self._ended(self.inv, now, "heat, the controller rests")
+        elif mode == "ending" and begun and not self.on and self.gen is not None:
+            self._ended(self.inv, now, "a return that was over when it was first seen")
         elif mode in ("verifying", "curve") and not self.on and begun and self.gen is not None:
             self._started(self.inv, now)
             self.ended_inv = None  # the same unit is in control again
@@ -1038,6 +1040,10 @@ class Act:
         self.crew.send(("stop",), self._stop)
 
     def _stop(self):
+        try:
+            pf.end_lease()  # first: the calls to systemd may take long, and an attended controller may be about to return
+        except OSError as e:
+            log(f"lease: {e!r}")
         pf.kill_units(list(LOADS))
         pf.systemctl("stop", "--no-block", *LOADS)  # and a start that is still queued
         pf.systemctl("stop", CTL, timeout=100)
@@ -1104,7 +1110,7 @@ class Monitor:
         self.logged = what, now
         log(json.dumps(dict(state, units={u: [d["ActiveState"], d["Result"], d["MainPID"], d["Job"]] for u, d in (j.units or {}).items() if d["ActiveState"] != "inactive" or d["Job"] not in ("", "0")},
                             owner=rj(pf.OWNER), handback_failed=os.path.exists(pf.HB_FAILED), errors={k: v.err for k, v in self.src.items() if v.err},
-                            ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
+                            ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "gen", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
                             grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy")})))
         return state
 

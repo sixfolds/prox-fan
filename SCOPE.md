@@ -186,10 +186,13 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    curve runs may leave it Disabled with the firmware's own fan control: check with `fan` (237).
 9. **The boost** (`Run`, `Rest`; `auto_return`, by default on). After a yield the same process goes through the same recovery, but does not end: `recovering` is published before control is
    released and `boost` only after full speed was verified. In the boost it owns nothing and commands nothing; heat is no fault there. Lost full speed, a silent or changed guard, unreadable
-   sensors or an inhibit are faults as in control. It takes control again, with a new `Controller` and every check of an ordinary start, when at least 5 minutes at verified full speed have passed, the mean of the
-   last complete minute is at or under 65 C, the last two readings are under `start_max_c`, and the guard waits for nothing. Right before the override goes off, full speed is read once more and the return is
-   reserved: at most 4 in any hour and 24 in any day, kept on disk over restarts and boots, and counted against a clock that was set back. Refused for heat or for want of an allowance, it tries again a minute later; any other
-   refusal (changed settings, an unusable record of returns) ends the run as an ordinary yield. A stop ends it at any stage. Nothing returns after the process has died.
+   sensors or an inhibit are faults as in control. It takes control again, with a new `Controller` and every check of an ordinary start, when at least 5 minutes at verified full speed have passed, the time-weighted
+   mean of the last complete minute is at or under 72 C (review 45), the last two readings are under `start_max_c`, and neither the guard nor, with `always`, the watcher waits for anything (`Cooling`, 382). Right before the
+   override goes off, full speed is read once more: anything else there is lost cooling, a fault (379). The return is reserved first: at most 4 in any hour and 24 in any day, kept on disk over restarts and boots. A
+   return of an earlier boot is counted as old as this boot, never older; no calendar is asked. Only `prox-fan returns` begins that record; missing, it allows nothing (383). Refused for heat, it tries again a minute
+   later; any other refusal (no allowance left, 384; changed settings; an unusable record of returns) ends the run as an ordinary yield at full speed, until somebody turns it on. A stop ends it at any stage, also between two
+   commands of one cycle (385). Nothing returns after the process has died. `fan on` gives a machine at work to the curve by the same rule, as the running guard has seen it; one at or under 65 C at once.
+   An attended run has a **lease** (`lease.json` in the run folder, 387, 391): a controller that began with one reads it in every cycle, before every operating write and before a return, and stops when it is over, taken back or gone.
    Each start has a number (`gen`), published with every record, so that guard and watcher owe every one of its ends their 30 s, also of a start they never saw (294).
 
 10. **Always on** (`always`, off by default; `fan always on`). For use with nobody there. NOT approved, not installed.

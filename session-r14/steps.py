@@ -98,11 +98,19 @@ def get(name):
     return rj(f"{E}/state/{name}.json")
 
 
+def a_name(x):
+    return isinstance(x, str) and x != ""
+
+
 def history_of(name):
     """What `enter` began and every later step adds to: never taken for empty because it cannot be read."""
     try:
         v = pf.read_json(f"{E}/state/{name}.json")
-        if name == "yields" and all(isinstance(y, dict) and {"controller", "of", "under_load", "returned"} <= set(y) for y in v["list"]) or name == "control" and "controller" in v:
+        if name == "yields" and isinstance(v["list"], list) and all(
+                a_name(y["controller"]) and y["of"] in (None, "idle", "load") and isinstance(y["under_load"], bool) and (y["returned"] is None or a_name(y["returned"])) for y in v["list"]):
+            return v
+        if name == "control" and (v == {"controller": None} and not glob.glob(f"{E}/[0-9][0-9][0-9]-on/control.json")  # nothing was started yet
+                                  or all(a_name(v[k]) for k in ("controller", "nonce", "guard", "policy")) and pf.is_num(v["mono"])):
             return v
         raise ValueError(f"unusable: {v}")
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -596,14 +604,7 @@ def enter(a):
     put("yields", {"list": []})
     pf.write_sync(f"{pr.RUN}/evidence", E)  # from here on this is the session
     keep("identity.json", dict(ident, model=rd("/sys/class/dmi/id/product_name"), probe=rj(pf.PROBE), calibration=rj(pf.CALIB), owner=owner, last_run=rj(pf.EVERYDAY_RUN)))
-    say("the tests, with their exact totals")
-    for name, folder, cmd, total in tests():
-        r = subprocess.run(cmd, cwd=f"{REPO}/{folder}", capture_output=True, text=True, timeout=1200, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-        keep(f"tests-{name}.txt", r.stdout + r.stderr)
-        lines = (r.stdout + r.stderr).splitlines()
-        need(r.returncode == 0 and any(re.fullmatch(total, x) for x in lines) and "skipped" not in r.stderr, f"tests {name}: not exactly the reviewed total")
-        say(f"  {name}: {next(x for x in lines if re.fullmatch(total, x))}")
-    say("install")
+    say("install")  # the tests ran in CI, on exactly the approved files; none runs on this machine (operator, 2026-12-26)
     config = f"{E}/original-config.json"
     need(archive(pf.CONF, config) == sha(pf.CONF), "the original settings were not kept")
     r = subprocess.run(["bash", "install.sh"], cwd=REPO, capture_output=True, text=True, timeout=900)
@@ -623,17 +624,6 @@ def enter(a):
     established()
     sound(False)
     return "the protection runs; the curve was not started"
-
-
-def tests():
-    """(name, folder, command, the exact line that must appear)"""
-    totals = rj(f"{pr.HERE}/totals.json")
-    ran = lambda k: rf"Ran {totals[k]} tests in .*"
-    return [("controller", ".", ["python3", "-m", "unittest", "tests/test_prox_fan.py"], ran("controller")),
-            ("fan", ".", ["python3", "-m", "unittest", "tests/test_fan.py"], ran("fan")),
-            ("r11", "session-r11", ["python3", "-m", "unittest", "test_r11.py"], ran("r11")),
-            ("scripts", ".", ["bash", "session-r11/test_lib.sh"], f"{totals['scripts']} of {totals['scripts']} script fixture checks passed"),
-            ("session", "session-r14", ["python3", "-m", "unittest", "test_protect.py", "test_steps.py"], ran("session"))]
 
 
 def baseline(_):

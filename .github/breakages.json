@@ -545,7 +545,7 @@
  "[(began, ra, oa)] -> [(ra, ra, oa)]": [
   "test_a_reading_under_way_answers_nothing"
  ],
- "(\"rpm\", 3), (\"ovr\", 3), (\"power\", -> (\"power\",": [
+ "(\"rpm\", 3), (\"ovr\", 3), (\"mgr\", -> (\"mgr\",": [
   "test_no_retirement_by_old_readings_or_at_other_power"
  ],
  "        self.halt = reason\n\n ->         self.halt = reason\n        self.dispatch()\n\n": [
@@ -805,5 +805,14 @@
  ],
  "\"temp_mono\", least=3) -> \"temp_mono\", least=2)": [
   "test_trigger"
+ ],
+ "elif mode == \"ending\" and begun and not self.on and self.gen is not None: -> elif False:": [
+  "test_a_return_that_was_over_before_it_was_seen"
+ ],
+ "            pf.end_lease()  # first ->             pass  # first": [
+  "test_a_stop_takes_the_lease_back_first"
+ ],
+ " and not glob.glob(f\"{E}/[0-9][0-9][0-9]-on/control.json\") -> ": [
+  "test_no_curve_yet_is_not_believed_after_one"
  ]
 }
