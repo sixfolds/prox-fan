@@ -41,6 +41,29 @@ class Base(unittest.TestCase):
         self.app.live.take(json.dumps(self.fake.host.slow(self.fake.help)))
 
 
+class Log(Base):
+    def test_the_log_on_the_machine_fills_the_holes_of_the_page(self):
+        h, logs = self.fake.host, tempfile.TemporaryDirectory()
+        self.addCleanup(logs.cleanup)
+        h.LOGS = logs.name
+        h.log(2)
+        name = os.listdir(logs.name)[0]
+        path = os.path.join(logs.name, name)
+        with open(path, "a") as f:
+            f.write("2026-01-01T0")  # stopped in the middle of a line
+        h.log(1)
+        with open(path) as f:
+            text = f.read()
+        lines = text.splitlines()
+        self.assertEqual((lines[0], len(lines)), (",".join(h.LOG_HEAD), 5))
+        self.assertGreaterEqual(float(lines[1].split(",")[-1]), float(lines[1].split(",")[1]))
+        self.fake.files[f"{logs.name}/{name}"] = text
+        self.assertEqual(self.app.live.rows, [])
+        self.app.live.take(json.dumps(h.past()))
+        self.assertGreaterEqual(len(self.app.live.rows), 1)
+        self.assertEqual(self.app.live.bad_lines, 0)
+
+
 class Readings(Base):
     def test_values_and_stale(self):
         live, t = self.app.live, int(time.time())

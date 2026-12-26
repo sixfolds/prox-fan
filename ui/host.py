@@ -1,13 +1,16 @@
-"""Runs ON the machine with the fan. fanui.py sends this file over SSH to `python3 - VERB [ARG]`; nothing is installed.
+"""Runs ON the machine with the fan. fanui.py sends this file over SSH to `python3 - VERB [ARG]`. Only the logger (fan-log.service) needs it installed.
 
   stream          a reading every 3 s and the slow items every 15-30 s, one JSON object per line; only reads
+  log             a reading every 3 s into a CSV file per day in LOGS, for as long as it runs; reads the machine only
   sessions        the recorded test sessions on the machine; only reads
   session N       the records of session N; only reads
   mode VALUE      FanCtrlOvrd to Enabled or Disabled, with read-back; refuses while any prox-fan unit is active
   software on|off the machine's own `fan on` / `fan off`, only if its `fan` command has them (revision 14)
 """
 import contextlib
+import csv
 import glob
+import io
 import json
 import os
 import re
@@ -21,6 +24,8 @@ RUN, STATE = "/run/prox-fan", "/var/lib/prox-fan"
 OVR = "/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value"
 RAPL = "/sys/class/powercap/intel-rapl:0"
 UNITS = ["prox-fan.service", "prox-fan-guard.service", "prox-fan-probe.service", "prox-fan-calibrate.service"]
+LOGS = "/var/log/fan-log"
+LOG_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c"]
 RECORDS = [RUN + "/cycles.jsonl*", "/root/prox-fan-evidence/**/*.jsonl"]
 EVERY_S, SLOW_S, JOURNAL_S, FRESH_S = 3, 15, 30, 3
 POINTS = 6000  # most records of one session that are sent
@@ -52,7 +57,7 @@ def attempt(fn):
     """The value, or None if it cannot be read."""
     try:
         return fn()
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, StopIteration):
         return None
 
 
@@ -176,7 +181,41 @@ def journal():
     return rows
 
 
+def past():
+    """The logged lines of the last day, so that the page also shows the time it was not open."""
+    since, rows = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 24 * 3600)), []
+    for path in find(LOGS + "/fan-*.csv")[-2:]:
+        rows += [line for line in (attempt(lambda: read(path)) or "").splitlines() if line >= since and line[:1].isdigit()]
+    return {"type": "past", "csv": "\n".join([",".join(LOG_HEAD), *rows])}
+
+
+def log(rounds=None):
+    """`cpu_max_c` is the highest of the readings, one a second, since the line before: a spike is shorter than the time between two lines."""
+    # shortcut: about 3 MB a day and never deleted; add a limit when the disk needs it
+    prev, paths, text = counters(), {}, ""
+    while rounds is None or rounds > 0:
+        rounds, top = None if rounds is None else rounds - 1, []
+        for _ in range(EVERY_S):
+            sleep(1)
+            top.append(attempt(lambda: package_temp(paths)))
+        prev, d = reading(prev, paths)
+        s, out = d["status"] or {}, io.StringIO()
+        d.update({k: s.get(k) for k in ("target_rpm", "ema_c", "thermal_high")}, cpu_max_c=max((t for t in (*top, d["cpu_c"]) if t is not None), default=None))
+        path = f"{LOGS}/fan-{d['utc'][:10]}.csv"
+        with open(path, "a+", newline="") as f:
+            w = csv.writer(out, lineterminator="\n")
+            if f.tell() == 0:
+                w.writerow(LOG_HEAD)
+            else:
+                f.seek(f.tell() - 1)
+                if f.read(1) != "\n":  # the last run stopped in the middle of a line
+                    out.write("\n")
+            w.writerow([d[k] for k in LOG_HEAD])
+            f.write(out.getvalue())
+
+
 def stream():
+    yield past()
     prev, paths, due_slow, due_journal, last, stamp, text = counters(), {}, 0, 0, None, 0, None
     while True:
         if time.monotonic() >= due_slow:
@@ -300,5 +339,7 @@ if __name__ == "__main__":
         with contextlib.suppress(BrokenPipeError):
             for item in stream():
                 print(json.dumps(item), flush=True)
+    elif sys.argv[1] == "log":
+        log()
     else:
         print(json.dumps(VERBS[sys.argv[1]](*sys.argv[2:])))

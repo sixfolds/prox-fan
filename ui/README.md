@@ -28,6 +28,9 @@ use another folder than the real one.
 - Readings are added to `samples-YYYY-MM-DD.csv` (UTC days). They are recorded only while the program runs, and are never deleted.
 - The draft line in the graph is the controller's own code run over the recorded temperatures. It shows the speed that would have
   been **asked for**; it cannot show how much cooler the CPU would have been.
+- The page records only while it is open. For a log that never stops, install the logger on the machine: `host.py` as `/usr/local/lib/fan-log/host.py`,
+  `fan-log.service` in `/etc/systemd/system`, then `systemctl enable --now fan-log`. It only reads, and writes `/var/log/fan-log/fan-YYYY-MM-DD.csv`.
+  When the page connects it fills its own holes of the last day from there.
 - `curves.json` holds the draft and the presets, `changes.jsonl` every change that was sent to the machine and its answer.
 
 ## What it can change on the machine

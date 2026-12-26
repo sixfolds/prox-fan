@@ -1,0 +1,17 @@
+[Unit]
+Description=Fan speed, CPU temperature and power, a line every 3 s in /var/log/fan-log (reads only)
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/local/lib/fan-log/host.py log
+Restart=always
+RestartSec=5
+Nice=10
+LogsDirectory=fan-log
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

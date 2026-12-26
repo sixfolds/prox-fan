@@ -151,17 +151,21 @@ def row(d):
             number(d.get("cpu_busy_pct"), 0, 100), control, number(d.get("target_rpm"), 0, 20000)]
 
 
-def read_csv(path, since):
+def csv_rows(lines, since):
     rows = []
-    with open(path, encoding="utf-8", errors="replace", newline="") as f:
-        for d in csv.DictReader(f):
-            try:
-                r = row(d)
-            except ValueError:  # the line that was being written when it stopped
-                continue
-            if r[0] >= since:
-                rows.append(r)
+    for d in csv.DictReader(lines):
+        try:
+            r = row(d)
+        except ValueError:  # the line that was being written when it stopped
+            continue
+        if r[0] >= since:
+            rows.append(r)
     return rows
+
+
+def read_csv(path, since):
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
+        return csv_rows(f, since)
 
 
 def write_atomic(path, obj):
@@ -181,13 +185,17 @@ class Live:
         for day in self.days():
             if epoch(f"{day}T23:59:59Z") >= since:
                 self.rows += read_csv(self.day_file(day), since)
-        have = {r[0] // 6 + i for r in self.rows for i in (-1, 0, 1)}  # an imported log only fills the holes
         for path in history:
             try:
-                self.rows += [r for r in read_csv(path, since) if r[0] // 6 not in have]
+                self.fill(read_csv(path, since))
             except OSError as e:
                 print(f"history not loaded: {e.strerror}", file=sys.stderr)
         self.rows.sort(key=lambda r: r[0])
+
+    def fill(self, rows):
+        """Another log only fills the holes."""
+        have = {r[0] // 6 + i for r in self.rows for i in (-1, 0, 1)}
+        self.rows = sorted(self.rows + [r for r in rows if r[0] // 6 not in have], key=lambda r: r[0])
 
     def day_file(self, day):
         return os.path.join(self.data, f"samples-{day}.csv")
@@ -218,6 +226,8 @@ class Live:
             kind = d["type"]
             if kind == "sample":
                 r = row(dict(d, target_rpm=(d.get("status") or {}).get("target_rpm")))
+            elif kind == "past":
+                rows = csv_rows(d["csv"].splitlines(), time.time() - KEEP_S)
         except (ValueError, KeyError, TypeError, AttributeError):
             self.bad_lines += 1
             return
@@ -232,6 +242,8 @@ class Live:
                 self.slow, self.slow_at = d, self.heard
             elif kind == "journal":
                 self.journal = d.get("rows")
+            elif kind == "past":
+                self.fill(rows)
         if kind == "sample":
             try:
                 self.save(d)
