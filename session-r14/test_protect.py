@@ -901,6 +901,24 @@ class CapperTest(Base):
             self.clock.t += 2
             self.assertEqual(m()[1:], (t + 2.25, t + 4.25, t + 4.5))
 
+    def test_the_power_of_the_last_minute(self):
+        def fed(*parts, at=0.0):
+            m = pr.Minute()
+            for watts, seconds in parts:
+                m.add(watts, at, at + seconds)
+                at += seconds
+            return m, at
+        m, at = fed(*[(25.0, 1.0)] * 30, *[(46.0, 1.0)] * 29)
+        self.assertIsNone(m.mean())  # 59 s
+        m.add(46.0, at, at + 1)
+        self.assertEqual(m.mean(), {"watts": 35.5, "from": 0.0, "to": 60.0})  # however often a reading was logged
+        self.assertEqual(fed(*[(25.0, 5.0)] * 6, *[(46.0, 1.0)] * 30)[0].mean()["watts"], 35.5)  # by the length of each interval
+        m, at = fed(*[(90.0, 1.0)] * 100, *[(20.0, 1.0)] * 61)
+        self.assertEqual(m.mean(), {"watts": 20.0, "from": 101.0, "to": 161.0})  # only the last minute
+        m.add(20.0, at + 1, at + 2)  # a second is missing
+        self.assertIsNone(m.mean())
+        self.assertIsNone(fed(*[(20.0, 1.0)] * 40, (20.0, 6.5), *[(20.0, 1.0)] * 59)[0].mean())  # too long an interval
+
     def test_the_guest_answers(self):
         path = self.root + "/g"
         srv = socket.socket(socket.AF_UNIX)
@@ -1164,6 +1182,9 @@ class MonitorTest(Base):
         self.run_all(3, watch)
         s = pr.rj(pr.RUN + "/watcher.json")
         self.assertEqual((s["energy_to"] - s["energy_from"], s["energy_to"] - s["at"]["energy"]), (1, 0.25))
+        self.assertIsNone(s["minute"])
+        self.run_all(65, watch)
+        self.assertEqual(pr.rj(pr.RUN + "/watcher.json")["minute"]["watts"], 20.0)
 
     def test_both_take_note_of_a_restoration(self):
         w, watch = self.process(pr.watch, INV)

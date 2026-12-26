@@ -48,6 +48,7 @@ FULL_RPM_MIN = 4500    # FanCtrlOvrd Enabled runs about 5,600 RPM
 FULL_VERIFY_S = 30
 SYSTEMCTL_TIMEOUT_S = 5
 OVR_BLIND_RETRY_S = 30
+HEAT_ASK_S = 10        # everyday guard: heat (guard_abort_c) that is still there after this time is a request to yield; shorter spikes are not
 ANSWER_S = 30          # everyday guard: heat, or the end of curve control, must be answered by verified full speed in this time
 YIELD_AFTER_S = 30     # everyday controller: this long at or above thermal_high_c in the top state is heat it cannot answer
 GUARD_LOST_S = 5       # everyday controller: longest time without a good record of its guard
@@ -122,6 +123,7 @@ DEFAULTS = {
     "hot_c": 88,
     "hot_hold_s": 10,
     "crit_c": 95,
+    "crit_enter_n": 1,              # this many consecutive readings at or above crit_c
     "temp_timeout_s": 3,
     "rpm_timeout_s": 5,
     "ovr_timeout_s": 3,
@@ -157,10 +159,16 @@ CALIBRATED = ("levels", "qualified_kernel", "qualified_srcversion", "qualified_f
 
 
 def everyday(cfg):
-    """The one everyday configuration: this calibration, the settings that passed T6 in revision 13, and the everyday heat limits."""
+    """The one everyday configuration: this calibration, the settings that passed T6 in revision 13, and the everyday heat limits. Only its curve
+    is the operator's, and that never slower than everyday_floor() (validate)."""
     return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, ema_tau_s=30,
-                curve=[[45, 2200], [70, max(l[1] for l in cfg["levels"])]], shortfall_ratio=0.75,
-                start_max_c=65, hot_c=80, hot_hold_s=10, crit_c=95)
+                curve=cfg["curve"] if cfg["heat_yields"] else [[45, 3000], [60, max(l[1] for l in cfg["levels"])]], shortfall_ratio=0.75,
+                start_max_c=65, hot_c=80, hot_hold_s=10, crit_c=95, crit_enter_n=2)
+
+
+def everyday_floor(levels):
+    """The slowest everyday curve: the one that ran in revisions 13 and 14."""
+    return [[45, 2200], [70, max(l[1] for l in levels)]]
 
 
 def policy(cfg):
@@ -183,7 +191,7 @@ LIMITS = {  # numeric keys: (min, max, integer?)
     "valid_timeout_s": (3, 30, False), "ramp_rpm_s": (200, 600, False), "ramp_hold_rpm": (0, 1000, False),
     "ramp_high_rpm": (1000, 10000, False),
     "thermal_high_c": (50, 92, False), "thermal_release_c": (45, 90, False), "thermal_release_s": (1, 60, False),
-    "thermal_enter_n": (1, 5, True),
+    "thermal_enter_n": (1, 5, True), "crit_enter_n": (1, 3, True),
 }
 RAMP_PENDING = (0.736, 0.183, 0.026)  # share of ramp_rpm_s still to come from the state held 0-1, 1-2, 2-3 s ago (T6 fit)
 CYCLE_LOG_MAX = 20_000_000  # bytes; one older file is kept as CYCLES + ".1"
@@ -337,6 +345,9 @@ def validate(cfg):
         diff = sorted(k for k, v in everyday(cfg).items() if cfg[k] != v)
         if diff:
             raise ValueError(f"heat_yields runs only with the qualified everyday settings; different: {diff}")
+        floor = everyday_floor(lv)
+        if any(interp(curve, x) < interp(floor, x) - 1 for x, _ in curve + floor):  # both are straight between their points
+            raise ValueError(f"the everyday curve must not be slower than {' '.join(f'{t}:{r}' for t, r in floor)} at any temperature")
     return cfg
 
 
@@ -512,14 +523,43 @@ def identity(hw):
             "boot_id": hw.boot_id()}
 
 
-def late_inhibits():
-    """Files of single reasons that could not be added to the history, oldest first."""
-    return sorted(f for f in glob.glob(glob.escape(INHIBIT) + ".late-*") if not f.endswith(".tmp"))
+def inhibits():
+    """The files that block every start, whatever is in them: the inhibit, then the reasons with a file of their own (set_inhibit), oldest first.
+    One look at the folder; raises if that fails."""
+    try:
+        names = sorted(os.listdir(STATE_DIR))
+    except FileNotFoundError:
+        return []
+    base = os.path.basename(INHIBIT)
+    return [f"{STATE_DIR}/{n}" for n in names if n == base] + [f"{STATE_DIR}/{n}" for n in names if n.startswith(base + ".late-") and not n.endswith(".tmp")]
+
+
+def blocked():
+    """Is any inhibit there? A folder that cannot be read may hold one."""
+    try:
+        return bool(inhibits())
+    except OSError as e:
+        log(f"cannot look for inhibits: {e}")
+        return True
+
+
+def why_blocked():
+    """The reasons as text, for messages: never raises."""
+    out = []
+    try:
+        for f in inhibits():
+            try:
+                out += [x for x in read(f).splitlines() if x not in out] or ["no reason given"]
+            except (OSError, ValueError):
+                out.append("reason unreadable")
+    except OSError as e:
+        out.append(f"cannot look for inhibits: {e}")
+    return "\n".join(out)
 
 
 def set_inhibit(reason):
     """Prepend a reason, keeping earlier ones, under a short lock. Without the lock (1 s), or if the history cannot be written, the reason gets
-    a file of its own, which is also the inhibit if there is none: so it replaces nothing, and whoever holds the lock cannot make it disappear."""
+    a file of its own, which blocks as well (inhibits): so it replaces nothing. Nobody without the lock ever writes to an inhibit that is there."""
     line = f"{now_utc()} {reason}\n"
     try:
         with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock") as held:
@@ -529,22 +569,22 @@ def set_inhibit(reason):
                     lines = lines[:9] + lines[-1:]
                 write_sync(INHIBIT, "\n".join(lines) + "\n")
                 return True
-    except OSError as e:
+    except (OSError, ValueError) as e:
         log(f"cannot write inhibit history ({e}); writing the reason alone")
     try:
-        late = f"{INHIBIT}.late-{time.monotonic_ns():020d}-{os.getpid()}"
-        write_sync(late, line)
-        with contextlib.suppress(FileExistsError):
-            os.link(late, INHIBIT)
+        write_sync(f"{INHIBIT}.late-{time.monotonic_ns():020d}-{os.getpid()}", line)
         return True
     except OSError as e:
         log(f"cannot write the reason beside the inhibit ({e})")
-        try:
-            write_sync(INHIBIT, line)
-            return True
-        except OSError as e2:
-            log(f"cannot write inhibit file: {e2}")
-            return False
+    try:
+        with open(INHIBIT, "x") as f:  # only where there is none
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+        return True
+    except OSError as e:
+        log(f"cannot write inhibit file: {e}")
+        return False
 
 
 def owner_state():
@@ -614,7 +654,7 @@ def guarded_write(hw, fn, skip_unreadable=False, pre=None):
     """An operating SMM write: under the hardware lock, only with no inhibit file and FanCtrlOvrd read Disabled
     at that moment. Returns False (nothing written) if skip_unreadable and FanCtrlOvrd cannot be read."""
     with hw_lock(2, required=True):
-        if os.path.exists(INHIBIT):
+        if blocked():
             raise Fault("inhibit file present")
         at = clock()
         try:
@@ -625,7 +665,7 @@ def guarded_write(hw, fn, skip_unreadable=False, pre=None):
             raise
         if on:
             raise turned_on(at)
-        if os.path.exists(INHIBIT):  # again: an abort may have published it while the override read was blocked
+        if blocked():  # again: an abort may have published it while the override read was blocked
             raise Fault("inhibit file present")
         if pre is not None:
             pre()  # under the lock, immediately before the write; raises to stop it
@@ -1173,15 +1213,16 @@ class Controller:
         self.started_at = self.manual_at = None
         self.valid_at = now
         self.policy, self.ginv, self.guard_mono = policy(cfg), None, None
-        self.heat = self.th_run_since = self.th_run_at = None
+        self.heat = self.th_run_since = self.th_run_at = self.crit_at = None
+        self.crit_n = 0
 
     def start(self, auth_max_age_s=60):
         """Checks; then, in one hardware-lock transaction: inhibit re-check, consume the operator's resume
         authorisation, FanCtrlOvrd Disabled (readback), ownership held, manual control at state 2. Everything
         before the override write raises Refuse; anything after it is a Fault."""
         c = self.cfg
-        if os.path.exists(INHIBIT):
-            raise Refuse(f"inhibited: {read(INHIBIT)}")
+        if blocked():
+            raise Refuse(f"inhibited: {why_blocked()}")
         if other_guard(c):
             raise Refuse("a prox-fan-guard of another configuration may be running")
         checked_at, ginv = clock(), None
@@ -1253,8 +1294,8 @@ class Controller:
             if self.cfg["heat_yields"] and self.guard_mono is not None and g["mono"] - self.guard_mono >= GUARD_LOST_S:
                 raise exc("the guard was silent during acquisition")
             self.guard_mono = g["mono"]
-        if os.path.exists(INHIBIT):
-            raise exc(f"inhibited: {read(INHIBIT)}")
+        if blocked():
+            raise exc(f"inhibited: {why_blocked()}")
         if clock() - since > FRESH_S:
             raise exc("start readings went stale during acquisition")
 
@@ -1270,7 +1311,7 @@ class Controller:
         """Manual mode, then the state; observations and the inhibit re-checked between the two SMM calls."""
         self.hw.set_manual()
         self._check_ages(clock())
-        if os.path.exists(INHIBIT):
+        if blocked():
             raise Fault("inhibit file present")
         self.hw.set_state(st)
 
@@ -1285,7 +1326,7 @@ class Controller:
         now = clock()
         dt = max(0.0, now - self.last_t)
         self.last_t = now
-        if os.path.exists(INHIBIT):
+        if blocked():
             raise Fault("inhibit file present")
         self._advance(dt)  # integration uses the cycle start; every judgement below the observation's completion
         self.valid = valid = self._read(now, dt)
@@ -1399,7 +1440,7 @@ class Controller:
 
     def _guard_asks(self):
         """Everyday use: the guard this control started with must stay alive, the same and without an emergency, its
-        records never GUARD_LOST_S apart by their own time. Returns the reason to yield when it has seen heat twice without an answer."""
+        records never GUARD_LOST_S apart by their own time. Returns the reason to yield when it has seen heat for HEAT_ASK_S without an answer."""
         ask = None
         try:
             g = read_json(GUARD_STATUS)
@@ -1423,14 +1464,21 @@ class Controller:
         c, heat = self.cfg, None
         self._check_ages(now)
         if self.temp is not None:
-            if self.temp >= c["crit_c"]:
-                heat = f"critical {self.temp:.0f}C"
+            if self.temp >= c["crit_c"]:  # counted as in _thermal
+                follows = self.crit_n and self.temp_ok_at - self.crit_at <= 2.5 * c["tick_s"]
+                self.crit_n, self.crit_at = self.crit_n + 1 if follows else 1, self.temp_ok_at
+                if self.crit_n >= c["crit_enter_n"]:
+                    heat = f"critical {self.temp:.0f}C"
+            else:
+                self.crit_n = 0
             if self.temp >= c["hot_c"]:
                 self.hot_since = self.hot_since or now
                 if now - self.hot_since >= c["hot_hold_s"]:
                     heat = heat or f"{self.temp:.0f}C >= hot_c: full speed"
             else:
                 self.hot_since = None
+        else:
+            self.crit_n = 0
         if heat and not c["heat_yields"]:
             raise Fault(heat)
         if self.rpm is not None:  # missing samples never clear the timers below; only good readings do
@@ -1771,10 +1819,10 @@ def run_ended(hw=None):
     how = env("SERVICE_RESULT"), env("EXIT_CODE"), env("EXIT_STATUS")
     clean = how in [(result, "exited", str(c)) for result, c in (("success", EXIT_STOPPED), ("success", EXIT_YIELD), ("exit-code", EXIT_REFUSED))
                     if rec.get("end") == c]
-    if mine and not clean and not os.path.exists(INHIBIT):
+    if mine and not clean and not blocked():
         set_inhibit(f"everyday control ended abnormally ({how[0]} {how[1]} {how[2]}, recorded end {rec.get('end')})")
     rc = restore_cmd(hw)
-    if mine and clean and rc == 0 and not os.path.exists(INHIBIT):
+    if mine and clean and rc == 0 and not blocked():
         try:
             write_json_atomic(EVERYDAY_RUN, dict(rec, confirmed=True))
         except OSError as e:
@@ -1785,7 +1833,7 @@ def run_ended(hw=None):
 def _sample(hw, cfg, st):
     """One reading during an experiment. Raises ExperimentAbort on anything unsafe or unexpected."""
     try:
-        if os.path.exists(INHIBIT):
+        if blocked():
             raise ExperimentAbort("inhibit file present")
         if hw.get_ovr():
             raise ExperimentAbort("FanCtrlOvrd turned on")
@@ -1867,8 +1915,8 @@ def _handback(hw, cfg, st, result):
 
 
 def _experiment_pre(hw, cfg, ident):
-    if os.path.exists(INHIBIT):
-        raise Refuse(f"inhibited: {read(INHIBIT)}")
+    if blocked():
+        raise Refuse(f"inhibited: {why_blocked()}")
     if os.path.exists(HB_FAILED):
         raise Refuse(f"an earlier handback failed: {read(HB_FAILED)}")
     if cfg["require_guard"] and not guard_healthy():
@@ -1905,7 +1953,7 @@ def _experiment(name, out, body, hw, cfg, ident, pre=None):
     acquired = proven = False
     try:
         with hw_lock(2, required=True):
-            if os.path.exists(INHIBIT):
+            if blocked():
                 raise ExperimentAbort("inhibit file present")
             if hw.get_ovr():
                 raise ExperimentAbort("FanCtrlOvrd turned on")
@@ -2171,7 +2219,8 @@ class Guard:
         self.healthy = False  # this cycle: no emergency and a valid, safe temperature and fan-speed pair
         self.policy = policy(cfg)
         self.heat_since = self.cool_since = self.cool_at = self.absent_since = self.low_full_since = None
-        self.heat_n = self.absent_n = self.full_n = 0
+        self.absent_n = self.full_n = 0
+        self.ask = False  # heat_since is HEAT_ASK_S old and a reading was still hot
         self.full_at = None  # the last time full_n was 3 or more
         self.answered = False  # full speed was verified since curve control was last seen; full_n is what it is now
         self.controlled, self.ovr_ok_at = False, now
@@ -2243,7 +2292,8 @@ class Guard:
 
     def _answer(self, t, r):
         """Everyday use. Two obligations, each with ANSWER_S from its first observation, never restarted:
-        heat (guard_abort_c) is answered by verified full speed or by 5 s of cooler readings without a gap; the absence of
+        heat (guard_abort_c) is answered by verified full speed or by 5 s of cooler readings without a gap, and a yield is asked for when a
+        reading is still hot after HEAT_ASK_S; the absence of
         curve control (two observations in a row) only by verified full speed: three readings in a row at FULL_RPM_MIN,
         each followed by FanCtrlOvrd read Enabled. An answer after its 30 s is an emergency all the same. Once answered, full
         speed must stay until control starts again."""
@@ -2263,15 +2313,15 @@ class Guard:
             self.cool_since = None
         elif t >= self.cfg["guard_abort_c"]:
             self.heat_since = self.temp_ok_at if self.heat_since is None else self.heat_since
-            self.heat_n, self.cool_since = self.heat_n + 1, None
+            self.ask, self.cool_since = self.ask or self.temp_ok_at - self.heat_since >= HEAT_ASK_S, None
         elif self.heat_since is not None:
             if self.cool_since is None or self.temp_ok_at - self.cool_at > 2.5:
                 self.cool_since = self.temp_ok_at
             self.cool_at = self.temp_ok_at
             if self.temp_ok_at - self.cool_since >= 5:
-                self.heat_since, self.heat_n = None, 0
+                self.heat_since, self.ask = None, False
         if self.full_n >= 3:
-            self.heat_since, self.heat_n = None, 0
+            self.heat_since, self.ask = None, False
         if not controlled:
             self.absent_n += 1
             self.absent_since = now if self.absent_since is None else self.absent_since
@@ -2402,7 +2452,7 @@ def guard_record(g, me, t, r):
             "healthy": g.healthy, "emergency": g.emergency, "resolved": g.resolved, "temp_c": t, "rpm": r,
             "watts": g.watts, "power_window_s": None if g.window is None else round(g.window, 1),
             "guard_max_w": g.cfg["guard_max_w"], "everyday": g.cfg["heat_yields"], "policy": g.policy,
-            "yield_request": g.heat_n >= 2, "pending": g.pending(), "caps_due": g.due(),
+            "yield_request": g.ask, "pending": g.pending(), "caps_due": g.due(),
             # what others take over for good: not a single observation without a controller, which the next one may still take back
             "owes": {k: at for k, at in g.owes().items() if k != "absent" or g.absent_n >= 2},
             "full_at": g.full_at,
@@ -2606,7 +2656,7 @@ def load_ok(running=False):
         if ginv is None or cinv is None:
             return 1
         s, g = read_json(STATUS), read_json(GUARD_STATUS)  # every record judged after the blocking manager calls
-        return 0 if load_records_ok(s, g, cinv, ginv, running) and not os.path.exists(INHIBIT) else 1
+        return 0 if load_records_ok(s, g, cinv, ginv, running) and not blocked() else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
 
@@ -2632,8 +2682,8 @@ def _resume(hw):
     start was submitted, any other outcome runs `abort`, so no unverified curve control is left running."""
     hw = hw or Hw()
     cfg = load_config()
-    if os.path.exists(INHIBIT):
-        raise Refuse(f"inhibited: {read(INHIBIT)}; review, then `prox-fan clear-inhibit`")
+    if blocked():
+        raise Refuse(f"inhibited: {why_blocked()}; review, then `prox-fan clear-inhibit`")
     reasons = qualify(hw, cfg, identity(hw))
     if reasons:
         raise Refuse("; ".join(reasons))
@@ -2688,11 +2738,11 @@ def ended_well(hw, nonce):
             rec = read_json(EVERYDAY_RUN)
             how, inv = rec.get("ending", rec["end"]), inv or rec["invocation"]
             if (rec["nonce"] != nonce or not inv or rec["invocation"] != inv or how not in (EXIT_STOPPED, EXIT_REFUSED, EXIT_YIELD)
-                    or rec["end"] not in (None, how) or os.path.exists(INHIBIT)):
+                    or rec["end"] not in (None, how) or blocked()):
                 return None
             if rec.get("confirmed") is True and rec["end"] == how and writers_quiet(max(0.1, min(SYSTEMCTL_TIMEOUT_S, end - clock()))):
                 cool = wait_rpm(hw, FULL_RPM_MIN, min(10, end - clock()))[0] and hw.get_ovr() is True
-                return rec if cool and not os.path.exists(INHIBIT) else None
+                return rec if cool and not blocked() else None
         except (OSError, ValueError, KeyError, TypeError):
             return None
         sleep(0.5)
@@ -2718,7 +2768,7 @@ def curve_verified(nonce, wait_s=5):
             st = read_json(STATUS)  # judged after the manager answered
             if (a is not None and a.stdout.strip() == "active" and inv is not None and st.get("invocation") == inv
                     and st.get("mode") == "curve" and st.get("valid") is True and st.get("ovr") is False
-                    and st.get("nonce") == nonce and fresh(st) and not os.path.exists(INHIBIT)
+                    and st.get("nonce") == nonce and fresh(st) and not blocked()
                     and clock() <= end):
                 return True
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -2912,9 +2962,13 @@ def main(argv):
         if cmd == "validate":
             return validate_qualified(Hw())
         if cmd == "clear-inhibit":
-            if os.path.exists(INHIBIT):
-                log(f"clearing: {read(INHIBIT)}")
-                os.remove(INHIBIT)
+            with file_lock(INHIBIT_LOCK, 2, False, "inhibit lock") as held:
+                if not held:
+                    raise Refuse("a reason is being written just now; look at it, then again")
+                files = inhibits()
+                log(f"clearing: {why_blocked()}" if files else "nothing to clear")
+                for f in files:  # exactly these; one that comes now stays in force
+                    os.remove(f)
             return 0
         if cmd == "status":
             return show_status()

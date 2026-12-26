@@ -139,8 +139,16 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 39 | CHANGES REQUIRED | the same scripts: nine P1, twelve P2 (342-364), many of them about bringing the machine back to its everyday state |
 | 40 | DESIGN AGREED WITH CHANGES | what counts as a hazard, a simpler design and a closed list of conditions; all made offline |
 | 41 | CHANGES REQUIRED | the code against that list: 13 of 23 points met, ten open, and two new (365, 366); all made offline |
-| 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline, not yet reviewed |
+| 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline |
+| 43 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS | seven of nine met, 360 and 366 open, new 368-370; and one watched run of the everyday curve, ten minutes at most, one start |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
+
+## First watched run of revision 14 (2026-12-26)
+
+The everyday curve ran for 40 s at stock power with ordinary work on the machine: about 56 C at 3,080 RPM, close to its target. It then ended
+itself, by its own rules and with full speed verified 7 s later: the guard asked for it after two readings at or above 85 C (90, then 84 to 85).
+Such spikes of one or two seconds also come at full fan speed (31 times in an hour, 25 of them a single reading 5 s apart), so they say nothing about the
+curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in a row, and the curve is faster and can be set by the operator.
 
 ## Decisions
 
@@ -151,5 +159,6 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
-3. The operator's choice whether the curve should also return by itself after heat. Unattended use comes after that.
+2. Review of these changes and of the points of review 43, then another watched run.
+3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
+4. The operator's choice whether the curve should also return by itself after heat. Unattended use comes after that.

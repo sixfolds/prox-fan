@@ -21,6 +21,7 @@ When needed:
 
 Exit: 0 PASS, 1 STOP (control ended by abort), 2 FAIL, 3 NOT STARTED or INCOMPLETE. A verdict is written last. Every attempt has its own
 evidence folder NNN-step; a value that a later step needs is in state/ as well."""
+import contextlib
 import glob
 import hashlib
 import json
@@ -243,6 +244,10 @@ def admit(curve):
     need(s["on"] is curve and s["mode"] == s["power"] == "stock" and not s["critical"] and (curve or s["full_since"] is not None and s["rpm"] >= pr.FULL_RPM), "it changed meanwhile")
     if s["unwell"]:
         raise Kept(f"NOT STARTED: {s['unwell']}")
+    if curve:  # a load: never on top of a guest's
+        m = s["minute"]
+        if m is None or not 0 <= now - m["to"] <= LONGEST["energy"] + 1 or m["watts"] > QUIET_W:
+            raise Kept(f"NOT STARTED: the machine is busy, or its power over the last minute is not known: {m and dict(m, age=round(now - m['to'], 1))}")
     old = [k for k, limit in LONGEST.items() if now - s["at"][k] > limit + (k not in ("vm", "host"))]  # 1 s for the watcher's own round, but none on the guest and the host
     if old or here is None or here > pr.ATTEND_S:
         raise Kept(f"NOT STARTED: too old by now: {old or 'the attendance'}")
@@ -397,17 +402,19 @@ def retire(name):
 
 # ---- reviewing the end of control
 
-def in_force(*files):
-    """The lines of these files and of those in force, the reasons with a file of their own included; each line once, the newest first."""
+def merged(files):
+    """The lines of all these files, each once, the newest first."""
     out = []
-    for f in (pf.INHIBIT, *pf.late_inhibits(), *files):
-        new = [x for x in (rd(f).splitlines() if os.path.exists(f) else []) if x not in out]
+    for f in files:
+        new = [x for x in rd(f).splitlines() if x not in out]
         out = sorted(out + new, key=lambda x: x.split(" ", 1)[0], reverse=True) if out and new else out + new
     return out
 
 
 def reasons():
-    return [line.split(" ", 1)[1] for line in in_force()]
+    """The reasons in force; something for an inhibit without one, which blocks as well."""
+    files = pf.inhibits()
+    return [line.split(" ", 1)[-1] for line in merged(files)] or ["no reason given"] * bool(files)
 
 
 def unexplained(found, required, optional=()):
@@ -513,6 +520,12 @@ def unresolved():
     return old if old and old != E and not os.path.exists(f"{old}/session.json") else None
 
 
+def handed_back(owner, last):
+    """Was the last controller `last`, or that of a watched everyday run since (review 43, part 2), whose stop hook confirmed its end at full speed?"""
+    run = rj(pf.EVERYDAY_RUN) or {}
+    return owner.get("invocation") == last or (run.get("invocation") == owner.get("invocation") is not None and run.get("confirmed") is True and run.get("end") in (pf.EXIT_STOPPED, pf.EXIT_YIELD))
+
+
 def enter(a):
     """Until the pointer to this session is written, every refusal leaves another session and the machine as they are."""
     try:
@@ -529,7 +542,7 @@ def enter(a):
             need(sha(f"{ALL_EVIDENCE}/{f}") == h, f"{f} is not of the reviewed close")
         last = rd(f"{ALL_EVIDENCE}/r11-last-controller-{rd(ALL_EVIDENCE + '/guard-invocation.txt')}.txt")
         owner = released()
-        need(owner.get("invocation") == last, f"ownership was not released by revision 13's last controller {last}")
+        need(handed_back(owner, last), f"ownership was not released by revision 13's last controller {last}, nor by an everyday run of this boot with a verified end: {owner}")
         for f in ("T2b-rapl-pre-write.json", "T9-1b2.txt"):
             need(sha(f"{ALL_EVIDENCE}/{f}") == sha(f"{pr.FIXTURES}/{f}"), f"{f} is not the reviewed record")
         need(sh("systemctl", "is-enabled", CTL, check=False).strip() == "disabled", "prox-fan starts at boot")
@@ -551,7 +564,7 @@ def enter(a):
             shutil.move(f"{pr.RUN}/{f}", f"{D}/earlier-run/{f}")
     os.makedirs(f"{pr.RUN}/duty", exist_ok=True)
     pf.write_sync(f"{pr.RUN}/evidence", E)  # from here on this is the session
-    keep("identity.json", dict(ident, model=rd("/sys/class/dmi/id/product_name"), probe=rj(pf.PROBE), calibration=rj(pf.CALIB), owner=owner))
+    keep("identity.json", dict(ident, model=rd("/sys/class/dmi/id/product_name"), probe=rj(pf.PROBE), calibration=rj(pf.CALIB), owner=owner, last_run=rj(pf.EVERYDAY_RUN)))
     say("the tests, with their exact totals")
     for name, folder, cmd, total in tests():
         r = subprocess.run(cmd, cwd=f"{REPO}/{folder}", capture_output=True, text=True, timeout=1200, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
@@ -706,8 +719,8 @@ def claim_inhibit(found):
         gather()
         archive(pf.INHIBIT, f"{D}/inhibit")
         os.rename(pf.INHIBIT, pf.INHIBIT + CLAIMED)
-        got = [line.split(" ", 1)[1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()]
-        late = pf.late_inhibits()  # written without the lock while the inhibit was still there, so not an inhibit by itself
+        got = [line.split(" ", 1)[-1] for line in rd(pf.INHIBIT + CLAIMED).splitlines()]
+        late = pf.inhibits()  # written without the lock since gather() looked
     if got != found or late:  # all of it stays in force
         reinstate(D)
         raise Stop(f"a reason was added during the review: {got}")
@@ -715,13 +728,17 @@ def claim_inhibit(found):
 
 def gather(*taken):
     """Under the writers' lock: everything in force and in the files `taken` in the one inhibit file, by one replacement or not at all. The single files go
-    only once it is seen there. Who writes without the lock adds a file and replaces none (pf.set_inhibit), so nothing is lost to this."""
-    late, lines = pf.late_inhibits(), in_force(*taken)
-    if lines:
-        pf.write_sync(pf.INHIBIT, "\n".join(lines) + "\n")
-        need(rd(pf.INHIBIT).splitlines() == lines, f"not all reasons are in force: {lines}")
-    for f in late:
-        os.remove(f)
+    only once it is seen there. Who writes without the lock adds a file and replaces none (pf.set_inhibit), so nothing is lost to this. One look at the
+    folder: exactly the files that were read go."""
+    files = pf.inhibits()
+    lines = merged([*files, *(f for f in taken if os.path.exists(f))])
+    if not lines:
+        return  # an inhibit without a reason stays as it is
+    pf.write_sync(pf.INHIBIT, "\n".join(lines) + "\n")
+    need(rd(pf.INHIBIT).splitlines() == lines, f"not all reasons are in force: {lines}")
+    for f in files:
+        if f != pf.INHIBIT:
+            os.remove(f)
 
 
 def reinstate(of):
@@ -729,6 +746,8 @@ def reinstate(of):
     well: the claim may be gone already."""
     with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
         gather(pf.INHIBIT + CLAIMED, f"{of}/inhibit")
+        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED):  # one without a reason blocks as well
+            os.rename(pf.INHIBIT + CLAIMED, pf.INHIBIT)
         pf.remove(pf.INHIBIT + CLAIMED)
 
 
@@ -957,6 +976,7 @@ def on(_):
     want, policy = everyday()
     sound(False)
     account()
+    unsettled()
     before, came = get("control"), get("last-end")
     released()
     qualified()
@@ -1003,10 +1023,10 @@ def account(stopped=False):
         put("last-end", {"kind": "stop", "controller": c["controller"]})
         return
     need(rec.get("end") == pf.EXIT_YIELD, f"the curve ended between two steps: {rec.get('reason')}")
-    loads = [x for x in (rj(f"{d}/attempted.json") for n, _, d in history() if n.startswith("load")) if x and (x["controller"], x["nonce"]) == (c["controller"], c["nonce"])]
-    ran = load_ran(loads[-1], "between") if loads else None
-    settle_yield(c, "between", c["mono"])
-    belongs(rec, ran, under_load(rec["last"]["obs_mono"], ran, rec.get("load")))
+    loads = [d for x, d in ((rj(f"{d}/attempted.json"), d) for n, _, d in history() if n.startswith("load")) if x and (x["controller"], x["nonce"]) == (c["controller"], c["nonce"])]
+    ran = ran_of(loads[-1], "between") if loads else None
+    settle_yield(c, "between", c["mono"], tried=loads[-1] if loads else None)
+    belongs(rec, ran, not halted(c) and under_load(rec["last"]["obs_mono"], ran, rec.get("load")))
 
 
 def running():
@@ -1180,7 +1200,7 @@ def trigger(rec, recs, c):
     if t is None or at is None or not recs or last.get("cycle_seq") != recs[-1]["seq"] + 1 or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
         return None
 
-    def held(limit, seconds, when, more=lambda r: True):
+    def held(limit, seconds, when, more=lambda r: True, least=1):
         """`when`: the time by which the controller's own timer of this rule runs."""
         run = []
         for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:
@@ -1189,13 +1209,13 @@ def trigger(rec, recs, c):
                 break
             run.append(r)
         span = run[0][when] - run[-1][when] if run else 0
-        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds else None
+        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds and len(run) >= least else None
 
     def says(pattern):
         m = re.fullmatch(pattern, reason)
         return m is not None and int(m[1]) == round(t)
-    if says(r"critical (\d+)C") and t >= 95:
-        return f"one valid reading of {t} C"
+    if says(r"critical (\d+)C"):
+        return held(95, 0, "temp_mono", least=2)
     if says(r"(\d+)C >= hot_c: full speed"):
         return held(80, 10, "obs_mono")
     if says(r"(\d+)C: at or above thermal_high_c for 30 s in the top state"):
@@ -1207,9 +1227,9 @@ def trigger(rec, recs, c):
     return None
 
 
-def settle_yield(c, name, since, ran=None):
+def settle_yield(c, name, since, ran=None, tried=None):
     """A yield, every part of it verified: the reason measured, its own and the hook's recovery, 30 s, stock power, no inhibit, no restart. `ran`: of a
-    load, the controller's last cycle before it, and load_outcome(). Returns the controller's own record, and whether it was decided under that load."""
+    load, the controller's last cycle before it, and load_outcome(). `tried`: the folder of the load that it may belong to. Returns the controller's own record, and whether it was decided under that load."""
     rec = end_of(c["controller"], name, pf.EXIT_YIELD)
     need(rec["nonce"] == c["nonce"], "the yield is not of this start")
     full_again(since)
@@ -1236,18 +1256,35 @@ def settle_yield(c, name, since, ran=None):
     now = show(CTL, "ActiveState", "InvocationID")
     need(now["ActiveState"] != "active" and now["InvocationID"] in ("", c["controller"]), f"control came back by itself: {now}")
     put("last-end", {"kind": "yield", "controller": c["controller"]})
-    put("yields", {"list": (get("yields") or {"list": []})["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "under_load": under, "returned": None}]})
+    put("yields", {"list": (get("yields") or {"list": []})["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "under_load": under, "returned": None,
+                                                                          "of": None, "at": rec["last"]["obs_mono"], "there": rec.get("load"), "tried": tried, "halted": halted(c)}]})
     say(f"yield: {rec['reason']}; {why}")
     return rec, under
 
 
 def belongs(rec, ran, under):
     """Whichever step finds a yield: one that was decided `under` the load `ran` belongs to it. One without a load, or after the load's end, was at idle; of
-    any other it is not known."""
-    if ran is None or not under and ran["end"] is not None and rec["last"]["obs_mono"] > ran["end"]:
-        raise Failed(f"yielded at idle, not under a load: {rec['reason']}")
-    if not under:
+    any other it is not known, and that stays with the yield (`of` None) until unsettled() finds the proof."""
+    idle = ran is None or not under and ran["end"] is not None and rec["last"]["obs_mono"] > ran["end"]
+    if not under and not idle:
         raise Incomplete(f"no proof that the yield was decided under the load: {ran}")
+    put("yields", {"list": [dict(y, of="idle" if idle else "load", under_load=not idle) if y["controller"] == rec["last"]["invocation"] else y for y in get("yields")["list"]]})
+    if idle:
+        raise Failed(f"yielded at idle, not under a load: {rec['reason']}")
+
+
+def ran_of(d, name):
+    """load_outcome() of the load that was tried in the folder `d`: as that step verified it, or, if it did not come to that, from the journal of now."""
+    return rj(f"{d}/ran.json") or load_ran(rj(f"{d}/attempted.json"), name)
+
+
+def unsettled():
+    """The yields of which it is not known whether they were under a load, tried once more."""
+    for y in (get("yields") or {"list": []})["list"]:
+        if y["of"] is None:
+            need(y["tried"], f"a yield without a class: {y}")
+            ran = ran_of(y["tried"], "again")
+            belongs({"reason": y["reason"], "last": {"invocation": y["controller"], "obs_mono": y["at"]}}, ran, not y["halted"] and under_load(y["at"], ran, y["there"]))
 
 
 def halted(c):
@@ -1309,9 +1346,6 @@ def load(a):
     need(pf.loads_quiet(), "a load is still there")
     if pf.load_ok() != 0 or state()["temp"] > 65:
         raise Kept(f"NOT STARTED: not cool idle: {state()['temp']} C")
-    watts = [r["watts"] for r in watch_rows(pr.clock() - 60) if r["watts"] is not None]
-    if not watts or sum(watts) / len(watts) > QUIET_W:
-        raise Kept(f"NOT STARTED: the machine is busy: {watts and round(sum(watts) / len(watts))} W over the last minute; never more load on top of a guest's")
     unit = f"prox-fan-load@{n}.service"
     subprocess.run(["systemctl", "reset-failed", unit], capture_output=True)
     first = last_cycle(c)
@@ -1334,6 +1368,7 @@ def load(a):
         sleep(2)
     need(show(unit, "InvocationID")["InvocationID"] in ("", inv), "another load ran")
     ran = load_ran(tried, name)
+    keep("ran.json", ran)  # what a later step goes by: the journal may be gone by then
     how = ran["how"]
     need(wait(pf.loads_quiet, 10), "load processes are left")
     y = y or sound_or_yield(c)
@@ -1343,7 +1378,7 @@ def load(a):
     say(json.dumps(out))
     need(how not in ("fault", "refused"), f"load: {how}")
     if y is not None:
-        rec, under = settle_yield(c, name, t0, (first, ran))
+        rec, under = settle_yield(c, name, t0, (first, ran), tried=D)
         if halted(c):
             raise Incomplete("the watcher had asked for a stop as well: this end proves nothing")
         belongs(rec, ran, under)
@@ -1521,6 +1556,8 @@ def close(_):
     running_now = state()["on"]
     sound(bool(running_now))
     account()
+    with contextlib.suppress(Incomplete):  # then the session is INCOMPLETE below
+        unsettled()
     t0, c = pr.clock(), get("control")
     if c is not None:
         g = show(GUARD, "InvocationID", "ActiveState")
@@ -1536,7 +1573,7 @@ def close(_):
     done = {n: ([v for m, v, _ in history() if m == n] or [None])[-1] for n in ORDER}
     yields = (get("yields") or {"list": []})["list"]
     under_load = [y for y in yields if y["under_load"]]
-    whole = all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] for y in yields) and ack.endswith("its disarm")
+    whole = all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] and y["of"] == "load" for y in yields) and ack.endswith("its disarm")
     for k, v in done.items():
         say(f"  {k}: {v or 'not run'}")
     return ("the session is PASS in every part" if whole else "closed cleanly; the session as a whole is INCOMPLETE" + ("" if under_load else ": no yield under load was seen"),

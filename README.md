@@ -27,7 +27,7 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 fan                      current status (temperature, fan speed, curve, guard, power, any block)
 fan settings             the settings you can change, with their allowed range
 fan set NAME VALUE       change one setting, for example: fan set ema_tau_s 15
-fan set curve T:RPM ...  change the curve, for example: fan set curve 45:1200 60:2000 75:3200 85:4000
+fan curve T:RPM ...      your own everyday curve, for example: fan curve 45:3000 60:4017
 ```
 
 `watch fan` refreshes the status every 2 seconds. A change is checked by the controller's own validation before it
@@ -42,7 +42,7 @@ cannot change safety limits or calibration results. It never writes to the hardw
 - `FanCtrlOvrd` (BIOS full-speed override) stays Enabled whenever the controller is not running verified control.
 - The guard unit runs beside the controller and aborts to full speed on high temperature, fast rise, lost fan
   speed or stale readings. Any end of the controller runs a verified recovery.
-- An inhibit file stops every start until a person reviews it.
+- An inhibit file, or a reason beside it, stops every start until a person reviews it.
 
 ## Tests
 

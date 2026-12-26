@@ -272,9 +272,6 @@
  "if at - low >= 5: -> if at - low >= 9:": [
   "test_thermal_rule"
  ],
- "span >= seconds else -> True else": [
-  "test_trigger"
- ],
  "run[-1][when] - r[when] > 2.5 -> False": [
   "test_trigger"
  ],
@@ -613,9 +610,6 @@
  "cycle_dropped=log.get(\"dropped\"), -> cycle_dropped=0,": [
   "test_a_yield_counts_for_the_load_it_was_decided_under"
  ],
- "not halted(c) and under_load( -> under_load(": [
-  "test_a_yield_counts_for_the_load_it_was_decided_under"
- ],
  "set(load[\"workers\"]) <= set(there[\"by\"].get(load[\"unit\"], [])) -> len(load[\"workers\"]) <= len(there[\"by\"].get(load[\"unit\"], []))": [
   "test_decided_under_the_load"
  ],
@@ -678,9 +672,6 @@
  "            self.act.dispatch()  # before anything else is read for the log ->             pass": [
   "test_nothing_read_for_the_log_delays_a_stop"
  ],
- "+ pf.late_inhibits()) or None -> ) or None": [
-  "test_a_reason_written_without_the_lock_is_not_lost"
- ],
  "            self.energy_to = done ->             self.energy_to = ended": [
   "test_what_was_never_read_has_no_time"
  ],
@@ -702,15 +693,6 @@
  "            if not same:\n                pf.remove(PHASE()) ->             pass": [
   "test_the_short_way_back_only_from_the_demonstration"
  ],
- "ran is None or not under and ran[\"end\"] is not None and rec[\"last\"][\"obs_mono\"] > ran[\"end\"]: -> ran is None:": [
-  "test_a_yield_after_the_load_is_one_at_idle_for_the_load_step_too",
-  "test_every_end_of_a_curve_is_accounted_for",
-  "test_whose_yield_it_is"
- ],
- "    if not under:\n        raise Incomplete(f\"no proof ->     if False:\n        raise Incomplete(f\"no proof": [
-  "test_every_end_of_a_curve_is_accounted_for",
-  "test_whose_yield_it_is"
- ],
  "        belongs(rec, ran, under)\n        put( ->         put(": [
   "test_a_yield_after_the_load_is_one_at_idle_for_the_load_step_too"
  ],
@@ -725,19 +707,69 @@
  "and bool(load[\"workers\"]) and pf.is_num -> and pf.is_num": [
   "test_decided_under_the_load"
  ],
- "sum(watts) / len(watts) > QUIET_W: -> False:": [
-  "test_no_load_on_a_busy_machine"
+ "gather(pf.INHIBIT + CLAIMED, f\"{of}/inhibit\") -> gather()": [
+  "test_an_unfinished_review_puts_its_reasons_back"
+ ],
+ "return pf.why_blocked() if pf.blocked() else None -> return rd(pf.INHIBIT) if os.path.exists(pf.INHIBIT) else None": [
+  "test_an_interrupted_claim_and_a_reason_beside_it",
+  "test_a_reason_written_without_the_lock_is_not_lost"
+ ],
+ "or m[\"watts\"] > QUIET_W: -> or False:": [
+  "test_admission_by_the_clock_of_now"
  ],
  "if got != found or late: -> if got != found:": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
- "(pf.INHIBIT, *pf.late_inhibits(), *files) -> (pf.INHIBIT, *files)": [
+ "    files = pf.inhibits()\n    lines = ->     files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines =": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
- "    for f in late:\n        os.remove(f) ->     for f in pf.late_inhibits():\n        os.remove(f)": [
+ "    for f in files:\n        if f != pf.INHIBIT: ->     for f in pf.inhibits():\n        if f != pf.INHIBIT:": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
- "gather(pf.INHIBIT + CLAIMED, f\"{of}/inhibit\") -> gather()": [
-  "test_an_unfinished_review_puts_its_reasons_back"
+ "ran is None or not under and ran[\"end\"] is not None and rec[\"last\"][\"obs_mono\"] > ran[\"end\"]\n -> ran is None\n": [
+  "test_a_yield_after_the_load_is_one_at_idle_for_the_load_step_too",
+  "test_every_end_of_a_curve_is_accounted_for",
+  "test_whose_yield_it_is"
+ ],
+ "    if not under and not idle:\n        raise Incomplete(f\"no proof ->     if False:\n        raise Incomplete(f\"no proof": [
+  "test_every_end_of_a_curve_is_accounted_for",
+  "test_whose_yield_it_is"
+ ],
+ "    account()\n    unsettled()\n ->     account()\n": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "y[\"returned\"] and y[\"of\"] == \"load\" for -> y[\"returned\"] for": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "return rj(f\"{d}/ran.json\") or load_ran( -> return load_ran(": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "    keep(\"ran.json\", ran) ->     pass": [
+  "test_a_load_that_completed_leaves_what_a_later_step_goes_by"
+ ],
+ "0 <= now - m[\"to\"] <= LONGEST[\"energy\"] + 1 or -> False or": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "if self.parts and self.parts[-1][1] != began or done - began > self.GAP_S: -> if False:": [
+  "test_the_power_of_the_last_minute"
+ ],
+ "self.parts[-1][1] - self.parts[0][0] < self.SPAN_S: -> False:": [
+  "test_the_power_of_the_last_minute",
+  "test_what_was_never_read_has_no_time"
+ ],
+ "        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED): ->         if False:": [
+  "test_an_inhibit_without_a_reason_blocks_as_well"
+ ],
+ "under = not halted(c) and under_load( -> under = under_load(": [
+  "test_a_yield_counts_for_the_load_it_was_decided_under"
+ ],
+ "span >= seconds and -> True and": [
+  "test_trigger"
+ ],
+ "and len(run) >= least else -> else": [
+  "test_trigger"
+ ],
+ "run.get(\"confirmed\") is True and run.get(\"end\") in -> run.get(\"end\") in": [
+  "test_who_may_have_had_the_fan_last"
  ]
 }

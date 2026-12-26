@@ -1420,12 +1420,34 @@ class TestEveryday(FakeTime):
         with self.assertRaisesRegex(ValueError, "levels"):
             pf.validate(dict(pf.DEFAULTS, heat_yields=True))
 
-    def test_critical_heat_yields_at_once(self):
+    def test_the_curve_is_the_operators_but_never_slower_than_the_floor(self):
+        self.assertEqual(self.c0["curve"], [[45, 3000], [60, 4000]])
+        for curve in ([[45, 2200], [70, 4000]], [[45, 2200], [50, 3500], [60, 3700], [70, 4000]], [[30, 4000], [40, 4000]], [[40, 2200], [69, 4000]]):
+            c = pf.validate(dict(self.c0, curve=curve))
+            self.assertEqual((c["curve"], pf.everyday(c)), (curve, c))
+        for curve in ([[45, 2100], [70, 4000]], [[45, 2200], [71, 4000]], [[45, 2200], [70, 3990]], [[45, 2200], [55, 2800], [70, 4000]], [[50, 2200], [51, 4000]], [[45, 3000], [60, 3900]]):
+            with self.subTest(curve), self.assertRaisesRegex(ValueError, "must not be slower"):
+                pf.validate(dict(self.c0, curve=curve))
+        with self.assertRaisesRegex(ValueError, "calibrated levels"):
+            pf.validate(dict(self.c0, curve=[[45, 3000], [60, 4100]]))
+        self.assertEqual(pf.everyday(dict(self.c0, heat_yields=False, curve=[[45, 2200], [70, 4000]]))["curve"], self.c0["curve"])  # that of a test is not taken over
+
+    def test_critical_heat_yields_at_the_second_reading(self):
         c = self.begun()
-        self.hw.temp_c = 94
-        self.sec(c)
-        self.hw.temp_c = 95
+        for t in (95, 94, 100, 60, 95):  # one reading at a time is a spike
+            self.hw.temp_c = t
+            self.sec(c)
         self.ends(pf.Yield, "critical 95C", c)
+
+    def test_critical_readings_that_do_not_follow_each_other_do_not_count_together(self):
+        c = self.begun()
+        self.hw.temp_c = 96
+        self.sec(c)
+        self.hw.fail["temp"] = OSError("blip")
+        self.sec(c)
+        self.hw.fail.clear()
+        self.sec(c)
+        self.ends(pf.Yield, "critical 96C", c)
 
     def test_hot_for_ten_seconds_yields(self):
         c = self.begun()
@@ -1934,6 +1956,30 @@ class TestEveryday(FakeTime):
             self.assertEqual(self.run_to_the_end(96, kill=kill), pf.EXIT_YIELD)
         self.assertEqual((killed[0], pf.read_json(pf.EVERYDAY_RUN)["load"]), (False, {}))
 
+    def test_nothing_joins_the_collector_before_the_kill(self):
+        """Every wait for a thread is recorded from the moment the collector is in its blocked read."""
+        gate, inside, did, real, join = threading.Event(), threading.Event(), [], pf.read, threading.Thread.join
+        self.addCleanup(gate.set)
+
+        def read(path):
+            if path.endswith("cgroup.procs"):
+                inside.set()
+                gate.wait(20)
+                raise FileNotFoundError(path)
+            return real(path)
+
+        def joined(thread, timeout=None):
+            did.append("join")
+            return join(thread, timeout)
+
+        def kill(units):
+            if not did.count("kill"):
+                self.assertTrue(inside.wait(10))  # the collector is there, and hangs
+            did.append("kill")
+        with mock.patch.object(pf, "read", read), mock.patch.object(threading.Thread, "join", joined):
+            self.assertEqual(self.run_to_the_end(96, kill=kill), pf.EXIT_YIELD)
+        self.assertEqual((did[0], pf.read_json(pf.EVERYDAY_RUN)["load"]), ("kill", {}))
+
     def test_when_the_override_was_seen_on(self):
         """By the time at which that reading began."""
         def on():
@@ -2007,15 +2053,36 @@ class TestEverydayGuard(FakeTime):
         self.run_g(6)
         self.assertTrue(self.g.healthy)
 
+    def test_short_spikes_on_the_curve_ask_for_nothing(self):
+        self.curve()
+        for _ in range(20):
+            self.hw.temp_c = 98
+            self.run_g(3)
+            self.hw.temp_c = 60
+            self.run_g(7)
+            self.assertEqual((self.g.ask, self.g.heat_since, self.g.emergency), (False, None, None))
+        for t in (98, 60, 60, 60, 98, 60, 60, 60, 98, 60):  # one after the other, never 5 s cooler: that is heat
+            self.hw.temp_c = t
+            self.run_g()
+            self.assertFalse(self.g.ask)
+        self.run_g()
+        self.hw.temp_c = 98
+        self.run_g()
+        self.assertTrue(self.g.ask)
+        self.hw.temp_c = 60
+        self.run_g(6)
+        self.assertEqual((self.g.ask, self.g.heat_since), (False, None))
+
     def test_heat_on_the_curve_asks_for_a_yield_then_is_an_emergency(self):
         self.curve()
         self.hw.temp_c = 85
         self.run_g()
-        self.assertFalse(self.g.heat_n >= 2)  # one reading is not asked about
         t0 = self.clock.t
+        self.run_g(9)
+        self.assertFalse(self.g.ask)
         self.run_g()
-        self.assertTrue(self.g.heat_n >= 2)
-        self.run_g(28)
+        self.assertTrue(self.g.ask)  # 10 s
+        self.run_g(19)
         self.assertIsNone(self.g.emergency)
         self.run_g()
         self.assertIn("not answered by full speed", self.g.emergency)
@@ -2877,13 +2944,54 @@ class TestRecover(Base):
         self.assertTrue(lines[-1].endswith("first"))
 
     def test_a_reason_without_the_lock_replaces_nothing(self):
-        """It has a file of its own, which is the inhibit too if there is none."""
+        """It has a file of its own, which blocks as well."""
         with mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
             self.assertTrue(pf.set_inhibit("first"))
-            self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
             self.assertTrue(pf.set_inhibit("second"))
-        self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
-        self.assertEqual([pf.read(f).split(" ", 1)[1] for f in pf.late_inhibits()], ["first", "second"])
+        self.assertFalse(os.path.exists(pf.INHIBIT))
+        self.assertEqual([pf.read(f).split(" ", 1)[1] for f in pf.inhibits()], ["first", "second"])
+
+    def test_what_blocks(self):
+        """The inhibit or a reason beside it, whatever is in them; also a folder that cannot be read."""
+        self.assertEqual((pf.blocked(), pf.why_blocked()), (False, ""))
+        late = pf.INHIBIT + ".late-1-1"
+        for f, data, why in ((pf.INHIBIT, b"", "no reason given"), (pf.INHIBIT, b" \n", "no reason given"), (late, b"T x\n", "T x"), (late, b"", "no reason given")):
+            with self.subTest(f=f, data=data):
+                with open(f, "wb") as h:
+                    h.write(data)
+                self.assertEqual((pf.blocked(), pf.why_blocked().strip()), (True, why))
+                with self.assertRaisesRegex(pf.Fault, "inhibit"):
+                    pf.guarded_write(self.hw, lambda: self.fail("written"))
+                with self.assertRaisesRegex(pf.Refuse, "inhibited"):
+                    pf._experiment_pre(self.hw, pf.validate(cfg()), IDENT)
+                self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), 0)
+                self.assertFalse(pf.blocked())
+        with open(pf.INHIBIT + ".late-1-1.2.ab.tmp", "w"):  # never finished
+            self.assertFalse(pf.blocked())
+        pf.set_inhibit("x")
+        with mock.patch.object(pf, "read", mock.Mock(side_effect=UnicodeDecodeError("utf-8", b"x", 0, 1, "no"))):
+            self.assertEqual((pf.blocked(), pf.why_blocked()), (True, "reason unreadable"))
+            self.assertTrue(pf.set_inhibit("y"))  # beside a history that cannot be read
+        self.assertEqual(len(pf.inhibits()), 2)
+        with mock.patch.object(os, "listdir", mock.Mock(side_effect=PermissionError("no"))):
+            self.assertTrue(pf.blocked())
+            self.assertIn("cannot look", pf.why_blocked())
+
+    def test_clearing_takes_only_what_it_showed(self):
+        pf.set_inhibit("first")
+        real = os.remove
+
+        def late(path):
+            if path == pf.INHIBIT:
+                with mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
+                    pf.set_inhibit("second")
+            real(path)
+        with mock.patch.object(os, "remove", late):
+            self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), 0)
+        self.assertTrue(pf.why_blocked().endswith(" second"))
+        with mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
+            self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), pf.EXIT_REFUSED)
+        self.assertTrue(pf.blocked())
 
     def test_a_history_that_cannot_be_written_loses_nothing(self):
         pf.set_inhibit("first")
@@ -2896,7 +3004,11 @@ class TestRecover(Base):
         with mock.patch.object(pf, "write_sync", full):
             self.assertTrue(pf.set_inhibit("second"))
         self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
-        self.assertTrue(pf.read(pf.late_inhibits()[0]).endswith(" second"))
+        self.assertTrue(pf.read(pf.inhibits()[1]).endswith(" second"))
+        full_disk = lambda p, t: full(pf.INHIBIT, t)
+        with mock.patch.object(pf, "write_sync", full_disk):  # nothing can be written beside it: it blocks as it is
+            self.assertFalse(pf.set_inhibit("lost"))
+        self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
         pf.remove(pf.INHIBIT)
         with mock.patch.object(pf, "write_sync", lambda p, t: real(p, t) if p == pf.INHIBIT else full(pf.INHIBIT, t)), mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
             self.assertTrue(pf.set_inhibit("third"))  # no file of its own to be had: then the inhibit itself
