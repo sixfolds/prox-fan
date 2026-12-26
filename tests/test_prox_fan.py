@@ -2961,7 +2961,7 @@ class TestBoost(FakeTime):
         real, self.hw.ovr, self.hw.temp_c = pf.read_json, True, 50
         self.addCleanup(pf._stop_asked.clear)
         for cancel in (False, True):
-            for n in range(1, 7):
+            for n in range(1, 8):  # the first look is other_guard()'s, which asks for the settings only
                 with self.subTest(n, cancel=cancel):
                     pf._stop_asked.clear()
                     self.guard()
@@ -2977,7 +2977,7 @@ class TestBoost(FakeTime):
                         return real(path)
                     with mock.patch.object(pf, "read_json", read), self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
                         pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="GUARDINV")
-                    self.assertEqual((len(reads), self.hw.writes()), (n, []))
+                    self.assertEqual((len(reads), self.hw.writes()), (max(n, 2), []))
 
     def test_an_emergency_and_a_stop_during_a_return_end_the_run_as_a_fault(self):
         """Review 53, 422."""
