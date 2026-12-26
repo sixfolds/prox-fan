@@ -1016,5 +1016,8 @@
  ],
  "while len(self.kept) > 8: -> while False:": [
   "test_what_is_kept_for_a_name_has_an_end"
+ ],
+ "        if not enf.owed:  # else a later one holds it, and its file\n            settled(enf)\n -> ": [
+  "test_the_reserve_leaves_no_duty_behind"
  ]
 }

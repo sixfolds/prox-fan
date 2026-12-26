@@ -1964,7 +1964,7 @@ class TestEveryday(FakeTime):
             c.start()
         with self.assertRaisesRegex(pf.Refuse, "another configuration"):
             pf._experiment_pre(self.hw, cfg(require_guard=False), IDENT)
-        with mock.patch.object(pf, "other_guard", lambda c: False), self.assertRaisesRegex(pf.Refuse, "not running healthy"):
+        with mock.patch.object(pf, "other_guard", lambda *a: False), self.assertRaisesRegex(pf.Refuse, "not running healthy"):
             c = pf.Controller(self.hw, cfg(require_guard=True), IDENT)  # and again under the lock
             c.start()
         self.guard(everyday=False, policy="any other test configuration")
@@ -2438,7 +2438,7 @@ class TestAlways(FakeTime):
                             return dict(real(path), **v) if v else v
                         return real(path)
                     kw = {"again": lambda: self.fail("asked"), "guard": "GUARDINV"} if back else {}
-                    with mock.patch.multiple(pf, read_json=once, other_guard=lambda c: False), self.assertRaisesRegex(pf.Refuse if kind is pf.Refuse else pf.Fault, why) as cm:
+                    with mock.patch.multiple(pf, read_json=once, other_guard=lambda *a: False), self.assertRaisesRegex(pf.Refuse if kind is pf.Refuse else pf.Fault, why) as cm:
                         pf.Controller(self.hw, dict(self.c0), IDENT).start(**kw)
                     self.assertEqual((type(cm.exception), first, self.hw.writes(), os.path.exists(pf.RESUME_AUTH)), (kind, [], [], True))
 
@@ -2957,11 +2957,11 @@ class TestBoost(FakeTime):
         self.assertEqual(self.hw.writes(), [])
 
     def test_an_emergency_of_the_guard_during_a_return_is_a_fault(self):
-        """Review 53, 422: whichever look sees it first, and whatever was asked for meanwhile."""
+        """Reviews 53 and 54, 422 and 423: whichever look sees it first, by that one alone, and whatever was asked for meanwhile."""
         real, self.hw.ovr, self.hw.temp_c = pf.read_json, True, 50
         self.addCleanup(pf._stop_asked.clear)
         for cancel in (False, True):
-            for n in range(1, 8):  # the first look is other_guard()'s, which asks for the settings only
+            for n in range(1, 8):  # the first look is other_guard()'s
                 with self.subTest(n, cancel=cancel):
                     pf._stop_asked.clear()
                     self.guard()
@@ -2974,10 +2974,12 @@ class TestBoost(FakeTime):
                                 self.guard(emergency="x", healthy=False)
                                 if cancel:
                                     pf._stop_asked.append(True)
+                            elif len(reads) > n:
+                                raise OSError("x")
                         return real(path)
                     with mock.patch.object(pf, "read_json", read), self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
                         pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="GUARDINV")
-                    self.assertEqual((len(reads), self.hw.writes()), (max(n, 2), []))
+                    self.assertEqual((len(reads), self.hw.writes()), (n, []))
 
     def test_an_emergency_and_a_stop_during_a_return_end_the_run_as_a_fault(self):
         """Review 53, 422."""

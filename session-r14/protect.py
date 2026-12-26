@@ -1373,7 +1373,7 @@ def watch():
 
 
 def settled(enf):
-    """The permanent watcher or its stop hook ends and owes nothing: what a late write left of a duty that it answered is no duty of the next one."""
+    """The permanent watcher, its reserve or its stop hook ends and owes nothing: what a late write left of a duty that it answered is no duty of the next one."""
     if not ATTENDED:
         enf.gone.update(enf.seen)
         end = clock() + 5
@@ -1491,6 +1491,8 @@ def post(name, limit=150, crew=None, left=()):
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
     if not hook:
+        if not enf.owed:  # else a later one holds it, and its file
+            settled(enf)
         return 0
     if not ATTENDED and (enf.owed or enf.looked is None):  # or it could not see what is: after a stop nobody else starts it again; refused while the machine goes down
         pf.systemctl("start", "--no-block", "prox-fan-watch.service")

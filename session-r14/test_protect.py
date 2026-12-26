@@ -1706,6 +1706,41 @@ class PostTest(Base):
         self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
         self.assertTrue(self.did[-1] - t >= 200 and max(b - a for a, b in zip(self.did, self.did[1:])) <= 3.5, self.did)
 
+    def test_the_reserve_leaves_no_duty_behind(self):
+        """Review 54, 421: its publication came through after the hook had cleaned up, and its last removals are still on their way when nothing is owed any more."""
+        t, jobs, made, going, real = self.clock(), [], [], [], pr.settled
+        d = {"kind": "full", "name": "end", "since": t - 24, "by": t + 6, "why": "x", "of": None, "file": pr.duty_file("full", "end", t - 24)}
+
+        def crew(zones_):
+            c = FakeCrew()
+            now = c.send
+
+            def send(key, fn, *a, **k):
+                if getattr(fn, "__name__", "") != "_write":
+                    return now(key, fn, *a, **k)
+                jobs.append((fn, a))
+                c.busy[key] = len(jobs)
+                return True
+            c.send = send
+            made.append(c)
+            return c
+
+        def each():
+            for job in [j for j in jobs if going or j[1][1] is not pr.pf.remove]:
+                job[0](*job[1])
+                jobs.remove(job)
+            made[0].busy[("record",)] = len(jobs)
+            seen.append(os.path.exists(d["file"]))
+        self.each, self.rpm, seen = each, 5600, []
+        with mock.patch.multiple(pr, Crew=crew, settled=lambda enf: going.append(1) or real(enf)):
+            self.assertEqual(self.reserve(owed=[d]), 0)
+        self.assertEqual((seen[0], jobs, os.listdir(pr.RUN + "/duty"), self.did), (True, [], [], []))
+        self.clock.t = t + 40
+        later = pr.Enforcer("watcher", collections.deque(), collections.deque(), FakeCapper())
+        for _ in range(3):
+            later.step()
+        self.assertEqual((later.left, later.capper.calls), ([], []))
+
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):
             self.reserve()

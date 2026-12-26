@@ -331,7 +331,8 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "                self.gone.add(d[\"file\"])\n", ""),
  (P, "while enf.capper.crew.busy.get((\"record\",), 0) > 0 and", "while False and"),
  (P, "if ATTENDED or None in (d.get(\"of\") or {}).values():", "if ATTENDED:"),
- (P, "while len(self.kept) > 8:", "while False:")]
+ (P, "while len(self.kept) > 8:", "while False:"),
+ (P, "        if not enf.owed:  # else a later one holds it, and its file\n            settled(enf)\n", "")]
 
 RUNNER = """
 import io, json, sys, unittest

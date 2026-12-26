@@ -1323,13 +1323,16 @@ def guard_down():
     return a is not None and a.stdout.strip() in ("inactive", "failed")
 
 
-def other_guard(cfg):
+def other_guard(cfg, back=None):
     """A guard that may be of another mode or everyday configuration: it would not know this control, whether or not `cfg` requires a
-    guard. One that runs, or may run, must show by a fresh record of its own that it is not."""
+    guard. One that runs, or may run, must show by a fresh record of its own that it is not. `back`: the guard that a return expects; an emergency of
+    that one is a fault by this look alone (423)."""
     if guard_down():
         return False
     try:
         inv, g = unit_invocation("prox-fan-guard.service"), read_guard()
+        if back is not None and inv == back == g["invocation"] and g.get("emergency"):
+            raise Fault(f"guard emergency: {g['emergency']}")
         return not (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return True
@@ -1443,7 +1446,7 @@ class Controller:
             raise Refuse(f"inhibited: {why_blocked()}")
         if again is None and unfinished():
             raise Refuse(f"{'; '.join(unfinished())}; review, then `prox-fan clear-inhibit`")
-        if other_guard(c):
+        if other_guard(c, guard):
             raise Refuse("a prox-fan-guard of another configuration may be running")
         checked_at, ginv = clock(), None
         if c["require_guard"]:

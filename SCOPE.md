@@ -224,7 +224,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 53:** no duty is ever withdrawn, which replaces the withdrawal above: an end that turns out to be the one owed for before is one more proof of it, by its own
      deadline, and the full speed that was established goes on being watched meanwhile (420). In permanent use a duty that was answered leaves no file, whatever was still on its way to
      the disk (421); the last eight answers whose start is not known yet are kept in memory, and the journal says the name, the duty and its answer when it is known (408). An emergency of
-     the guard at any look during a return is a fault, whatever else refuses or was asked for (422).
+     the guard at any look during a return is a fault, by that look alone, whatever else refuses or was asked for (422, 423). The reserve that owes nothing any more
+     clears up like the watcher and the hook before it ends (421, review 54).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
