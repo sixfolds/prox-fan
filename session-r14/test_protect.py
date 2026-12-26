@@ -949,63 +949,52 @@ class EnforcerTest(Base):
                 self.assertEqual(pr.rj(pr.duty_file("full", by, t)), {"kind": "full", "name": by, "since": t, "by": t + 30, "why": "why", "of": whole})
         self.assertEqual(len(os.listdir(pr.RUN + "/duty")), 2)
 
-    def test_a_write_that_comes_after_the_answer_leaves_nothing(self):
-        """Reviews 53 and 55, 421 and 424: in permanent use, whatever was still on its way to the disk: not begun, prepared, or about to get its name; and also at the retirement."""
-        jobs, link, t, removal = [], os.link, self.clock(), []
-        self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
-
-        def answered():
-            e._met(e.left[0], "by itself", False)
-            fn, a = jobs.pop()
-            return fn, a
-
-        def linking(*a):  # the removal, in another thread, has to wait for it
-            fn, args = answered()
-            removal.append(threading.Thread(target=fn, args=args, daemon=True))
-            removal[0].start()
-            removal[0].join(0.3)
-            link(*a)
-
-        def nap(s):
-            fn, a = jobs.pop()
-            fn(*a)
-            self.capper.crew.busy = {}
+    def test_a_file_that_comes_back_is_removed_again(self):
+        """Reviews 53 to 56, 421, 424 and 429: a late write or a removal that failed, in permanent use; and at every end what is answered, and only that."""
+        t, late = self.clock(), lambda: pr.owe("full", "x", t, 30, "why")
         with mock.patch.object(pr, "ATTENDED", False):
-            for by in ("owe", "publish", "name"):
-                for when in ("before", "prepared", "linking"):
-                    with self.subTest(by, when=when):
-                        jobs.clear()
-                        removal.clear()
-                        e = pr.Enforcer("test", self.fan, self.temp, self.capper)
-                        e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": None})
-                        if by == "publish":
-                            e.publish()
-                        elif by == "name":
-                            e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": 1})
-                        if when == "before":
-                            fn, a = answered()
-                            fn(*a)
-                            for fn, a in jobs:
-                                fn(*a)
-                        elif when == "prepared":
-                            def meanwhile():
-                                fn, a = answered()
-                                fn(*a)
-                            with self.stages(meanwhile):
-                                jobs[0][0](*jobs[0][1])
-                        else:
-                            with mock.patch.object(os, "link", linking):
-                                jobs[0][0](*jobs[0][1])
-                            for x in removal:
-                                x.join(10)
-                        self.assertEqual((os.listdir(pr.RUN + "/duty"), e.left), ([], []))
-            jobs.clear()
-            e = pr.Enforcer("test", self.fan, self.temp, self.capper)
-            e.owe("full", "last", t, 30, "why")
-            self.capper.crew.busy = {("record",): 1}
-            with mock.patch.object(pr, "sleep", nap):
-                pr.settled(e)
-            self.assertEqual((jobs, os.listdir(pr.RUN + "/duty")), ([], []))
+            self.e.owe("full", "x", t, 30, "why")
+            self.run_for(4)
+            self.assertEqual((self.e.left, os.listdir(pr.RUN + "/duty")), ([], []))
+            late()
+            self.run_for(2)
+            self.assertEqual((self.e.left, os.listdir(pr.RUN + "/duty"), self.capper.calls), ([], [], []))
+            late()
+            self.e.owe("full", "y", self.clock(), 30, "why")
+            pr.settled(self.e)
+            self.assertEqual([d["name"] for d in pr.duties()], ["y"])
+
+    def test_who_takes_over_has_time_for_readings_of_its_own(self):
+        """Review 56, 424, 428 and 429: in permanent use, for cooling, and by no more than that."""
+        for attended, kind, rpm, late in ((False, "full", 5600, None), (False, "full", 3000, 1 + pr.TAKEN_S), (False, "heat", 3000, 1 + pr.TAKEN_S), (False, "power", 5600, 1), (True, "full", 3000, 1)):
+            for how in ("file", "copy"):
+                with self.subTest(attended=attended, kind=kind, rpm=rpm, how=how), mock.patch.object(pr, "ATTENDED", attended):
+                    self.setUp()
+                    t = self.clock()
+                    if how == "file":
+                        pr.owe(kind, "x", t - 40, 30, "why")
+                    self.clock.t += 1
+                    if how == "copy":
+                        self.e.adopt([{"kind": kind, "name": "x", "since": t - 40, "by": t - 10, "why": "why", "of": None, "file": pr.duty_file(kind, "x", t - 40)}])
+                    self.clock.t -= 1
+                    self.run_for(20, rpm=rpm, temp=95.0)
+                    self.assertEqual([x - t for x in self.capper.calls[:1]], [] if late is None else [late])
+                    if late is None:
+                        self.assertEqual(self.e.left, [])
+
+    def test_a_damaged_duty_holds_up_no_other(self):
+        """Review 56, 430: it parses, but is none."""
+        t = self.clock()
+        good = {"kind": "full", "name": "x", "since": t, "by": t + 30, "why": "w", "of": None}
+        for bad in ({"since": 100, "by": 130}, [1], dict(good, kind="x"), dict(good, kind=[]), dict(good, name=None), dict(good, why=3), dict(good, of=5), dict(good, by="1"), dict(good, by=10 ** 400), dict(good, by=t - 1)):
+            with self.subTest(str(bad)[:60]):
+                self.setUp()
+                self.capper.works = False
+                pr.pf.write_json_atomic(pr.RUN + "/duty/000000000001-full-bad.json", bad)
+                pr.owe("full", "late", self.clock() - 40, 30, "why")
+                self.run_for(3, rpm=3000)
+                self.assertEqual(([d["kind"] for d in self.e.left], len(self.capper.calls)), (["power", "full"], 3))
+        self.assertEqual(pr.sound(good, "f"), dict(good, file="f"))
 
     def test_a_duty_that_another_process_answers_while_it_is_read(self):
         """Review 55, 425: it is gone between the look at the folder and at the file, and that is no emergency in permanent use. In a session no file goes away."""
@@ -1669,10 +1658,10 @@ class PostTest(Base):
             self.addCleanup(m.stop)
         self.bad = []
 
-    def reserve(self, dies=lambda: None, owed=()):
+    def reserve(self, dies=lambda: None, owed=(), judged=None):
         """The watcher tells it what is `owed`, and is cut off in the middle of the next line."""
         def lines():
-            yield json.dumps({"at": self.clock(), "owed": owed}).encode() + b"\n"
+            yield json.dumps({"at": self.clock(), "judged": judged, "owed": owed}).encode() + b"\n"
             dies()
             yield b'{"at": 1, "owed": ['
         with mock.patch.object(pr.sys, "stdin", mock.Mock(buffer=lines())):
@@ -1741,50 +1730,47 @@ class PostTest(Base):
         with mock.patch.multiple(pr, Crew=crew, rj=hangs, soon=lambda *a: self.fail("it waited")):
             self.assertEqual(self.reserve(owed=[d]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
-        self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
+        self.assertTrue(self.did and pr.TAKEN_S <= self.did[0] - t <= pr.TAKEN_S + 1, self.did)
         self.assertTrue(self.did[-1] - t >= 200 and max(b - a for a, b in zip(self.did, self.did[1:])) <= 3.5, self.did)
 
     def test_the_reserve_leaves_no_duty_behind(self):
-        """Reviews 54 and 55, 421 and 424: its publication came through after the hook had cleaned up, and its last removals are still on their way when nothing is owed any more. A new
-        watcher that looks meanwhile, after the deadline, finds nothing either."""
-        t, jobs, made, going, real = self.clock(), [], [], [], pr.settled
+        """Reviews 54 to 56, 421, 424 and 429: it published it, and no worker could remove it again."""
+        t, seen = self.clock(), []
         d = {"kind": "full", "name": "end", "since": t - 24, "by": t + 6, "why": "x", "of": None, "file": pr.duty_file("full", "end", t - 24)}
 
         def crew(zones_):
             c = FakeCrew()
             now = c.send
-
-            def send(key, fn, *a, **k):
-                if getattr(fn, "__name__", "") not in ("create", "drop"):
-                    return now(key, fn, *a, **k)
-                jobs.append((fn, a))
-                c.busy[key] = len(jobs)
-                return True
-            c.send = send
-            made.append(c)
+            c.send = lambda key, fn, *a, **k: fn is not pr.pf.remove and now(key, fn, *a, **k)
             return c
-
-        def later():
-            e = pr.Enforcer("watcher", collections.deque(), collections.deque(), FakeCapper())
-            self.clock.t += 40
-            for _ in range(3):
-                e.step()
-            self.clock.t -= 40
-            return e.left, e.capper.calls
-
-        def each():
-            if going and not looks:
-                looks.append(later())
-            for job in [j for j in jobs if going or j[0].__name__ == "create"]:
-                job[0](*job[1])
-                jobs.remove(job)
-            made[0].busy[("record",)] = len(jobs)
-            seen.append(os.path.exists(d["file"]))
-        self.each, self.rpm, seen, looks = each, 5600, [], []
-        with mock.patch.multiple(pr, Crew=crew, settled=lambda enf: going.append(1) or real(enf)):
+        self.each, self.rpm = lambda: seen.append(os.path.exists(d["file"])), 5600
+        with mock.patch.object(pr, "Crew", crew):
             self.assertEqual(self.reserve(owed=[d]), 0)
-        self.assertEqual((seen[0], jobs, os.listdir(pr.RUN + "/duty"), self.did), (True, [], [], []))
-        self.assertEqual((looks, later()), ([([], [])], ([], [])))
+        self.assertEqual((seen[0], os.listdir(pr.RUN + "/duty"), self.did), (True, [], []))
+
+    def test_what_the_watcher_saw_last_and_told_nobody(self):
+        """Review 56, 427: its end counts from its last complete round of judgement, for the reserve and for the hook; but there is always time for readings."""
+        for ago, by in ((5, 25), (40, 6), (None, 30)):
+            for hook in (False, True):
+                with self.subTest(ago, hook=hook):
+                    self.setUp()
+                    t = self.clock()
+                    judged = None if ago is None else t - ago
+                    self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
+                    if hook:
+                        pr.pf.write_json_atomic(pr.RUN + "/watch.hb", {"invocation": INV, "mono": t, "judged": judged})
+                    pr.post("watch") if hook else self.reserve(judged=judged)
+                    first = next(x for x in self.did if not isinstance(x, str)) - t
+                    self.assertTrue(by <= first <= by + 1, first)
+
+    def test_damage_in_the_pipe(self):
+        """Review 56, 430."""
+        t = self.clock()
+        d = {"kind": "full", "name": "start", "since": t - 1, "by": t + 29, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 1)}
+        none, self.rpm = pr.RUN + "/duty/unreadable.json", 5600
+        dies = lambda: self.assertEqual(pr.rj(pr.RUN + "/reserve.json")["owed"], [none, none, none, d["file"]])
+        self.assertEqual(self.reserve(dies, ["x", {"since": 1, "by": 2}, dict(d, file="/etc/x.json"), d]), 0)
+        self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
 
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):
@@ -1925,7 +1911,7 @@ class MonitorTest(Base):
             self.assertTrue(6 <= len(said) <= 12, len(said))  # not every second into the journal
             self.assertEqual((self.acts, stops, w.enf.left, os.listdir(pr.RUN + "/duty")), ([], [], [], []))
             hb = pr.rj(pr.RUN + "/watch.hb")
-            self.assertEqual((hb["owed"], hb["writers"], hb["aborting"], hb["stock"], hb["mono"]), (0, 0, False, False, self.clock()))
+            self.assertEqual((hb["owed"], hb["writers"], hb["aborting"], hb["stock"], hb["mono"], hb["judged"]), (0, 0, False, False, self.clock(), self.clock()))
             self.pwr = "stock"
             self.run_all(3, watch)
             hb = pr.rj(pr.RUN + "/watch.hb")
@@ -1970,7 +1956,7 @@ class MonitorTest(Base):
             self.fan = 3000
             self.run_all(3, watch)
             (d,) = w.enf.left
-            self.assertEqual((pr.duties(), d["name"], Helper.told["owed"], there()), ([], "start", [d], True))
+            self.assertEqual((pr.duties(), d["name"], Helper.told["owed"], Helper.told["judged"], there()), ([], "start", [d], self.clock() - 1, True))
             Helper.silent = True
             w.enf.owe("full", "x", self.clock(), 30, "why")
             self.run_all(1, watch)

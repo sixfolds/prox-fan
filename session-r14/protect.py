@@ -66,6 +66,7 @@ UNITS = [CTL, GUARD, "prox-fan-probe.service", "prox-fan-calibrate.service", *LO
 ON = ("active", "activating", "reloading")
 FULL_RPM, CAP_W, HOT_C, ANSWER_S = 4500, 30, 90, 30
 RETIRE_S = 25  # an acknowledged retirement asked for longer ago is refused
+TAKEN_S = 6  # the least time for a duty that another process owed
 BEAT_S, ATTEND_S, VM_S, HOST_S, MOVING_S = 6, 15, 25, 10, 20  # longest silence of a process, of the attendance, of VM 100, of the host's figures; longest power restoration
 MIN_FREE_KB, MAX_PRESSURE = 2 * 1024 * 1024, 20.0  # host memory; share of 10 s in which a thread of VM 100 waited for a CPU
 ATTENDED = True  # False: the permanent watcher
@@ -380,15 +381,12 @@ def duty_file(kind, name, since):
     return f"{RUN}/duty/{int(since * 1000):012d}-{kind}-{name}.json"
 
 
-def create(path, obj, over=False, gate=None, gone=()):
-    """A new record, whole or not at all, and never over one that is there: that may be a later version, which came while this one waited for the disk (416). `over`: this is the
-    later version. Under `gate` nothing in `gone` gets its file, however long ago this was prepared (421, 424)."""
+def create(path, obj):
+    """A new record, whole or not at all, and never over one that is there: that may be a later version, which came while this one waited for the disk (416)."""
     tmp = f"{path}.{os.urandom(8).hex()}.new"
     try:
         pf.write_json_atomic(tmp, obj)
-        with gate or threading.Lock():
-            if path not in gone:
-                (os.replace if over else os.link)(tmp, path)
+        os.link(tmp, path)
     except FileExistsError:
         pass
     finally:
@@ -398,6 +396,17 @@ def create(path, obj, over=False, gate=None, gone=()):
 def owe(kind, name, since, within, why, of=None):
     """Leave a duty for the protecting processes: each takes it over and answers it itself. `of`: the start of the curve whose end it is."""
     create(duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of})
+
+
+def sound(d, f):
+    """A duty that comes from outside, with everything that is used of one; anything else is one that cannot be read, and due now (430)."""
+    try:
+        if (d["kind"] in ("full", "heat", "power") and isinstance(d["name"], str) and isinstance(d["why"], str) and (d.get("of") is None or isinstance(d["of"], dict))
+                and pf.is_num(d["since"]) and pf.is_num(d["by"]) and d["since"] <= d["by"]):
+            return dict({k: d.get(k) for k in ("kind", "name", "since", "by", "why", "of")}, file=f)
+    except (*ERR, AttributeError, OverflowError):
+        pass
+    return {"kind": "power", "name": "unreadable", "since": 0.0, "by": 0.0, "why": f, "file": f}
 
 
 def duties():
@@ -413,9 +422,23 @@ def duties():
                 d = None
             except ERR:
                 d = None
-            out.append(dict(d, file=f) if isinstance(d, dict) and pf.is_num(d.get("by")) and pf.is_num(d.get("since"))
-                       else {"kind": "power", "name": "unreadable", "since": 0.0, "by": 0.0, "why": f, "file": f})
+            out.append(sound(d, f))
     return out
+
+
+def told_duties(owed):
+    """Those that the watcher told its reserve."""
+    out = []
+    for d in owed:
+        f = d.get("file") if isinstance(d, dict) else None
+        good = isinstance(f, str) and os.path.dirname(f) == f"{RUN}/duty"
+        out.append(sound(d if good else None, f if good else f"{RUN}/duty/unreadable.json"))
+    return out
+
+
+def due(d):
+    """When this process enforces it."""
+    return max(d["by"], d.get("grace", 0))
 
 
 def met(f):
@@ -602,7 +625,8 @@ class Enforcer:
         self.proof, self.cooler, self.beat, self.lock = Proof(), Cooler(), clock(), threading.Lock()
         self.owed, self.seen = {}, set()
         self.kept = {}                      # the duties that were answered, for a name that comes later: all of a session, else the last eight without one (408)
-        self.gone, self.gate = set(), threading.Lock()  # those that need no file any more; held by whoever gives a duty its file or takes it away, never by the deadlines
+        self.gone = set()                   # those that need no file any more
+        self.judged = None                  # when the last complete round of judgement of this process began
         self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
@@ -615,7 +639,7 @@ class Enforcer:
     def owing(self, kind):
         return any(d["kind"] == kind for d in self.left)
 
-    def owe(self, kind, name, since, within, why, of=None):
+    def owe(self, kind, name, since, within, why, of=None, taken=False):
         """First here, then on disk for the others. An unanswered duty of the same kind and name, and of the same start of the curve, keeps its earlier deadline."""
         f, d = duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of}
         with self.lock:
@@ -623,34 +647,30 @@ class Enforcer:
             if mine is not None and mine.get("of") != of:  # whose end it is came to light later: the same duty, by the same deadline, answered or not (408)
                 mine["of"] = of
                 log(f"NAMED {os.path.basename(f)}, since {mine['since']:.1f}, by {mine['by']:.1f}, answer {mine.get('answer')}: {json.dumps(of)}")
-                self._record(dict(mine, file=f), over=True)
+                if f not in self.gone:
+                    self._record(dict(mine, file=f), pf.write_json_atomic)
             if f in self.seen or any((x["kind"], x["name"], x.get("of")) == (kind, name, of) and x["by"] <= d["by"] for x in self.owed.values()):
                 return
             self.seen.add(f)
-            self.owed[f] = dict(d, file=f)
+            self.owed[f] = self._taken(dict(d, file=f)) if taken else dict(d, file=f)
         log(f"OWED {kind} by {d['by']:.1f}: {why}")
         self._record(dict(d, file=f))
         self.copied()
 
-    def _record(self, d, over=False):
-        """The file of this duty, by a worker, which may be held up for any time."""
-        self.capper.crew.send(("record",), create, d["file"], {k: v for k, v in d.items() if k not in ("file", "answer")}, over, self.gate, self.gone)
+    def _record(self, d, fn=None):
+        """The file of this duty, by a worker, which may be held up for any time. All files are best effort: who finds an old one has time to see that it is answered."""
+        self.capper.crew.send(("record",), fn or create, d["file"], {k: v for k, v in d.items() if k not in ("file", "answer", "grace")})
 
-    def drop(self, files):
-        """The files of duties in `gone`: once this is done none of them comes back."""
-        held = self.gate.acquire(timeout=5)
-        try:
-            for f in files:
-                pf.remove(f)
-        finally:
-            if held:
-                self.gate.release()
+    @staticmethod
+    def _taken(d):
+        """Another process owed it. In permanent use there is always time for three readings of one's own: it may be answered already, and its file or its copy too old (424, 428, 429)."""
+        return d if ATTENDED or d["kind"] == "power" else dict(d, grace=clock() + TAKEN_S)
 
     def adopt(self, duties_):
         """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, from now on."""
         with self.lock:
             self.seen.update(d["file"] for d in duties_)
-            self.owed.update((d["file"], d) for d in duties_)
+            self.owed.update((d["file"], self._taken(d)) for d in duties_)
         for d in duties_:
             log(f"OWED {d['kind']} by {d['by']:.1f} (adopted): {d['why']}")
 
@@ -686,6 +706,9 @@ class Enforcer:
     def _take(self):
         self.capper.crew.send(("store",), self._look, most=1, here=False)
         found, moving = self.found, self.moving
+        for d in found:
+            if d["file"] in self.gone:  # its removal failed, or a late write brought it back
+                self.capper.crew.send(("record",), pf.remove, d["file"], most=2, here=False)
         if moving is not None and clock() - moving[0] > MOVING_S:
             found = found + [{"kind": "power", "name": "moving", "since": moving[0], "by": moving[0] + MOVING_S, "why": f"restoration not finished in {MOVING_S} s",
                               "file": duty_file("power", "moving", moving[0])}]
@@ -693,7 +716,7 @@ class Enforcer:
             for d in found:
                 if d["file"] not in self.seen:
                     self.seen.add(d["file"])
-                    self.owed[d["file"]] = d
+                    self.owed[d["file"]] = self._taken(d)
                     log(f"OWED {d['kind']} by {d['by']:.1f} (taken over): {d['why']}")
 
     def _met(self, d, how, late):
@@ -707,7 +730,7 @@ class Enforcer:
                     self.kept.pop(next(iter(self.kept)))
         log(f"MET {d['kind']} {d['name']}: {how}")
         if not ATTENDED:
-            self.capper.crew.send(("record",), self.drop, [d["file"]])
+            self.capper.crew.send(("record",), pf.remove, d["file"])
             return
         self.capper.crew.send(("record",), pf.write_json_atomic, f"{d['file'][:-5]}.{self.me.replace(' ', '-')}.met", {"how": how, "at": clock(), "late": late})
 
@@ -721,16 +744,17 @@ class Enforcer:
         now = clock()
         for d in self.left:
             at = self.proof.at(d["since"]) if d["kind"] in ("full", "heat") else None
-            capped = self.capper.ok_at is not None and self.capper.ok_at >= d["by"]
-            if at is not None and (at <= d["by"] or capped):
-                self._met(d, "full speed", at > d["by"])
-            elif d["kind"] == "heat" and self.cooler.held(d["since"]) and (self.cooler.at <= d["by"] or capped):
-                self._met(d, f"cooler for {pf.HEAT_COOL_S} s", self.cooler.at > d["by"])
+            by = due(d)
+            capped = self.capper.ok_at is not None and self.capper.ok_at >= by
+            if at is not None and (at <= by or capped):
+                self._met(d, "full speed", at > by)
+            elif d["kind"] == "heat" and self.cooler.held(d["since"]) and (self.cooler.at <= by or capped):
+                self._met(d, f"cooler for {pf.HEAT_COOL_S} s", self.cooler.at > by)
             elif d["kind"] == "power" and capped:
                 self._met(d, "power capped and verified", False)
-        due = [d for d in self.left if now >= d["by"]]
-        if due:
-            self.capper.step("; ".join(f"{d['kind']} {d['name']}: {d['why']}" for d in due)[:400])
+        late = [d for d in self.left if now >= due(d)]
+        if late:
+            self.capper.step("; ".join(f"{d['kind']} {d['name']}: {d['why']}" for d in late)[:400])
         self._answer(looked)
         self.beat = clock()
 
@@ -1204,6 +1228,7 @@ class Monitor:
 
     def look(self, peer=(None, None)):
         """One round of judgement and its record; nothing while standing by."""
+        began = clock()
         samples = {k: drain(q) for k, q in self.qs.items()}
         if not self.active:
             self.judge = None
@@ -1214,13 +1239,14 @@ class Monitor:
         o = dict(samples, status=rj(pf.STATUS), run=rj(pf.EVERYDAY_RUN), guard=rj(pf.GUARD_STATUS), mode=power_mode(), expect=rj(f"{RUN}/expect.json"), inhibit=pf.blocked(),
                  attend_age=attend_age(), peer=peer)
         try:
-            return self._round(o)
+            return self._round(o, began)
         finally:
             self.act.dispatch()
 
-    def _round(self, o):
+    def _round(self, o, began):
         j = self.judge
         j.see(o)
+        self.enf.judged = began
         now, s, g = clock(), o["status"] or {}, o["guard"] or {}
         self.crit = next((v for _, _, v in reversed(o["crit"]) if v), self.crit)
         state = {"mono": now, "invocation": os.environ["INVOCATION_ID"], "temp": j.temp, "rpm": j.rpm, "ovr": j.ovr, "watts": None if j.watts is None else round(j.watts, 1), "minute": j.minute.mean(), **dict(zip(("energy_from", "energy_to"), (j.t0["energy"], j.energy_to) if "energy" in j.read else (None, None))),
@@ -1279,7 +1305,7 @@ class Monitor:
         return False
 
     def beat(self, name):
-        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -1340,7 +1366,7 @@ class Reserve:
     def _tell(self):
         with self.lock:  # so what goes last is the newest
             if self.p is not None:
-                self.p.stdin.write(json.dumps({"at": clock(), "owed": self.enf.left}).encode() + b"\n")
+                self.p.stdin.write(json.dumps({"at": clock(), "judged": self.enf.judged, "owed": self.enf.left}).encode() + b"\n")
                 self.p.stdin.flush()
 
     def _start(self):
@@ -1349,17 +1375,17 @@ class Reserve:
 
 
 def reserve():
-    crew, last = Crew(zones()), []
+    crew, last, judged = Crew(zones()), [], None
     if not crew.whole:
         raise RuntimeError("not every emergency thread could be started")
     for line in sys.stdin.buffer:
         try:
             told = json.loads(line)
-            last, at = told["owed"], told["at"]
+            last, at, judged = told_duties(told["owed"]), told["at"], told.get("judged")
         except ERR:  # cut off by the end of the watcher: what came before it stands
             continue
         crew.send(("record",), pf.write_json_atomic, f"{RUN}/reserve.json", {"invocation": os.environ.get("INVOCATION_ID"), "pid": os.getpid(), "at": at, "owed": [d["file"] for d in last]}, most=1, here=False)
-    return post("watch", crew=crew, left=last)
+    return post("watch", crew=crew, left=last, judged=judged)
 
 
 def relieved(enf, r):
@@ -1385,14 +1411,13 @@ def watch():
 
 
 def settled(enf):
-    """The permanent watcher, its reserve or its stop hook ends and owes nothing: what a late write left of a duty that it answered is no duty of the next one."""
+    """The permanent watcher, its reserve or its stop hook ends: the files of the duties that it answered go, those of what it still owes stay."""
     if not ATTENDED:
-        enf.gone.update(enf.seen)
-        enf.drop(enf.seen)  # at once: the next watcher may read them any moment (424)
-        end = clock() + 5
-        while enf.capper.crew.busy.get(("record",), 0) > 0 and clock() < end:  # what is still on its way sees that too
-            sleep(0.1)
-        enf.drop(enf.seen)
+        for f in list(enf.gone):
+            try:
+                pf.remove(f)
+            except OSError as e:
+                log(f"{f}: {e!r}")
 
 
 def bye(within=20):
@@ -1447,7 +1472,7 @@ def soon(crew, fn, within=2):
         return None
 
 
-def post(name, limit=150, crew=None, left=()):
+def post(name, limit=150, crew=None, left=(), judged=None):
     """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified. `crew`: as the reserve of a watcher, with the
     threads that it has already and with what was `left` to do by the watcher's own memory; it only keeps the deadlines, and goes on until nothing is owed or a later one holds all of it.
     It keeps them from its first moment on: whether the watcher retired, and whether a later one is there, is read beside that and holds up nothing (414)."""
@@ -1464,14 +1489,18 @@ def post(name, limit=150, crew=None, left=()):
     enf.adopt(left)
     seen, open_ = {}, hook  # what was read beside; is this end known to be no retirement, and owed for?
 
-    def earlier():  # its last sign of life is where the time began; only now, for this read may hang
+    def since(at):
+        if pf.is_num(at) and at < now:
+            enf.owe("full", f"{name}-ended", at, ANSWER_S, f"{name} ended: {how}", taken=True)
+
+    def earlier():  # its last sign of life is where the time began, in permanent use its last round of judgement: what it saw after that it may have told nobody (427); only now, for this read may hang
         h = rj(f"{RUN}/{name}.hb") or {}
-        if pf.is_num(h.get("mono")) and h["mono"] + BEAT_S < now:
-            enf.owe("full", f"{name}-ended", h["mono"] + BEAT_S, ANSWER_S, f"{name} ended: {how}")
+        since(h.get("judged") if not ATTENDED else h["mono"] + BEAT_S if pf.is_num(h.get("mono")) else None)
 
     def owes():
         enf.publish()
         enf.owe("full", f"{name}-ended", now, ANSWER_S, f"{name} ended: {how}")
+        since(judged)
         crew.send(("ended",), earlier, here=False)
     if not hook:
         crew.send(("ended",), lambda: seen.update(retired=retired(name, env("INVOCATION_ID"))), here=False)
@@ -1503,13 +1532,11 @@ def post(name, limit=150, crew=None, left=()):
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
     if not hook:
-        if not enf.owed:  # else a later one holds it, and its file
-            settled(enf)
+        settled(enf)
         return 0
     if not ATTENDED and (enf.owed or enf.looked is None):  # or it could not see what is: after a stop nobody else starts it again; refused while the machine goes down
         pf.systemctl("start", "--no-block", "prox-fan-watch.service")
-    elif not enf.owed:
-        settled(enf)
+    settled(enf)
     return 0 if not enf.owed and act.aborted == 0 else 1
 
 

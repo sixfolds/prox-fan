@@ -1920,6 +1920,10 @@ class TestEveryday(FakeTime):
     def test_a_guard_emergency_ends_control(self):
         self.ends(pf.Fault, "guard emergency", self.begun(), emergency="guard: x")
 
+    def test_a_guard_emergency_ends_control_whatever_its_policy(self):
+        """Review 56, 431: by the first look."""
+        self.ends(pf.Fault, "guard emergency", self.begun(), emergency="guard: x", policy="x")
+
     def test_start_needs_a_guard_with_the_same_policy(self):
         self.guard(policy="other")
         with self.assertRaisesRegex(pf.Refuse, "another configuration"):
@@ -2569,7 +2573,7 @@ class TestBoost(FakeTime):
 
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "everyday": True,
-             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": True}
+             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": True, "temp_c": 50.0, "full_since": 0.0}
         pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
 
     def go(self, temp, until=3000, each=lambda t: None, fan=None, guard=lambda t: {}, returns=True):
@@ -2980,6 +2984,67 @@ class TestBoost(FakeTime):
                     with mock.patch.object(pf, "read_json", read), self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
                         pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="GUARDINV")
                     self.assertEqual((len(reads), self.hw.writes()), (n, []))
+
+    def test_an_emergency_is_seen_in_any_record_of_the_guard(self):
+        """Review 56, 431: although the manager does not answer, or something else is missing in the record."""
+        self.guard(emergency="x", healthy=False)
+        with mock.patch.multiple(pf, guard_down=lambda: False, unit_invocation=lambda u: None):
+            with self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
+                pf.other_guard(self.c0, "GUARDINV")
+            self.assertTrue(pf.other_guard(self.c0))
+        g = pf.read_json(pf.GUARD_STATUS)
+        del g["cool"]
+        pf.write_json_atomic(pf.GUARD_STATUS, g)
+        with self.assertRaisesRegex(pf.Fault, "guard emergency: x"):
+            pf.guard_admits("GUARDINV", self.c0)
+
+    def test_the_ages_are_judged_after_every_lookup(self):
+        """Review 56, 432."""
+        c = pf.Controller(self.hw, dict(self.c0), IDENT, 2)
+        for takes in (1, pf.FRESH_S + 0.5):
+            self.guard()
+
+            def alive(pid):
+                self.clock.t += takes
+                return True
+            with self.subTest(takes), mock.patch.object(pf, "pid_alive", alive):
+                if takes == 1:
+                    self.assertEqual(c._protected("GUARDINV", pf.Refuse), (self.clock.t, None))
+                else:
+                    with self.assertRaisesRegex(pf.Refuse, "not fresh any more"):
+                        c._protected("GUARDINV", pf.Refuse)
+
+    def test_the_guard_sees_it_warm_again_while_the_return_is_reserved(self):
+        """Review 56, 433: it is tried again, and what was reserved stays used."""
+        real, did = pf.take_return, []
+
+        def take():
+            ok = real()
+            if not did:
+                self.guard(cool=False, temp_c=84.0)
+            did.append(1)
+            return ok
+        with mock.patch.object(pf, "take_return", take):
+            rc, rec = self.go(self.heat, until=900)
+        self.assertEqual((rc, rec["gen"], len(did), len(self.offs), len(pf.read_json(pf.RETURNED)["returns"])), (pf.EXIT_STOPPED, 2, 2, 2, 2))
+
+    def test_the_guard_sees_it_warm_again_after_the_return_was_published(self):
+        """Review 56, 433: a guard that has seen this start counts no rest any more, and that is no refusal."""
+        real = pf.Controller._still_full
+        for kw, rc_, offs in (({"cool": False}, pf.EXIT_YIELD, 1), ({"temp_c": 84.0}, pf.EXIT_YIELD, 1), ({"temp_c": None}, pf.EXIT_YIELD, 1), ({"cool": False, "full_since": None}, pf.EXIT_STOPPED, 2)):
+            with self.subTest(kw):
+                self.tearDown()
+                self.setUp()
+                did = []
+
+                def still(ctl):
+                    real(ctl)
+                    did.append(1)
+                    if len(did) == 2:  # the last one before the override goes off
+                        self.guard(**kw)
+                with mock.patch.object(pf.Controller, "_still_full", still):
+                    rc, rec = self.go(self.heat, until=900)
+                self.assertEqual((rc, len(self.offs), len(did), os.path.exists(pf.INHIBIT)), (rc_, offs, 2, False), rec["reason"])
 
     def test_an_emergency_and_a_stop_during_a_return_end_the_run_as_a_fault(self):
         """Review 53, 422."""

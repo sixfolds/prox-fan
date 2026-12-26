@@ -134,28 +134,8 @@
  "elif inv and inv != self.inv: -> elif False:": [
   "test_a_run_between_two_answers_is_owed"
  ],
- "if at is not None and (at <= d[\"by\"] or capped): -> if at is not None:": [
-  "test_a_reading_complete_in_time_but_judged_late",
-  "test_late_cooling_needs_the_caps"
- ],
  "self.proof.at(d[\"since\"]) if -> self.proof.at(0) if": [
   "test_full_speed_in_time"
- ],
- "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left": [
-  "test_a_restarted_process_keeps_what_was_owed",
-  "test_a_store_that_hangs",
-  "test_another_process_discharges_nothing",
-  "test_caps_at_the_deadline_and_not_before",
-  "test_full_speed_in_time",
-  "test_no_retirement_by_old_readings_or_at_other_power",
-  "test_retirement",
-  "test_the_keeper_answers_the_challenge_while_it_stands_by",
-  "test_the_keeper_stands_by_and_takes_over",
-  "test_the_power_after_the_watchers_death",
-  "test_without_a_disk"
- ],
- "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left if all(now >= d['by'] for d in self.left) else []": [
-  "test_caps_at_the_deadline_and_not_before"
  ],
  "elif d[\"kind\"] == \"heat\" and self.cooler -> elif self.cooler": [
   "test_a_restarted_process_keeps_what_was_owed",
@@ -171,9 +151,6 @@
  "self.at - max(self.since, since) >= pf.HEAT_COOL_S -> True": [
   "test_heat_is_answered_by_cooling_down"
  ],
- "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
-  "test_an_unreadable_duty_is_due"
- ],
  "x[\"by\"] <= d[\"by\"] for x in self.owed.values() -> True for x in self.owed.values()": [
   "test_stop_hook",
   "test_the_earlier_deadline_stays"
@@ -184,9 +161,6 @@
  ],
  "            self.want, start, self.aborting = reason, not self.aborting, True ->             self.want, start, self.aborting = reason if not self.aborting else None, not self.aborting, True": [
   "test_a_loss_during_an_abort_is_followed_by_another"
- ],
- "if pf.is_num(h.get(\"mono\")) and h[\"mono\"] + BEAT_S < now: -> if False:": [
-  "test_stop_hook"
  ],
  "self.capper.crew.send((\"store\",), self._look, most=1, here=False) -> try:\n            self._look()\n        except OSError:\n            pass": [
   "test_a_store_that_hangs",
@@ -997,10 +971,7 @@
   "test_an_end_without_its_name_goes_to_the_reserve_at_once"
  ],
  "                self.gone.add(d[\"file\"])\n -> ": [
-  "test_a_write_that_comes_after_the_answer_leaves_nothing"
- ],
- "while enf.capper.crew.busy.get((\"record\",), 0) > 0 and -> while False and": [
-  "test_a_write_that_comes_after_the_answer_leaves_nothing"
+  "test_a_file_that_comes_back_is_removed_again"
  ],
  "if ATTENDED or None in (d.get(\"of\") or {}).values(): -> if ATTENDED:": [
   "test_a_name_after_the_answer_in_permanent_use"
@@ -1008,22 +979,67 @@
  "while len(self.kept) > 8: -> while False:": [
   "test_what_is_kept_for_a_name_has_an_end"
  ],
- "        if not enf.owed:  # else a later one holds it, and its file\n            settled(enf)\n -> ": [
-  "test_the_reserve_leaves_no_duty_behind"
- ],
- "(os.replace if over else os.link)(tmp, path) -> os.replace(tmp, path)": [
-  "test_the_first_record_of_a_duty_comes_after_its_name"
- ],
- "            if path not in gone:\n ->             if True:\n": [
-  "test_a_write_that_comes_after_the_answer_leaves_nothing"
- ],
- "        with gate or threading.Lock():\n ->         if True:\n": [
-  "test_a_write_that_comes_after_the_answer_leaves_nothing"
- ],
- "        enf.drop(enf.seen)  # at once ->         # at once": [
-  "test_the_reserve_leaves_no_duty_behind"
- ],
  "                if not ATTENDED:\n                    continue\n -> ": [
   "test_a_duty_that_another_process_answers_while_it_is_read"
+ ],
+ "if at is not None and (at <= by or capped): -> if at is not None:": [
+  "test_late_cooling_needs_the_caps"
+ ],
+ "late = [d for d in self.left if now >= due(d)] -> late = self.left": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "late = [d for d in self.left if now >= due(d)] -> late = self.left if all(now >= due(d) for d in self.left) else []": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
+  "test_an_unreadable_duty_is_due"
+ ],
+ "h[\"mono\"] + BEAT_S if pf.is_num(h.get(\"mono\")) else None) -> None)": [
+  "test_stop_hook"
+ ],
+ "since(h.get(\"judged\") if not ATTENDED else -> since(None if not ATTENDED else": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "        since(judged)\n -> ": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "ANSWER_S, f\"{name} ended: {how}\", taken=True) -> ANSWER_S, f\"{name} ended: {how}\")": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "        settled(enf)\n        return 0\n ->         return 0\n": [
+  "test_the_reserve_leaves_no_duty_behind"
+ ],
+ "        os.link(tmp, path)\n ->         os.replace(tmp, path)\n": [
+  "test_the_first_record_of_a_duty_comes_after_its_name"
+ ],
+ "            if d[\"file\"] in self.gone:  # ->             if False:  #": [
+  "test_a_file_that_comes_back_is_removed_again"
+ ],
+ "        for f in list(enf.gone): ->         for f in list(enf.seen):": [
+  "test_a_file_that_comes_back_is_removed_again"
+ ],
+ "return max(d[\"by\"], d.get(\"grace\", 0)) -> return d[\"by\"]": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "return d if ATTENDED or d[\"kind\"] == \"power\" else -> return d if ATTENDED else": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "return d if ATTENDED or d[\"kind\"] == \"power\" else -> return d if d[\"kind\"] == \"power\" else": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "                    self.owed[d[\"file\"]] = self._taken(d)\n ->                     self.owed[d[\"file\"]] = d\n": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "((d[\"file\"], self._taken(d)) for d in duties_) -> ((d[\"file\"], d) for d in duties_)": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and  -> if (": [
+  "test_a_damaged_duty_holds_up_no_other"
+ ],
+ "    except (*ERR, AttributeError, OverflowError): ->     except ERR:": [
+  "test_a_damaged_duty_holds_up_no_other"
+ ],
+ "good = isinstance(f, str) and os.path.dirname(f) == f\"{RUN}/duty\" -> good = isinstance(f, str)": [
+  "test_damage_in_the_pipe"
  ]
 }

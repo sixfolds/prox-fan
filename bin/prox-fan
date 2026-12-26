@@ -1337,8 +1337,7 @@ def other_guard(cfg, back=None):
         return False
     try:
         inv, g = unit_invocation("prox-fan-guard.service"), read_guard()
-        if inv == back:
-            no_emergency(g, back)
+        no_emergency(g, back)  # whatever the manager says (431)
         return not (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return True
@@ -1565,7 +1564,6 @@ class Controller:
                 no_emergency(g, ginv)
         if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
             seen = watcher(rest=exc is Refuse)
-        now = clock()
         if ginv is not None:
             try:
                 ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
@@ -1573,10 +1571,17 @@ class Controller:
                 ok = False
             if ok:
                 self._follow(g, exc)
+                if self.gen > 1 and self.nonce is not None and exc is Refuse:  # a return that is published; a guard that has seen that counts no rest any more (433)
+                    t = g.get("temp_c")
+                    if not (is_num(t) and t < self.cfg["start_max_c"]) or g.get("full_since") is not None and g.get("cool") is not True:
+                        raise exc("the guard saw it warm again before the return")
             else:
                 hot = "prox-fan-guard record not healthy and fresh during acquisition"
                 if exc is not Refuse or self.nonce is not None or not only_hot(g, ginv, self.cfg):
                     raise exc(hot)
+        now = clock()  # after every lookup of a process, which may take time too (432)
+        if ginv is not None and not 0 <= now - g["mono"] < FRESH_S:
+            raise exc("prox-fan-guard record not fresh any more during acquisition")
         if seen is not None:
             self.watch_mono = seen
             if not 0 <= now - seen < FRESH_S:
@@ -1753,9 +1758,8 @@ class Controller:
         ask = None
         try:
             g = read_guard()
+            no_emergency(g, self.ginv)
             if g.get("invocation") == self.ginv and guard_matches(g, self.cfg):
-                if g.get("emergency") is not None:
-                    raise Fault("guard emergency")
                 if fresh(g):
                     self._follow(g, Fault)
                     ask = "the guard saw heat without an answer" if g.get("yield_request") is True else None
@@ -2242,12 +2246,11 @@ def guard_admits(ginv, cfg):
     refusal, and its emergency a fault (413)."""
     try:
         g = read_guard()
+        no_emergency(g, ginv)
         rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {}
-        cool, emergency = g["cool"], g["invocation"] == ginv and g["emergency"]
+        cool = g["cool"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"no usable record of the guard: {e!r}")
-    if emergency:
-        raise Fault(f"guard emergency: {emergency}")
     if rest and cool is False or only_hot(g, ginv, cfg):
         return "the guard does not see the machine cool for long enough"
     if not rest or cool is not True:
@@ -2387,6 +2390,9 @@ class Run:
                 raise Refuse(f"the record of earlier returns cannot be used: {e!r}")
             if not free:
                 raise Refuse("it returned as often as is allowed in an hour or a day")
+            warm = guard_admits(self.ctl.ginv, self.cfg)  # that may have waited for the disk; what is reserved stays used (433)
+            if warm:
+                raise NotYet(warm)
             self.gen += 1  # from here on this start is published
             return self.nonce
         try:

@@ -229,6 +229,12 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 55:** the files of answered duties go away at once when a process of the permanent watch ends, before it waits for its own writes, and a write that was prepared
      earlier cannot bring one back (424). A duty that is gone again between the look at the folder and at the file was answered by another process, and is no unreadable one (425). Every
      look at the guard's record on the way back to the curve goes through no_emergency(), the one of the boost as well (426).
+   - **Changes of review 56,** the first by a design agreed with the reviewer beforehand, which replaces what reviews 53 to 55 added about the files of answered duties. Without the death of
+     a protecting process every deadline holds as before. **When one dies, the others enforce what it owed no later than 6 s after the original deadline.** So a duty about cooling that was
+     taken over leaves at least 6 s for three readings of one's own, and one that was answered already ends there and not in caps (424, 428, 429). The files are best effort: a file of an
+     answered duty that comes back is removed again. The end of a watcher counts from its last complete round of judgement, which its reserve and its heartbeat know (427). A damaged duty,
+     from a file or the pipe, is an unreadable one, due at once, and holds up no other (430). An emergency in any record of the expected guard counts, whatever else is wrong with it (431).
+     Every age before a start is judged after the last lookup (432). A return asks the guard again after its reservation, and once more at the very end (433).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
