@@ -1318,8 +1318,13 @@ def ran_of(d, name):
 
 
 def unsettled():
-    """The yields of which it is not known whether they were under a load, tried once more."""
+    """The yields of which it is not known whether they were under a load, tried once more; and those that were, by the evidence itself and not by what was written of it (371)."""
     for y in history_of("yields")["list"]:
+        if y["of"] == "load":
+            tried = rj(f"{y['tried']}/attempted.json") or {}
+            if not (tried.get("controller") == y["controller"] and any(all(x.get(k) == tried.get(k) for k in ("controller", "nonce")) for x in starts())
+                    and under_load(y["at"], ran_of(y["tried"], "again"), y["there"])):
+                raise Incomplete(f"no evidence that this yield was under a load: {y}")
         if y["of"] is None:
             need(y["tried"], f"a yield without a class: {y}")
             ran = ran_of(y["tried"], "again")
@@ -1595,8 +1600,10 @@ def close(_):
     running_now = state()["on"]
     sound(bool(running_now))
     account()
+    settled = False
     with contextlib.suppress(Incomplete):  # then the session is INCOMPLETE below
         unsettled()
+        settled = True
     t0, c = pr.clock(), history_of("control")
     if c["controller"] is not None:
         g = show(GUARD, "InvocationID", "ActiveState")
@@ -1612,7 +1619,7 @@ def close(_):
     done = {n: ([v for m, v, _ in history() if m == n] or [None])[-1] for n in ORDER}
     yields = history_of("yields")["list"]
     under_load = [y for y in yields if y["under_load"]]
-    whole = all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] and y["of"] == "load" for y in yields) and ack.endswith("its disarm")
+    whole = settled and all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] and y["of"] == "load" for y in yields) and ack.endswith("its disarm")
     for k, v in done.items():
         say(f"  {k}: {v or 'not run'}")
     return ("the session is PASS in every part" if whole else "closed cleanly; the session as a whole is INCOMPLETE" + ("" if under_load else ": no yield under load was seen"),

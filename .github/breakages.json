@@ -806,11 +806,11 @@
  "\"temp_mono\", least=3) -> \"temp_mono\", least=2)": [
   "test_trigger"
  ],
- "(mode == \"ending\" or not there) -> (mode == \"never\")": [
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"never\")": [
   "test_a_return_that_was_over_before_it_was_seen",
   "test_a_return_that_systemd_already_stops"
  ],
- "(mode == \"ending\" or not there) -> (mode == \"ending\")": [
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"ending\")": [
   "test_a_return_that_systemd_already_stops"
  ],
  "if not there and not over: -> if not there:": [
@@ -821,12 +821,6 @@
  ],
  "not (first or nonce == self.nonce) -> False": [
   "test_a_return_that_systemd_already_stops"
- ],
- "self.crew.send((\"lease\",), pf.end_lease)  # first -> pass  # first": [
-  "test_a_trip_and_a_stop_take_the_lease_back_first"
- ],
- "self.crew.send((\"lease\",), pf.end_lease)  # what -> pass  # what": [
-  "test_a_trip_and_a_stop_take_the_lease_back_first"
  ],
  "(x[\"kind\"], x[\"name\"], x.get(\"of\")) == (kind, name, of) -> (x[\"kind\"], x[\"name\"]) == (kind, name)": [
   "test_each_start_has_its_own_duty"
@@ -845,5 +839,35 @@
  ],
  " and a_name(y[\"tried\"]) and bool(y[\"there\"]) and not y[\"halted\"] -> ": [
   "test_a_history_that_contradicts_itself"
+ ],
+ "stock=self.judge is not None and self.judge.stock(clock()) -> stock=True": [
+  "test_the_permanent_watcher"
+ ],
+ "if crew.undone and enf.capper.tries == 0: -> if False:": [
+  "test_the_stop_hook_of_the_permanent_watcher"
+ ],
+ "        pf.systemctl(\"start\", \"--no-block\", \"prox-fan-watch.service\") ->         pass": [
+  "test_the_stop_hook_of_the_permanent_watcher"
+ ],
+ "            settled(self.enf)\n -> ": [
+  "test_a_new_permanent_watcher_takes_over_what_is_owed"
+ ],
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"ending\" or not there)": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "        if self.halt is None:\n            self.end_lease()\n -> ": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "def trip(self, key, reason, since):\n        self.end_lease()\n -> def trip(self, key, reason, since):\n": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "whole = settled and all( -> whole = all(": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "tried.get(\"controller\") == y[\"controller\"] and any( -> True or any(": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])):\n                raise -> ):\n                raise": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
  ]
 }

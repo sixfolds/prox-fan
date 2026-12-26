@@ -1,7 +1,7 @@
-8f914fca609306242fb05c8f9cecf2aaaeca88d5a65d7dd02c2d42a95e02a84d  /root/prox-fan/bin/prox-fan
-6e5fca364617c6f9b888b92c54154e20dcc14ab234d42daea93315b73d70aaed  /root/prox-fan/bin/fan
-cca247d35797ca229b50f50764fc37f16b62af749af257a085a85f91a365fc3b  /root/prox-fan/tests/test_prox_fan.py
-b5b0bd7ae9e21102ee8bd52a85715b5f8bba8b9958ce2926b8ad07c8249c7b2a  /root/prox-fan/tests/test_fan.py
+2b245fbe79bf14ae73defc2fae0020d18d03689e48baccbdceb8e8a3ebc47a63  /root/prox-fan/bin/prox-fan
+4fa569225dc112aa759bf4037522de9ebe772e9e9b1fc76213b9d536d2416d96  /root/prox-fan/bin/fan
+d0ba34b9dc356c47563d9d17b10ee866b19c8a0f35ee41fbde2c109e3f1f1fbd  /root/prox-fan/tests/test_prox_fan.py
+d3672d1f01b891283aa75404f8307065f9ed4b26e16ce22b26b8c697805e9c33  /root/prox-fan/tests/test_fan.py
 93824154189e9c8edcfe6953b5db7fec47f888e6424cc2adcb218560588bc377  /root/prox-fan/install.sh
 d31374bdfc1ba8617bd4b1c84b885af79c02892e0349efc3fa79e885fb64e5bf  /root/prox-fan/SHA256SUMS
 ab705a26a1d13762e866f6b0337f816906adadeef78cc84e01e08f4b74db0844  /root/prox-fan/systemd/prox-fan.service

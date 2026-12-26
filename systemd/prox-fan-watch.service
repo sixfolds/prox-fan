@@ -7,7 +7,7 @@ Type=notify
 NotifyAccess=main
 # Its judgement uses the limits' register too.
 ExecStartPre=-/sbin/modprobe msr
-# First of all, at boot above all: full speed by the BIOS, whatever was left behind. A failure is no reason not to watch.
+# First of all, at boot above all: full speed by the BIOS, whatever was left behind, with no call of the fan driver. A failure is no reason not to watch.
 ExecStartPre=-/usr/local/sbin/prox-fan settle
 ExecStart=/usr/bin/python3 -B /usr/local/lib/prox-fan/session-r14/protect.py watch always
 # Retires it if everything is at rest, as at a shutdown; otherwise the stop signal ends it, and the stop hook protects as after a crash.
@@ -18,7 +18,9 @@ TimeoutStartSec=90
 TimeoutAbortSec=10
 TimeoutStopSec=170
 KillMode=process
-Restart=no
+# It only protects and starts no curve. After a crash, once its stop hook has ended, it takes over what is still owed.
+Restart=on-failure
+RestartSec=5
 LimitCORE=0
 OOMScoreAdjust=-900
 Nice=-10

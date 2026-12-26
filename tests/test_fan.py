@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _loader = importlib.machinery.SourceFileLoader("fan_cli", os.path.join(HERE, "..", "bin", "fan"))
@@ -68,6 +69,8 @@ class FanTest(unittest.TestCase):
             out = self.state + "\n"
         elif args[0] == "list-jobs":
             out = "".join(f"7 {u} start waiting\n" for u in self.jobs)
+        elif args[-1] == "s14-*":
+            out = "".join(f"{u} loaded active running x\n" for u in self.units if u.startswith("s14-"))
         else:
             out = "".join(f"{u} loaded active running x\n" for u in self.units)
         return subprocess.CompletedProcess(args, 0, out, "")
@@ -332,6 +335,15 @@ class FanTest(unittest.TestCase):
         self.switch(start_rc=1)
         there.clear()
         self.assertIn("the permanent watcher did not start", self.run_fan("on")[1])
+        there.append(1)
+        for units, owner, over, why in ((["s14-keeper.service"], "released", {}, "a supervised session"), ([], "held", {"recover": False}, "could not be given back")):  # reviews 46, 399 and 401
+            with self.subTest(why):
+                self.units, calls = list(units), self.switch(**over)
+                pf.set_owner(owner, "test")
+                self.assertIn(why, self.run_fan("on")[1])
+                self.assertEqual(calls, [("recover",)] * (owner == "held"))
+        self.units, calls = [], self.switch()
+        self.assertEqual((self.run_fan("on")[0], calls[0], calls[-1]), (0, ("recover",), ("resume",)))
 
     @unittest.skipIf(os.name == "nt", "flock is POSIX only")
     def test_boot_waits_only_for_the_heat(self):
@@ -349,6 +361,12 @@ class FanTest(unittest.TestCase):
         rc, out = self.run_fan("boot")
         self.assertEqual((rc, calls.count(("resume",)), calls[-1], out.count("not yet: CPU at")), (0, 3, ("resume",), 2), out)  # the guard is on, and sees when it is cool
         self.assertTrue(120 <= pf.clock() < 135, pf.clock())  # a minute after each refusal
+        for warm, rc, n in ((True, 0, 2), (False, 1, 1)):  # review 46, 398: as the controller itself says
+            self.units, answers = [], [pf.EXIT_REFUSED, 0]
+            calls = self.switch()
+            pf._resume = lambda hw: calls.append(("resume",)) or answers.pop(0)
+            pf.write_json_atomic(pf.EVERYDAY_RUN, {"reason": "the permanent watcher is not there, or still waits for something", "warm": warm})
+            self.assertEqual((self.run_fan("boot")[0], calls.count(("resume",))), (rc, n))
         self.units = []
         calls = self.switch(why=["kernel"])
         self.assertEqual(self.run_fan("boot")[0], 1)
@@ -417,18 +435,19 @@ class FanTest(unittest.TestCase):
                 self.assertNotIn(("resume",), calls)
 
     def test_a_guard_that_is_not_healthy_for_heat_is_waited_for(self):
-        """Review 45, 382: the guard starts on a warm machine, so that it can see when that is cool."""
+        """Review 45, 382: the guard starts on a warm machine, so that it can see when that is cool. Review 46, 398: by its own record, and by nothing else."""
         class Hot(FakeHw):
             def temp(self):
-                return 90.0
-        calls = self.switch(hw=Hot, healthy=False)
-        with self.assertRaises(pf.NotYet):
-            fan.turn_on(Hot())
-        self.assertEqual(calls[-1], ("start", "prox-fan-guard.service"))
-        self.units = []
-        with self.assertRaises(ValueError) as cm:
-            fan.turn_on(FakeHw())
-        self.assertNotIsInstance(cm.exception, pf.NotYet)
+                return 99.0
+        good = {"invocation": "INV", "pid": 1, "emergency": None, "pending": False, "full_since": 1.0, "temp_c": 99.0}
+        for bad in ({}, {"emergency": "x"}, {"pending": True}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}):
+            with self.subTest(bad):
+                self.units, calls = [], self.switch(hw=Hot, healthy=False)
+                pf.write_json_atomic(pf.GUARD_STATUS, dict({"mono": time.monotonic()}, **good, **{}) | bad)
+                with mock.patch.object(pf, "fresh", lambda g, now=None: g["mono"] > 0), self.assertRaises(ValueError) as cm:
+                    fan.turn_on(Hot())
+                self.assertIs(isinstance(cm.exception, pf.NotYet), not bad)
+                self.assertEqual(calls[-1], ("start", "prox-fan-guard.service"))
 
     def test_on_checks_everything_before_it_changes_anything(self):
         class Slow(FakeHw):
@@ -518,6 +537,8 @@ class FanTest(unittest.TestCase):
             full = {"mode": mode, "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic() - age, "valid": True, "ovr": True, "rpm": 5600}
             pf.write_json_atomic(pf.STATUS, full)
             self.assertIn(text, self.status())
+        pf.write_json_atomic(pf.STATUS, dict(full, mono=time.monotonic(), waits="it returned as often as is allowed", not_before=pf.clock() + 600))
+        self.assertRegex(self.status(), r"it returned as often as is allowed: not before \d\d \w+ \d\d:\d\d UTC")
         for bad in ({"valid": False}, {"ovr": None}, {"ovr": False}, {"rpm": 3000}, {"rpm": None}):  # review 46, 381
             pf.write_json_atomic(pf.STATUS, dict(full, mono=time.monotonic(), **bad))
             self.assertIn("full speed is NOT verified", self.status())

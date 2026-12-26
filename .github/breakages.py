@@ -17,13 +17,11 @@ P, S = "protect.py", "steps.py"
 TOTAL = json.load(open(f"{ROOT}/session-r14/totals.json"))["session"]
 M = [  # what is judged, who answers, the caps, the two processes, the steps' judgements, their order, stock power back (that needs the POSIX tests)
  (P, "stuck = quiet is not None and now - quiet >= 5", "stuck = False"),
- (P, "(mode == \"ending\" or not there)", "(mode == \"never\")"),
- (P, "(mode == \"ending\" or not there)", "(mode == \"ending\")"),
+ (P, "(mode in (\"ending\", \"stopped\") or not there)", "(mode == \"never\")"),
+ (P, "(mode in (\"ending\", \"stopped\") or not there)", "(mode == \"ending\")"),
  (P, "if not there and not over:", "if not there:"),
  (P, "        self._boost(s, clock())  # before", "        # before"),
  (P, "not (first or nonce == self.nonce)", "False"),
- (P, "self.crew.send((\"lease\",), pf.end_lease)  # first", "pass  # first"),
- (P, "self.crew.send((\"lease\",), pf.end_lease)  # what", "pass  # what"),
  (P, "(x[\"kind\"], x[\"name\"], x.get(\"of\")) == (kind, name, of)", "(x[\"kind\"], x[\"name\"]) == (kind, name)"),
  (S, " and not kept  #", "  #"),
  (S, " and kept[-1:] == [v]", ""),
@@ -274,7 +272,17 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "auto_return=False))) == want, \"the curve", "auto_return=False))) != 0, \"the curve"),
  (S, "        admit(False)\n        approved_settings()\n", "        admit(False)\n"),
  (S, "need((rj(pf.GUARD_STATUS) or {}).get(\"policy\") == policy and", "need("),
- (S, "\"temp_mono\", least=3)", "\"temp_mono\", least=2)")]
+ (S, "\"temp_mono\", least=3)", "\"temp_mono\", least=2)"),
+ (P, "stock=self.judge is not None and self.judge.stock(clock())", "stock=True"),
+ (P, "if crew.undone and enf.capper.tries == 0:", "if False:"),
+ (P, "        pf.systemctl(\"start\", \"--no-block\", \"prox-fan-watch.service\")", "        pass"),
+ (P, "            settled(self.enf)\n", ""),
+ (P, "(mode in (\"ending\", \"stopped\") or not there)", "(mode == \"ending\" or not there)"),
+ (P, "        if self.halt is None:\n            self.end_lease()\n", ""),
+ (P, "def trip(self, key, reason, since):\n        self.end_lease()\n", "def trip(self, key, reason, since):\n"),
+ (S, "whole = settled and all(", "whole = all("),
+ (S, "tried.get(\"controller\") == y[\"controller\"] and any(", "True or any("),
+ (S, "and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])):\n                raise", "):\n                raise")]
 
 RUNNER = """
 import io, json, sys, unittest

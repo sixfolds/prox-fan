@@ -132,6 +132,8 @@ def status(hw=None):
             control = f"rest after heat ({ctl.get('reason')}), but full speed is NOT verified: {ctl.get('rpm')} RPM, BIOS override {ctl.get('ovr')}"
         elif ctl.get("mode") == "boost":
             control = f"resting at full speed after heat ({ctl.get('reason')}); it comes back by itself when the CPU is cool"
+            if ctl.get("waits") and pf.is_num(ctl.get("not_before")):
+                control += f"\n             {ctl['waits']}: not before {time.strftime('%d %b %H:%M', time.gmtime(time.time() + ctl['not_before'] - pf.clock()))} UTC"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
         elif ctl.get("valid") is not True:
@@ -244,6 +246,11 @@ def turn_on(hw, curve=True):
             check_idle()
             save(pf.everyday(cfg))
     if cfg["always"]:
+        r = pf.systemctl("list-units", "--no-legend", "--plain", "--state=active,activating,deactivating,reloading", "s14-*")
+        if r is None or r.returncode != 0 or r.stdout.strip() or os.path.lexists("/run/s14/restoring.json"):
+            raise ValueError("a supervised session or its restoration of the power limits is not finished; the curve stays off")
+        if pf.owner_state() == "held" and not pf.recover(hw):  # what `settle` left to be done after the review
+            raise ValueError("manual control of the fan could not be given back; the curve stays off")
         ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
@@ -253,8 +260,7 @@ def turn_on(hw, curve=True):
     end = pf.clock() + 15
     while not pf.guard_healthy():
         if pf.clock() >= end:
-            hot = attempt(hw.temp)
-            raise (pf.NotYet if hot is not None and hot >= pf.everyday(cfg)["start_max_c"] else ValueError)("the guard is not healthy; the curve stays off")
+            raise (pf.NotYet if pf.guard_hot() else ValueError)("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
     if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then
         ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
@@ -263,7 +269,7 @@ def turn_on(hw, curve=True):
         return 0
     rc = pf._resume(hw)
     if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
-        warm = rc == pf.EXIT_REFUSED and (attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["reason"]) or "").startswith(("CPU at ", "the permanent watcher"))  # NotYet of Controller
+        warm = rc == pf.EXIT_REFUSED and attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["warm"]) is True
         raise (pf.NotYet if warm else ValueError)(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
     if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
@@ -280,7 +286,7 @@ def ready(good, unit, what):
     end = pf.clock() + 45  # its own first proof of full speed
     while not good():
         if pf.clock() >= end:
-            raise ValueError(f"{what} is not ready; the curve stays off")
+            raise ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
         pf.sleep(0.5)
 
 

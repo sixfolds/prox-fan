@@ -680,7 +680,16 @@ class JudgementTest(StepsBase):
             pr.pf.write_json_atomic(folder + "/ran.json", dict(lost, how="complete", began=700.0, end=830.0))  # as the load's own step had verified it
             self.stops(steps.on, [], kind=steps.Failed, why="at idle")
             self.assertEqual(steps.get("yields")["list"][0]["of"], "idle")
-            steps.put("yields", {"list": [dict(entry, returned=INV2, under_load=True, of="load", there={"by": {}})]})
+            y = dict(entry, returned=INV2, under_load=True, of="load", there={"from": 951.0, "by": {"u": ["w"]}})
+            ran = dict(lost, how="complete", began=700.0, end=960.0, workers=["w"])
+            for bad, was, by in ((dict(y, there={"by": {}}), ran, "n"), (dict(y, there={"from": 951.0, "by": {"u": ["v"]}}), ran, "n"), (y, dict(ran, end=940.0), "n"), (y, dict(ran, workers=[]), "n"), (y, ran, "of another")):  # review 47, 371
+                steps.put("yields", {"list": [bad]})
+                pr.pf.write_json_atomic(folder + "/ran.json", was)
+                pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": by})
+                self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")
+                self.stops(steps.on, [], kind=steps.Incomplete, why="no evidence that this yield")
+            pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": "n"})
+            steps.put("yields", {"list": [y]})
             self.stops(steps.on, [], kind=steps.Failed, why="went on")
             self.assertEqual(self.got(steps.close, None)[1]["overall"], "PASS")
 

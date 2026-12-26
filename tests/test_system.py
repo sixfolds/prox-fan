@@ -33,6 +33,8 @@ FAN, ENABLE, STATE = "sys/class/hwmon/hwmon1/fan1_input", "sys/class/hwmon/hwmon
 INHIBIT, OWNER = "/var/lib/prox-fan/inhibit", "/var/lib/prox-fan/manual-owner"
 N = 0
 stuck = threading.Event()  # the fan does not follow
+jammed = threading.Event()  # every command to the driver hangs
+OPEN = "/var/lib/prox-fan/everyday-open.json"
 
 
 def get(rel):
@@ -54,7 +56,7 @@ def machine():
         os.pwrite(fd, v.to_bytes(8, "little"), reg)
     while True:
         try:
-            on, manual, state = get(OVR) == "Enabled" if os.path.exists(f"{ROOT}/{OVR}") else True, get(ENABLE) == "1", get(STATE)
+            on, manual, state = get(OVR) == "Enabled" if os.path.exists(f"{ROOT}/{OVR}") else True, not jammed.is_set() and get(ENABLE) == "1", "2" if jammed.is_set() else get(STATE)
             want = 1900 if stuck.is_set() else 5600 if on else {"1": 1188, "2": 4017}[state] if manual else 1910
             rpm += max(-35, min(35 if not on else 200, want - rpm))
             swap(FAN, int(rpm))
@@ -128,11 +130,12 @@ def shutdown():
     return r.returncode
 
 
-def power_on():
-    """The next boot: /run is empty, the BIOS has the fan, the two enabled units start."""
+def power_on(ovr="Enabled"):
+    """The next boot: /run is empty, the BIOS setting is `ovr`, the two enabled units start."""
     before = inhibited()
     for u in UNITS:
         sh("systemctl", "kill", "--signal=KILL", u + ".service")
+    sh("systemctl", "stop", "--no-block", *(u + ".service" for u in UNITS))  # else the watcher comes back by itself
     ok("all units are gone", wait(gone, 200))
     if not before:
         clear()  # what their stop hooks left: without power there are none
@@ -141,7 +144,7 @@ def power_on():
         shutil.rmtree(d, ignore_errors=True)
     fixture.put(ROOT, "boot_id", hashlib.md5(os.urandom(8)).hexdigest())
     if os.path.exists(f"{ROOT}/{OVR}"):
-        swap(OVR, "Enabled")
+        swap(OVR, ovr)
     for i, w in ((0, 65), (1, 175)):
         swap(os.path.relpath(fixture.limit_file(ROOT, i), ROOT), w * fixture.W)
     time.sleep(2)
@@ -150,8 +153,9 @@ def power_on():
 
 def clear():
     """The operator reviewed it."""
-    for f in glob.glob(INHIBIT + "*"):
-        os.remove(f)
+    r = sh("prox-fan", "clear-inhibit")
+    if r.returncode != 0 or inhibited() or os.path.exists(OPEN):
+        ok(f"cleared: {r.stdout} {r.stderr}", False)
 
 
 # ---- the machine
@@ -202,18 +206,29 @@ for a in (("fan", "always", "on"), ("prox-fan", "carry"), ("prox-fan", "returns"
 # ---- boots and shutdowns
 for n in (1, 2):
     power_on()
-    ok(f"boot {n}: the curve runs by itself, watched", wait(curve, 150) and active("prox-fan-guard") and active("prox-fan-watch") and not inhibited())
+    ok(f"boot {n}: the curve runs by itself, watched", wait(curve, 150) and active("prox-fan-guard") and active("prox-fan-watch") and not inhibited() and os.path.exists(OPEN))
     ok("and holds", not wait(lambda: not curve(), 25))
     ok("fan says so", "Watcher      on" in sh("fan").stdout)
     rc = shutdown()
     at = [int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS]
     ok(f"shutdown {n}: clean, the controller first, then the guard, then the watcher: {rc} {at} {[show(u, 'Result') for u in UNITS]} {inhibited()}",
-       rc == 0 and at[1] <= at[2] <= at[3] and not inhibited() and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
+       rc == 0 and at[1] <= at[2] <= at[3] and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
 
 pf.write_json_atomic(OWNER, {"state": "held"})  # the power went while the curve ran
-power_on()
-ok("after an abrupt end: reviewed first", wait(lambda: "manual control was never released" in inhibited(), 60) and wait(lambda: active("prox-fan-watch"), 60))
-ok("no curve, full speed", not wait(curve, 30) and not active("prox-fan-boot") and not active("prox-fan") and full() and rj(OWNER)["state"] == "released")
+pf.write_json_atomic(OPEN, {"invocation": "X"})
+jammed.set()
+time.sleep(1)
+for rel, mode in ((ENABLE, 0o200), (STATE, 0o644)):  # and on this boot every command to the driver hangs
+    os.rename(f"{ROOT}/{rel}", f"{ROOT}/{rel}.real")
+    os.mkfifo(f"{ROOT}/{rel}")
+    os.chmod(f"{ROOT}/{rel}", mode)
+power_on("Disabled")
+ok("after an abrupt end: the BIOS has the fan again although the driver hangs", wait(lambda: get(OVR) == "Enabled", 20) and wait(lambda: active("prox-fan-watch"), 60) and wait(full, 30))
+ok("reviewed first", "manual control was never released" in inhibited() and "no confirmed end" in inhibited())
+ok("no curve, full speed, stock power", not wait(curve, 40) and not active("prox-fan-boot") and not active("prox-fan") and active("prox-fan-watch") and full() and fixture.limits(ROOT) == [65, 175])
+for rel in (ENABLE, STATE):
+    os.rename(f"{ROOT}/{rel}.real", f"{ROOT}/{rel}")
+jammed.clear()
 clear()
 ok("after the review `fan on` works", sh("fan", "on").returncode == 0 and curve())
 
@@ -221,6 +236,7 @@ t0 = time.monotonic()
 os.kill(int(show("prox-fan-watch", "MainPID")), signal.SIGKILL)
 ok("the watcher is killed: control ends", wait(lambda: not active("prox-fan"), 30) and time.monotonic() - t0 < 20)
 ok("at full speed, inhibited, stock power", wait(full, 30) and inhibited() and fixture.limits(ROOT) == [65, 175])
+ok("the watcher is back by itself, and nothing else", wait(lambda: active("prox-fan-watch"), 60) and not active("prox-fan"))
 ok("`fan on` refuses", sh("fan", "on").returncode == 1)
 clear()
 

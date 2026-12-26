@@ -78,11 +78,13 @@ def set_paths(state_dir="/var/lib/prox-fan", run_dir="/run/prox-fan"):
     """All state paths in one place (tests point them at a temporary folder)."""
     global STATE_DIR, RUN_DIR, INHIBIT, OWNER, HB_FAILED, PROBE, CALIB, OVR_STAMP
     global STATUS, GUARD_STATUS, DISARM, DISARM_TAKEN, DISARM_USED, DISARM_ACK, RESUME_AUTH, LOCK, HW_LOCK, INHIBIT_LOCK
-    global ADMISSION, EVERYDAY_RUN, RETURNED, CARRY, WATCH_RUN, LEASE
+    global ADMISSION, EVERYDAY_RUN, RETURNED, CARRY, WATCH_RUN, LEASE, OPEN, CLAIMED
     global OVR_STAMP_RUN, BLIND_LOCK, CYCLES
     STATE_DIR, RUN_DIR = state_dir, run_dir
     INHIBIT = state_dir + "/inhibit"
+    CLAIMED = INHIBIT + ".s14-reviewed"  # the reasons that a session's review has taken and not yet settled
     OWNER = state_dir + "/manual-owner"
+    OPEN = state_dir + "/everyday-open.json"  # an everyday run from before its first touch of the override until its end is confirmed (unfinished)
     HB_FAILED = state_dir + "/handback-failed"
     PROBE = state_dir + "/probe.json"
     CALIB = state_dir + "/calibration.json"
@@ -646,27 +648,42 @@ def _look(path):
         return None
 
 
+def unfinished():
+    """What an earlier run or a review left open, by files that outlive a reset: nothing starts before somebody has looked."""
+    out = []
+    if os.path.lexists(OPEN):
+        out.append("the last everyday run has no confirmed end: the machine or the controller went down while the curve ran or rested after heat")
+    if os.path.lexists(CLAIMED):
+        out.append(f"a review of earlier reasons was not finished ({CLAIMED})")
+    return out
+
+
 def clear_inhibit(cut_off=False):
     """The operator has read the reasons. One of the last resort whose line has no end yet may still be being written: it stays, until it is a minute
-    old and the operator says `cut-off`. What is shown is what goes: one look decides both, and a file that changed since stays."""
+    old and the operator says `cut-off`. What is shown is what goes: one look decides both, and a file that changed since, or that could not be shown, stays."""
     with file_lock(INHIBIT_LOCK, 2, False, "inhibit lock") as held:
         if not held:
             raise Refuse("a reason is being written just now; look at it, then again")
-        seen, out, left = {f: _look(f) for f in inhibits()}, [], []
+        seen, out, left, shown = {f: _look(f) for f in inhibits()}, [], [], set()
         for f, got in seen.items():
             try:
                 out += [x for x in inhibit_lines(f, got[1].decode()) if x not in out]
+                shown.add(f)
             except (OSError, ValueError, TypeError):
-                out.append("reason unreadable")
+                out.append(f"reason unreadable ({os.path.basename(f)})")
         log("clearing: " + "\n".join(out) if seen else "nothing to clear")
         for f, got in seen.items():  # exactly these; one that comes now stays in force
-            whole = not f.startswith(INHIBIT + ".raw-") or got is not None and got[1].endswith(b"\n")
-            if _look(f) != got or not whole and not (cut_off and time.time() - os.path.getmtime(f) >= 60):
+            whole = not f.startswith(INHIBIT + ".raw-") or f in shown and got[1].endswith(b"\n")
+            if f not in shown or _look(f) != got or not whole and not (cut_off and time.time() - os.path.getmtime(f) >= 60):
                 left.append(os.path.basename(f))
             else:
                 os.remove(f)
         if left:
-            raise Refuse(f"not finished, or changed just now, and kept: {left}; a minute after its writer failed: `prox-fan clear-inhibit cut-off`")
+            raise Refuse(f"unreadable, not finished, or changed just now, and kept: {left}; a minute after its writer failed: `prox-fan clear-inhibit cut-off`")
+        if os.path.lexists(OPEN) and not owner_running():
+            log("clearing: the last everyday run without a confirmed end")
+            remove(OPEN)
+            sync_dir(OPEN)
     return 0
 
 
@@ -966,9 +983,18 @@ def recover(hw, alive=None):
     if not ok:
         set_inhibit(f"recovery unresolved (rpm {rpm}, override {final}, release {r['release_ok']})")
     if alive is None:
-        write_status({"mode": "stopped", "recovered": ok, "by": os.environ.get("INVOCATION_ID"), "time": now_utc(),
-                      "wall": time.time()})
+        inv = os.environ.get("INVOCATION_ID")
+        write_status({**_start_of(inv), "mode": "stopped", "recovered": ok, "by": inv, "time": now_utc(), "wall": time.time(), "mono": time.monotonic()})
     return ok
+
+
+def _start_of(inv):
+    """Which start of the curve the last record of this unit was about: its end names it too, for a guard or a watcher that never saw that start (review 47, 294)."""
+    try:
+        s = read_json(STATUS)
+        return {k: s[k] for k in ("nonce", "gen", "policy") if k in s} if inv is not None and inv in (s.get("invocation"), s.get("by")) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 def guard_full_at():
@@ -1220,13 +1246,13 @@ WATCH_LOST_S = 8  # the watcher reports every second, and trips by itself when i
 
 
 def watcher(rest=False):
-    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, and
-    has not seen the power capped (when that was put right, it is started again)."""
+    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, has just
+    read the stock power limits, and has not seen the power capped (when that was put right, it is started again)."""
     try:
         if rest and os.path.exists(WATCH_RUN + "/power.json"):
             return -math.inf
         h = read_json(WATCH_RUN + "/watch.hb")
-        good = is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"]) and not (rest and (h["owed"] != 0 or h["writers"] != 0 or h["aborting"] is not False))
+        good = is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"]) and not (rest and (h["owed"] != 0 or h["writers"] != 0 or h["aborting"] is not False or h["stock"] is not True))
         return h["mono"] if good else -math.inf
     except (OSError, ValueError, KeyError, TypeError):
         return -math.inf
@@ -1366,6 +1392,8 @@ class Controller:
         c = self.cfg
         if blocked():
             raise Refuse(f"inhibited: {why_blocked()}")
+        if again is None and unfinished():
+            raise Refuse(f"{'; '.join(unfinished())}; review, then `prox-fan clear-inhibit`")
         if other_guard(c):
             raise Refuse("a prox-fan-guard of another configuration may be running")
         checked_at, ginv = clock(), None
@@ -1402,6 +1430,9 @@ class Controller:
                 _leased[0] = _leased[0] or auth.get("leased") is True  # it was submitted as an attended run: without its lease it does not go on
             if c["heat_yields"]:  # the guard, and the stop hook, must know of this start before the override goes off
                 try:
+                    if not back:  # on the disk before the override goes off, for a boot after a reset
+                        write_json_atomic(OPEN, {"invocation": os.environ.get("INVOCATION_ID"), "nonce": self.nonce, "time": now_utc()})
+                        sync_dir(OPEN)
                     record_run(nonce=self.nonce, end=None, gen=self.gen)
                     write_json_atomic(STATUS, self.status())
                 except OSError as e:
@@ -1921,7 +1952,7 @@ def end_of_control(hw, reason, fault, alive=None):
     return ok and gone
 
 
-BOOT_ID = re.compile("[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}")
+BOOT_ID = re.compile("[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}")
 
 
 def returns_used(now=None):
@@ -1938,6 +1969,12 @@ def returns_used(now=None):
         if age < RETURNS[-1][0]:
             out.append((age, r))
     return out
+
+
+def return_wait():
+    """Seconds until every one of RETURNS lets the curve return once more; 0 if they do now. Writes nothing. Raises like returns_used()."""
+    ages = sorted(age for age, _ in returns_used())
+    return max(0.0, *(span - ages[most - 1] for span, most in RETURNS if len(ages) >= most), 0.0)
 
 
 def take_return():
@@ -2005,7 +2042,7 @@ class Rest:
     def __init__(self, hw, ctl):
         self.hw, self.ctl, self.cfg = hw, ctl, ctl.cfg
         self.since = self.temp_ok_at = self.rpm_ok_at = self.ovr_ok_at = clock()
-        self.again_at = 0.0
+        self.again_at, self.waits = 0.0, None  # why it waits until then, if that is not about the heat
         self.cooling = Cooling(ctl.cfg["start_max_c"], self.since)
         self.temp = self.rpm = self.on = self.low_since = None
 
@@ -2057,6 +2094,16 @@ class Rest:
                 raise Fault(f"{what} unreadable")
         self.ctl._guard_asks()  # its loss or its emergency is a fault here too; its question about heat has its answer
         return now >= self.not_before and self.cooling.done() and self.full() and guard_calm(self.ctl.ginv) and (not c["always"] or watcher_ready())
+
+
+def guard_hot():
+    """The heat alone keeps the guard from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
+    try:
+        g = read_json(GUARD_STATUS)
+        return (fresh(g) and g["invocation"] == unit_invocation("prox-fan-guard.service") and g["emergency"] is None and g["pending"] is False
+                and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= load_config()["guard_abort_c"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def guard_calm(ginv):
@@ -2150,11 +2197,12 @@ class Run:
             notify("WATCHDOG=1")
         alive()  # the guard's 30 s start here
         t0 = clock()
-        self.record(end=None, reason=why, last=self.last())
+        last = self.last()
+        self.record(end=None, reason=why, last=last)
         if not end_of_control(self.hw, why, False, alive):
             return f"full speed not verified after heat ({why})", EXIT_UNVERIFIED
         rest = Rest(self.hw, self.ctl)
-        self.rests = self.rests[-9:] + [{"gen": self.gen, "reason": why, "time": now_utc(), "mono": rest.since, "full_after_s": round(rest.since - t0, 1), "returned": None}]
+        self.rests = self.rests[-9:] + [{"gen": self.gen, "reason": why, "time": now_utc(), "mono": rest.since, "full_after_s": round(rest.since - t0, 1), "returned": None, "last": last}]
         self.record(end=None, reason=why)
         log(f"boost: at full speed after {rest.since - t0:.1f} s; the curve returns when it is cool")
         while True:
@@ -2168,16 +2216,30 @@ class Run:
             except Exception as e:
                 return f"boost error: {e!r}", EXIT_ERROR
             mean = rest.cooling.mean()
-            self.put(self.say("boost", reason=why, valid=rest.full(), ovr=rest.on, temp_c=rest.temp, temp_mono=rest.temp_ok_at, rpm=rest.rpm,
+            self.put(self.say("boost", reason=why, waits=rest.waits, valid=rest.full(), ovr=rest.on, temp_c=rest.temp, temp_mono=rest.temp_ok_at, rpm=rest.rpm,
                               mean_c=None if mean is None else round(mean, 1), since=rest.cooling.since, not_before=rest.not_before))
             notify("WATCHDOG=1")
             if not cool:
+                continue
+            rest.waits = None
+            if self.cfg["always"] and self.used_up(rest):
                 continue
             try:
                 return self.again(why)
             except NotYet as e:
                 log(f"boost: not yet: {e}")
                 rest.later()
+
+    def used_up(self, rest):
+        """With `always` an allowance that is used up is waited for, at the full speed that is there and without a write; everything else about a return is asked again then."""
+        try:
+            left = return_wait()
+        except (OSError, ValueError, KeyError, TypeError):
+            return False  # again() refuses it
+        if left > 0:
+            rest.again_at, rest.waits = clock() + left, "it returned as often as is allowed in an hour or a day"
+            log(f"boost: {rest.waits}; again in {left / 60:.0f} min")
+        return left > 0
 
     def again(self, why):
         """One attempt to take control again, by the authority of the start of this run and by nothing else. None once the curve is back."""
@@ -2265,7 +2327,7 @@ def run():
     except Refuse as e:
         log(f"refused: {e}")
         if cfg["heat_yields"]:  # Refuse is raised only before the override is touched
-            me.record(end=EXIT_REFUSED, reason=str(e))
+            me.record(end=EXIT_REFUSED, reason=str(e), warm=isinstance(e, NotYet))
         return EXIT_REFUSED
     except Stopped as e:
         how = str(e), EXIT_STOPPED
@@ -2297,7 +2359,10 @@ def run_ended(hw=None):
     if mine and clean and rc == 0 and not blocked():
         try:
             write_json_atomic(EVERYDAY_RUN, dict(rec, confirmed=True))
-        except OSError as e:
+            if os.path.lexists(OPEN) and read_json(OPEN)["invocation"] == rec["invocation"]:
+                remove(OPEN)
+                sync_dir(OPEN)
+        except (OSError, ValueError, KeyError, TypeError) as e:
             log(f"cannot confirm this end: {e}")
     return rc
 
@@ -2779,15 +2844,16 @@ class Guard:
         first seen, by as fresh a record, is `missed`: once."""
         try:
             s = read_json(STATUS)
-            if s.get("policy") != self.policy or not fresh(s):
+            mode = s.get("mode")
+            if s.get("policy") != self.policy or not (0 <= time.monotonic() - s["mono"] < FRESH_S if mode == "stopped" else fresh(s)):  # who wrote that is gone
                 return False
         except (OSError, ValueError, KeyError, TypeError):
             return False
-        mode, was, now = s.get("mode"), self.run, (s.get("invocation"), s.get("gen"), s.get("nonce"))
+        was, now = self.run, (s.get("by" if mode == "stopped" else "invocation"), s.get("gen"), s.get("nonce"))
         if mode in ("verifying", "curve"):
             self.run = now
             return True
-        if mode in ("ending", "recovering") and None not in now and now != was:
+        if mode in ("ending", "recovering", "stopped") and None not in now and now != was:
             try:
                 rec = read_json(EVERYDAY_RUN)  # written before the override went off: this start was authorized
                 if now == (rec.get("invocation"), rec.get("gen"), rec.get("nonce")):
@@ -2876,9 +2942,9 @@ class Guard:
         return min(self.owes().values(), default=None)
 
     def self_due(self):
-        """For a CapFallback beside tick(): this guard hangs in an observation, or did not act on what was due 2 s ago (in an emergency its
-        aborts do, every 30 s)."""
-        due = self.due() if self.emergency is None else None
+        """For a CapFallback beside tick(): this guard hangs in an observation, or did not act on what was due 2 s ago. In an emergency its aborts do,
+        every 30 s; but what one of them left to come due since then does not wait for an observation either (395)."""
+        due = self.due() if self.emergency is None else self.carry if self.carry is not None and self.carry > self.done_at else None
         return math.inf if self.acting else min(self.done_at + GUARD_STUCK_S, math.inf if due is None else due + 2)
 
     def pending(self):
@@ -3077,6 +3143,9 @@ def guard():
             notify("READY=1")
             sent_ready = True
         publish(t, r)
+        if watch is not None and watch.threaded and watch.thread is None:  # nothing would watch over the next observation, which may hang (397)
+            log("guard: no thread to watch over it any more; ending (the stop hook aborts)")
+            return EXIT_ERROR
         if take_disarm(g, me):
             log("guard: disarmed")
             return 0
@@ -3387,13 +3456,17 @@ def restore_cmd(hw=None):
 
 
 def settle(hw=None):
-    """`prox-fan settle`, before the permanent watcher starts, at boot above all: full speed by the BIOS, whatever the last run left. Manual control that
-    was never released means that the machine or the controller went down in control: nothing starts until that was reviewed."""
+    """`prox-fan settle`, before the permanent watcher starts, at boot above all: full speed by the BIOS, whatever the last run left, and by nothing else: a call of the
+    fan driver may hang, and the watcher must not wait for it. The watcher sees for itself whether the fan obeys, and caps the power if it does not. What the last run
+    left open is an inhibit; after the review `fan on` or `prox-fan restore` gives manual control back in the driver as well."""
     if not writers_quiet():
         raise Refuse("something of prox-fan is running")  # the watcher was started beside it, and judges it
-    if owner_state() == "held":
-        set_inhibit("manual control was never released: the machine or the controller went down while the curve ran")
-    return 0 if recover(hw or Hw()) else EXIT_UNVERIFIED
+    on = _protect(hw or Hw(), False)["ovr"]  # as without the hardware lock: the override only
+    for why in unfinished() + (["manual control was never released: the machine or the controller went down while the curve ran"] if owner_state() == "held" else []):
+        set_inhibit(why)
+    if on is not True:
+        set_inhibit(f"FanCtrlOvrd read {on} before the permanent watcher started")
+    return 0 if on is True else EXIT_UNVERIFIED
 
 
 POWERCAP_ROOT = "/sys/class/powercap"

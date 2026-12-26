@@ -777,11 +777,11 @@ class Judge:
         """A controller that yields to heat goes on without control and may take it again: each start of it has a number of its own (`gen`), published before the
         override goes off, and each end is owed full speed like any other, also of one that systemd is already stopping when it is first seen (294)."""
         mode, gen, nonce, first = s.get("mode"), s.get("gen"), s.get("nonce"), self.gen is None
-        if (self.units is None or not self.inv or s.get("invocation") != self.inv or not pf.is_num(gen) or not (first or nonce == self.nonce)
-                or mode not in ("recovering", "boost", "verifying", "curve", "ending")):
+        if (self.units is None or not self.inv or s.get("by" if mode == "stopped" else "invocation") != self.inv or not pf.is_num(gen) or not (first or nonce == self.nonce)
+                or mode not in ("recovering", "boost", "verifying", "curve", "ending", "stopped")):
             return
         there, begun = self.units[CTL]["ActiveState"] in ON, first or gen > self.gen
-        over = begun and not first and not self.on and (mode == "ending" or not there)
+        over = begun and not first and not self.on and (mode in ("ending", "stopped") or not there)
         if not there and not over:
             return
         self.rest, self.gen, self.nonce = there and mode in ("recovering", "boost"), gen, nonce
@@ -792,6 +792,10 @@ class Judge:
         elif mode in ("verifying", "curve") and not self.on and begun and not first:
             self._started(self.inv, now)
             self.ended_inv = None  # the same unit is in control again
+
+    def stock(self, now):
+        """The stock limits, by readings that are fresh."""
+        return "power" in self.read and self.state == "stock" and self.pbad == 0 and now - self.at["power"] < BEAT_S
 
     def _read(self, key, t0, at):
         self.at[key], self.t0[key] = at, t0
@@ -1006,13 +1010,17 @@ class Act:
         self.by = f"s14 {me}" if ATTENDED else me
 
     def trip(self, key, reason, since):
+        self.end_lease()
         self.owe("full", key, since, ANSWER_S, reason)
         self.protect(reason)
         self.crew.send(("note",), note, "tripped", f"{self.me}: {reason}")
         log(f"TRIP {key}: {reason}")
 
+    def end_lease(self):
+        self.crew.send(("lease",), pf.end_lease)  # what an attended controller reads before its next command and its next return, whatever else takes long
+
     def protect(self, reason):
-        self.crew.send(("lease",), pf.end_lease)  # what an attended controller reads before its next command, whatever else takes long
+        self.end_lease()
         with self.lock:  # one abort at a time; a loss during one is followed by another
             self.want, start, self.aborting = reason, not self.aborting, True
         if start and not self.crew.send(("abort",), self._aborts, here=False):  # no thread to wait for it: then nobody waits
@@ -1042,14 +1050,15 @@ class Act:
         self.crew.send(("cap", "mode"), set_power_mode, "capped", why)
 
     def stop(self, reason):
-        """Only remembered: the record of this round, which names the controller, is written before anything is stopped."""
+        """Its authority ends now; the rest is only remembered: the record of this round, which names the controller, is written before anything is stopped, and may take long (391)."""
+        if self.halt is None:
+            self.end_lease()
         self.halt = reason
 
     def dispatch(self):
         reason, self.halt = self.halt, None
         if reason is None:
             return
-        self.crew.send(("lease",), pf.end_lease)  # first: systemd may take long, and an attended controller may be about to return
         log(f"STOP: {reason}")
         self.crew.send(("note",), note, "stopped", reason)
         self.crew.send(("stop",), self._stop)
@@ -1156,11 +1165,12 @@ class Monitor:
         if inhibited() == r.get("inhibit") and self.may_go(self.ask_at, issued):  # the disk first
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")
+            settled(self.enf)
             return True
         return False
 
     def beat(self, name):
-        beat(name, owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), owed=len(self.enf.owed), writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -1193,8 +1203,8 @@ class Monitor:
 
 
 def watch():
-    if not ATTENDED:  # what an earlier watcher owed was answered or capped by its stop hook, which has ended; this one begins with a duty of its own
-        for f in glob.glob(f"{RUN}/duty/*") + [f"{RUN}/{x}" for x in ("tripped", "stopped", "power.json", "watch.hb", "watch.retire", "watch.retired", "watch.ended")]:
+    if not ATTENDED:  # a duty that is still there was never answered: it is taken over, with its own deadline (396)
+        for f in [f"{RUN}/{x}" for x in ("tripped", "stopped", "power.json", "watch.hb", "watch.retire", "watch.retired", "watch.ended")]:
             pf.remove(f)
     m = Monitor("watcher", True)
     m.start()
@@ -1203,6 +1213,13 @@ def watch():
         m.look(beat_age("keeper"))
         return m.leave("watch")
     return m.go("watch", one)
+
+
+def settled(enf):
+    """The permanent watcher or its stop hook ends and owes nothing: what a late write left of a duty that it answered is no duty of the next one."""
+    if not ATTENDED:
+        for f in enf.seen:
+            pf.remove(f)
 
 
 def bye(within=20):
@@ -1279,11 +1296,18 @@ def post(name, limit=150):
             enf.step()
         except Exception as e:
             log(f"stop hook: {e!r}")
-        crew.last_resort()  # everything was asked for by now
+        if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
+            enf.capper.step("no thread to protect with")
+        while crew.last_resort() and any(key[0] == "cap" for key, *_ in list(crew.undone)):  # everything was asked for by now, the caps first
+            pass
         if not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:
             break
         sleep(0.5)
     log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
+    if not ATTENDED and (enf.owed or enf.looked is None):  # or it could not see what is: after a stop nobody else starts it again; refused while the machine goes down
+        pf.systemctl("start", "--no-block", "prox-fan-watch.service")
+    elif not enf.owed:
+        settled(enf)
     return 0 if not enf.owed and act.aborted == 0 else 1
 
 

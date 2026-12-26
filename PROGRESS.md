@@ -149,6 +149,9 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline |
 | 43 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS | seven of nine met, 360 and 366 open, new 368-370; and one watched run of the everyday curve, ten minutes at most, one start |
 | 44 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS; three designs agreed with changes | session: 366, 368, 371-375; an hour of the everyday curve with at most six starts; settings for about 80 C; the return after heat; always on. The first three are built, with 292-295 |
+| 45 | CHANGES REQUIRED | the 80 C settings accepted, a return at a mean of 72 C at most; 379-392 in the return, its record and the script of the longer run |
+| 46 | CHANGES REQUIRED | three verdicts: return code, longer attended run, unattended use; attended points made, unattended ones 394-402 made on branch `unattended` |
+| 47 | RETURN CODE APPROVED FOR ATTENDED USE; WATCHED RUN APPROVED | up to eight hours with ordinary work, returns by the software itself; what is left of 294, 371, 383, 386, 391 and new 403 made on branch `unattended` |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -169,7 +172,7 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Review 45: the 80 C settings, the return after heat and the points of review 44; then a longer watched run with them.
+2. The attended run of up to eight hours approved by review 47, begun 2026-12-26: temperatures at the new low speeds, returns after heat, sound.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
 4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
-   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). Then review 46 against U1-U11.
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of review 46 are made on branch `unattended`; next is its review.
