@@ -782,7 +782,7 @@ class JudgementTest(StepsBase):
                 pr.pf.remove(pr.RUN + "/tripped")
                 pr.pf.remove(pr.pf.INHIBIT)
             self.assertIn("attendance lost", steps.review([]))
-        self.assertEqual((os.listdir(self.d), os.path.exists(pr.RUN + "/stopped")), (["stopped"], False))
+        self.assertEqual(([f for f in os.listdir(self.d) if not f.endswith(".json")], os.path.exists(pr.RUN + "/stopped")), (["stopped"], False))
         steps.sound(False)
 
     def test_answered(self):

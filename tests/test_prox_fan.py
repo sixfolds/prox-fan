@@ -2104,7 +2104,7 @@ class TestBoost(FakeTime):
             rc, rec = self.go(self.heat, until=900)
         self.assertEqual((rc, rec["end"], rec["gen"], os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 0, 2, False))
         self.assertEqual(self.names(), ["verifying", "curve", "recovering", "boost", "verifying", "curve", "ending", "stopped"])
-        full = dict(self.modes)["boost"]
+        full = rec["rests"][0]["mono"]  # when full speed was verified
         self.assertEqual(len(self.offs), 2)
         self.assertTrue(300 <= self.offs[1] - full <= 310, self.offs[1] - full)
         self.assertEqual((len(rec["rests"]), rec["rests"][0]["gen"], rec["rests"][0]["reason"]), (1, 1, "critical 96C"))
