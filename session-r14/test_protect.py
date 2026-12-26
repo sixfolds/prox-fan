@@ -1629,9 +1629,9 @@ class ActTest(Base):
                     did.append("owe")
                 crew = FakeCrew if thread else pr.Crew
                 with mock.patch.dict(os.environ, env), mock.patch.object(pr.Sampler, "_run", lambda s: made.append(s)), mock.patch.multiple(
-                        pr, ATTENDED=False, sleep=sleep, Crew=crew, temp=lambda: 50.0, fan_reading=lambda: (rpm, self.clock(), True, self.clock()), zones=lambda: ["z"], create=owe,
+                        pr, ATTENDED=False, sleep=sleep, Crew=crew, temp=lambda: 50.0, fan_reading=lambda: (rpm, self.clock(), True, self.clock()), zones=lambda: ["z"],
                         lower=lambda z, i: did.append("cap"), caps_bad=lambda: [] if not thread else ["no"], spawn=pr.spawn if thread else mock.Mock(side_effect=RuntimeError("no thread"))), \
-                        mock.patch.object(pr.pf, "systemctl", lambda *a, **k: asked.append(a)):
+                        mock.patch.object(pr, "create", owe), mock.patch.object(pr.pf, "systemctl", lambda *a, **k: asked.append(a)):
                     pr.pf.write_json_atomic(pr.RUN + "/duty/x-1.json", {"kind": "full", "name": "x", "since": self.clock(), "by": self.clock() + 30, "why": "w"})
                     pr.post("watch")
                 self.assertEqual(asked.count(("start", "--no-block", "prox-fan-watch.service")), started)
