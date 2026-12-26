@@ -29,6 +29,7 @@ LOGS = "/var/log/fan-log"
 LOG_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c"]
 RECORDS = [RUN + "/cycles.jsonl*", "/root/prox-fan-evidence/**/*.jsonl"]
 KEEP_DAYS, MIN_FREE = 400, 2_000_000_000  # about 3 MB a day
+APPEND = 1 << 20  # more than one line, a header, a new file and the blocks for them can take
 EVERY_S, SLOW_S, JOURNAL_S, FRESH_S = 3, 15, 30, 3
 POINTS = 6000  # most records of one session that are sent
 
@@ -192,12 +193,13 @@ def past():
     return {"type": "past", "csv": "\n".join([",".join(LOG_HEAD), *rows])}
 
 
-def prune():
-    """Before every line: the oldest days go beyond KEEP_DAYS, or while less than MIN_FREE is free (another program may fill the disk). Is there room now?"""
-    days = sorted(glob.glob(LOGS + "/fan-*.csv"))
-    while len(days) > 1 and (len(days) > KEEP_DAYS or shutil.disk_usage(LOGS).free < MIN_FREE):
+def prune(path):
+    """Before every line for the file `path`: the oldest days go beyond KEEP_DAYS, a new one counted, or while less than MIN_FREE would be free after it (another program may fill the disk).
+    Is there room now?"""
+    days, new, short = sorted(glob.glob(LOGS + "/fan-*.csv")), not os.path.exists(path), lambda: shutil.disk_usage(LOGS).free < MIN_FREE + APPEND
+    while len(days) > 1 and (len(days) + new > KEEP_DAYS or short()):
         os.remove(days.pop(0))
-    return shutil.disk_usage(LOGS).free >= MIN_FREE
+    return not short()
 
 
 def log(rounds=None):
@@ -211,12 +213,12 @@ def log(rounds=None):
         prev, d = reading(prev, paths)
         s, out = d["status"] or {}, io.StringIO()
         d.update({k: s.get(k) for k in ("target_rpm", "ema_c", "thermal_high")}, cpu_max_c=max((t for t in (*top, d["cpu_c"]) if t is not None), default=None))
-        if prune() != room:  # the page shows a log that stopped, the journal why
+        path = f"{LOGS}/fan-{d['utc'][:10]}.csv"
+        if prune(path) != room:  # the page shows a log that stopped, the journal why
             room = not room
             print("logging again" if room else f"NOT logging: less than {MIN_FREE // 10**9} GB free", flush=True)
         if not room:
             continue
-        path = f"{LOGS}/fan-{d['utc'][:10]}.csv"
         with open(path, "a+", newline="") as f:
             w = csv.writer(out, lineterminator="\n")
             if f.tell() == 0:

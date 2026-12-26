@@ -73,13 +73,18 @@ class Log(Base):
         h.LOGS, h.KEEP_DAYS = logs.name, 3
         for d in range(1, 6):
             open(os.path.join(logs.name, f"fan-2026-01-0{d}.csv"), "w").close()
+        most, real = [], h.shutil.disk_usage
+        self.addCleanup(setattr, h.shutil, "disk_usage", real)
+        h.shutil.disk_usage = lambda path: most.append(len(os.listdir(logs.name))) or real(path)
         h.log(2)  # begins a new day
+        self.assertEqual(most[-1], 3)
+        self.assertEqual(most[0], 2)  # the last old one had gone before the new file came
         left = sorted(os.listdir(logs.name))
         self.assertEqual((len(left), left[:2]), (3, ["fan-2026-01-04.csv", "fan-2026-01-05.csv"]))
-        day, full, real = os.path.join(logs.name, left[-1]), collections.namedtuple("Usage", "free")(0), h.shutil.disk_usage
+        Usage = collections.namedtuple("Usage", "free")
+        day, full = os.path.join(logs.name, left[-1]), Usage(h.MIN_FREE + h.APPEND - 1)  # the line itself may not take the last of it either
         with open(day) as f:
             before = f.read()
-        self.addCleanup(setattr, h.shutil, "disk_usage", real)
         h.shutil.disk_usage = lambda path: full  # another program filled it, in the middle of a day
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
@@ -89,7 +94,7 @@ class Log(Base):
             self.assertEqual(f.read(), before)
         with contextlib.redirect_stdout(said):
             h.log(1)
-            h.shutil.disk_usage = real
+            h.shutil.disk_usage = lambda path: Usage(h.MIN_FREE + h.APPEND)
             h.log(1)
         self.assertEqual(said.getvalue().count("NOT logging"), 2)  # once for each time it was started
         with open(day) as f:
