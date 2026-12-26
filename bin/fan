@@ -2,7 +2,7 @@
 """fan: see what the fan is doing, turn the curve on or off, or change a curve setting.
 
   fan                      current status
-  fan on                   quiet fan curve on, with its guard (the CPU at or under 65 C, or at or under 72 C on average
+  fan on                   quiet fan curve on, with its guard (the CPU at or under 65 C, or at or under 78 C on average
                            after five minutes at full speed with the guard on)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
   fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 70:2000 80:3200 86:4017

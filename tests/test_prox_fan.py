@@ -2513,12 +2513,12 @@ class TestBoost(FakeTime):
         self.assertEqual((between, len(self.offs)), ([], 1))
 
     def test_it_waits_for_a_cool_minute(self):
-        """Its mean at or under 72 C, and the last two readings below the start limit; heat alone is no fault of a boost."""
-        for name, warm, back in (("mean", 73, False), ("mean at the limit", 72, True), ("hot", 99, False)):
+        """Its mean at or under 78 C, and the last two readings below the start limit; heat alone is no fault of a boost."""
+        for name, warm, cool, back in (("mean", 84, 70, False), ("a machine at work", 80, 70, True), ("last readings", 76, 76, False), ("hot", 99, 99, False)):
             with self.subTest(name):
                 self.tearDown()
                 self.setUp()
-                rc, rec = self.go(lambda t: self.heat(t) if t < 40 else warm, until=1500)
+                rc, rec = self.go(lambda t: self.heat(t) if t < 40 else warm if t % 21 < 14 else cool, until=1500)
                 self.assertEqual((rc, rec["gen"], os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 2 if back else 1, False))
 
     def test_spikes_do_not_hold_it_back_for_ever(self):
@@ -2872,7 +2872,7 @@ class TestCooling(unittest.TestCase):
         return c
 
     def test_its_limits(self):
-        for name, temps, ok in (("too short", [60] * 300, False), ("5 min", [60] * 301, True), ("mean at the limit", [72] * 301, True), ("mean", [72] * 300 + [74], False), ("last at the limit", [60] * 300 + [75], False),
+        for name, temps, ok in (("too short", [60] * 300, False), ("5 min", [60] * 301, True), ("mean at the limit", [79] * 299 + [39] * 2, True), ("mean", [79] * 299 + [40, 39], False), ("last at the limit", [60] * 300 + [75], False),
                                 ("the one before", [60] * 299 + [75, 60], False), ("spikes before", [60] * 280 + [99] * 5 + [60] * 16, True), ("hot minute", [60] * 241 + [80] * 58 + [60] * 2, False)):
             with self.subTest(name):
                 self.assertIs(self.cooling(temps).done(), ok)

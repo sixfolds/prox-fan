@@ -28,6 +28,8 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   bursts of 95-100 C sent it to full speed four times; it came back by itself every time, about 5 min later, without a fault. Two of the first five were the guard's: spikes over 90 C less than 5 s apart passed for one long heat.
 - **Always on, reviews 47 and 48** (branch `unattended`, not installed): both required changes. Those of review 48 are made: critical heat now means 5 s at 95 C instead of three readings, a reserve process keeps the watcher's
   deadlines when it is gone, and 371, 394-399, 401 and 403-408. A heat now ends for guard and watcher after 3 s of cooler readings, not 5: the recorded busy quarter of an hour then asks once instead of four times. The new heat rule needs a watched run of its own first. Unattended use is not approved.
+- **Review 49** approved one more watched run of up to 8 h, with critical heat after 5 s at 95 C, 3 s of cooler readings and the return at a mean of 78 C instead of 72: at a steady 65 W the fifth
+  heat of the run above kept the fan at full speed for more than an hour, at 73-78 C. For unattended use it requires more changes (371, 399, 403, 406-408, 410-413).
 - **All tests run in GitHub Actions only** (operator, 2026-12-26), also those that a session used to repeat on the host. The simulation there still has the session settings of revision 13, not these.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
@@ -156,6 +158,8 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 45 | CHANGES REQUIRED | the 80 C settings accepted, a return at a mean of 72 C at most; 379-392 in the return, its record and the script of the longer run |
 | 46 | CHANGES REQUIRED | three verdicts: return code, longer attended run, unattended use; attended points made, unattended ones 394-402 made on branch `unattended` |
 | 47 | RETURN CODE APPROVED FOR ATTENDED USE; WATCHED RUN APPROVED | up to eight hours with ordinary work, returns by the software itself; what is left of 294, 371, 383, 386, 391 and new 403 made on branch `unattended` |
+| 48 | CHANGES REQUIRED | unattended use: 371, 394-399, 401-403 and new 404-408; critical heat to be 5 s at 95 C; made |
+| 49 | WATCHED RUN APPROVED WITH CHANGES; unattended use: CHANGES REQUIRED | a heat ends after 3 s of cooler readings, return at a mean of 78 C, both made; 371, 399, 403, 406-408 left and new 410-413 |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
