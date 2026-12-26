@@ -1450,6 +1450,7 @@ class PostTest(Base):
             self.assertEqual((pr.duties(), pr.rj(pr.RUN + "/reserve.json")), ([], {"pid": os.getpid(), "at": t, "owed": [d["file"]]}))
             self.each = lambda: seen.append(pr.rj(d["file"])) or self.clock() - t > 40 and setattr(self, "rpm", 5600)
         self.assertEqual(self.reserve(dies, [d]), 0)
+        self.assertEqual([x for x in self.did if isinstance(x, str)], [])  # the hook does the rest
         self.assertTrue(self.did and 14 <= self.did[0] - t <= 15, self.did)
         self.assertEqual((seen[0], pr.duties()), ({k: v for k, v in d.items() if k != "file"}, []))  # for whoever comes next, with its own time
 

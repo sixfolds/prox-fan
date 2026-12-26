@@ -34,6 +34,8 @@ SESSION = sys.argv[1:] == ["session"]
 UNITS = ("prox-fan-boot", "prox-fan", "prox-fan-guard", "prox-fan-watch")
 SESSION_UNITS = ("s14-watch", "s14-keeper") if SESSION else ()
 BOUND = {"sys/class": "/sys/class", "sys/module": "/sys/module", "sys/devices/system/cpu": "/sys/devices/system/cpu", "dev/cpu": "/dev/cpu", "boot_id": "/proc/sys/kernel/random/boot_id"}
+if SESSION:
+    del BOUND["boot_id"]  # no boots here, and the steps read the journal of this one
 OVR = "sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/current_value"
 FAN, ENABLE, STATE = "sys/class/hwmon/hwmon1/fan1_input", "sys/class/hwmon/hwmon1/pwm1_enable", "sys/class/thermal/cooling_device0/cur_state"
 INHIBIT, OWNER = "/var/lib/prox-fan/inhibit", "/var/lib/prox-fan/manual-owner"
@@ -231,6 +233,7 @@ def session():
     threading.Thread(target=guest, daemon=True).start()
     with open("/dev/kmsg", "w") as f:  # what the patched driver says when it is loaded
         f.write("<6>dell_smm_hwmon: Forcing automatic/manual fan control commands\n")
+    ok("the kernel journal reaches the driver load", wait(lambda: "dell_smm_hwmon: Forcing automatic/manual fan control commands" in sh("journalctl", "-k", "-b", "--no-pager").stdout, 10))
     want = json.loads(json.dumps(dict(pf.everyday(pf.load_config()), auto_return=False)))
     pf.write_json_atomic(LIB + "/session-r14/everyday.json", {"config": want, "policy": pf.policy(want)})
     steps.E = "/root/s14-evidence"
@@ -253,7 +256,7 @@ def session():
     pf.write_json_atomic(steps.E + "/state/control.json", {"controller": None})  # as `enter` begins them
     pf.write_json_atomic(steps.E + "/state/yields.json", {"list": []})
     pf.write_json_atomic(OWNER, {"state": "released"})
-    link = subprocess.Popen(["bash", "-c", f"while sleep 2; do echo; done | /usr/bin/python3 {pr.HERE}/protect.py attend"], start_new_session=True)
+    link = subprocess.Popen(["bash", "-c", f"while sleep 2; do echo; done | /usr/bin/python3 {pr.HERE}/protect.py attend"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # else it keeps the log of a failed run open
     try:
         time.sleep(3)
         steps.D = steps.E + "/state"

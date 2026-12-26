@@ -112,7 +112,7 @@ jobs:
 
   session:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     continue-on-error: true  # new: until it has passed once
     steps:
       - uses: actions/checkout@v4
