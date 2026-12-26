@@ -138,7 +138,7 @@ const legend = (box, items) => box.replaceChildren(...items.map(([key, name, kin
 // ---------- state
 
 let rows = [], now = null, heardAt = 0, lost = false, drawnAt = 0, wasLive = null;
-let draft = null, good = false, curves = null, configSeen = null, replay = null, replayAt = 0, replayNote = "", busy = false;
+let draft = null, good = false, curves = null, configSeen = null, replay = null, replayAt = 0, replayNote = "", busy = false, unread = true;  // unread: the machine's settings have not arrived yet
 const chart = new TimeChart($("live-chart"), "Temperature and fan speed over time.");
 const range = () => +document.querySelector("input[name=range]:checked").value;
 const age = () => now?.age == null ? null : now.age + (performance.now() - heardAt) / 1000;
@@ -428,7 +428,8 @@ async function check() {
 }
 
 async function loadCurves() {
-  const first = !curves;
+  const first = unread;
+  unread = now.slow?.config == null;
   curves = await api("/api/curves");
   if (first) draft = structuredClone(curves.draft || curves.builtin["Everyday default"] || curves.builtin["On the machine now"] || curves.builtin["Project default"]);
   const least = curves.builtin["Slowest allowed"], picked = $("presets").value;
@@ -436,7 +437,7 @@ async function loadCurves() {
   $("presets").replaceChildren(...Object.keys(curves.presets).map(n => el("option", {value: "p" + n}, n)), ...Object.keys(curves.builtin).map(n => el("option", {value: "b" + n}, n)));
   if (picked) $("presets").value = picked;
   $("b-del").disabled = !$("presets").value.startsWith("p");
-  if (first) changed(); else { drawCurve(); later(); }
+  if (unread) drawCurve(); else if (first) changed(); else { drawCurve(); later(); }
 }
 
 $("presets").onchange = () => { $("b-del").disabled = !$("presets").value.startsWith("p"); };

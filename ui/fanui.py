@@ -380,7 +380,7 @@ class Curves:
 
     def builtin(self, slow):
         cfg = config(slow)
-        out = {"Project default": pf.DEFAULTS["curve"]}
+        out = {} if cfg["levels"] else {"Project default": pf.DEFAULTS["curve"]}  # slower than everyday use allows
         if slow and slow.get("config") is not None:
             out["On the machine now"] = cfg["curve"]
         if cfg["levels"]:
