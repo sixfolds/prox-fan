@@ -1244,9 +1244,10 @@ def writer_jobs(timeout=SYSTEMCTL_TIMEOUT_S):
 
 
 def pid_alive(pid):
+    """One that has ended is still in /proc until its parent has taken note, and does nothing any more (444)."""
     try:
-        return os.path.isdir(f"/proc/{int(pid)}")
-    except (ValueError, TypeError):
+        return read(f"/proc/{int(pid)}/stat").rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
+    except (OSError, ValueError, TypeError, IndexError):
         return False
 
 
@@ -1304,34 +1305,41 @@ WATCH_LOST_S = 8  # the watcher reports every second, and trips by itself when i
 RESERVE_LOST_S = 6  # how long an answer of its reserve counts
 
 
-def watcher(rest=False):
-    """When the permanent watcher last reported, by its own clock; -inf if it does not run. `rest`: only if it owes, writes and aborts nothing, its last reading of the power
-    limits showed the stock ones, it has not seen the power capped (when that was put right, it is started again), its reserve's own last answer is to the same count and holds
-    nothing either, and it has judged a whole round since the guard is well (444). Then it is no later than that reading began, and in time for the end of that answer."""
+def watcher():
+    """When the permanent watcher last reported, by its own clock; -inf if it does not run."""
     try:
-        if rest and os.path.exists(WATCH_RUN + "/power.json"):
-            return -math.inf
         h = read_json(WATCH_RUN + "/watch.hb")
-        if not (is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"])):
-            return -math.inf
-        if not rest:
-            return h["mono"]
-        r = read_json(WATCH_RUN + "/reserve.json")
-        try:
-            well = read_guard()["healthy_since"]
-        except FileNotFoundError:  # there is none yet: who needs one asks for it himself
-            well = None
-        good = (h["owed"] == 0 and h["writers"] == 0 and h["aborting"] is False and h["stock"] is True and h["reserve"] is True
-                and r["invocation"] == h["invocation"] and pid_alive(r["pid"]) and r["rev"] == h["rev"] and r["owed"] == [] and r["at"] <= clock()
-                and (well is None or h["judged"] >= well))
-        return min(h["mono"], h["stock_at"], r["at"] + RESERVE_LOST_S - FRESH_S) if good else -math.inf
+        return h["mono"] if is_num(h["mono"]) and h["mono"] <= clock() and pid_alive(h["pid"]) else -math.inf
     except (OSError, ValueError, KeyError, TypeError):
         return -math.inf
 
 
-def watcher_ready():
-    at = watcher(rest=True)  # before the clock
-    return clock() - at < FRESH_S
+def watcher_rests():
+    """(by when the permanent watcher was at rest, when its last whole round of judgement began); -inf if it is not. At rest it owes, writes and aborts nothing, its last reading of
+    the power limits showed the stock ones, it has not seen the power capped (when that was put right, it is started again), and its reserve's own last answer is to the same count
+    and holds nothing either (444). The first is no later than that reading began, and in time for the end of that answer. Who asks reads the guard afterwards (445, 446)."""
+    try:
+        if not os.path.exists(WATCH_RUN + "/power.json"):
+            h, r = read_json(WATCH_RUN + "/watch.hb"), read_json(WATCH_RUN + "/reserve.json")
+            if (all(is_num(x) for x in (h["mono"], h["judged"], h["stock_at"], r["at"])) and 0 <= h["judged"] <= h["mono"] and max(h["mono"], r["at"]) <= clock()
+                    and h["owed"] == 0 and h["writers"] == 0 and h["aborting"] is False and h["stock"] is True and h["reserve"] is True
+                    and r["invocation"] == h["invocation"] and r["rev"] == h["rev"] and r["owed"] == [] and pid_alive(h["pid"]) and pid_alive(r["pid"])):
+                return min(h["mono"], h["stock_at"], r["at"] + RESERVE_LOST_S - FRESH_S), h["judged"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return -math.inf, -math.inf
+
+
+def judged_since_well(judged, g):
+    """The watcher began a whole round after the guard of this record was well: it knows of everything that this guard waited for (444, 447)."""
+    well = g.get("healthy_since")
+    return is_num(well) and 0 <= well <= judged
+
+
+def watcher_ready(g=None):
+    """`g`: the record of the healthy guard; None before there is one."""
+    at, judged = watcher_rests()  # before the clock
+    return clock() - at < FRESH_S and (g is None or judged_since_well(judged, g))
 
 
 def guard_matches(g, cfg):
@@ -1575,7 +1583,9 @@ class Controller:
     def _protected(self, ginv, exc):
         """The guard and, with `always`, the permanent watcher are there and wait for nothing, by records judged by the time after both were read. That time, and why the heat
         alone keeps this guard from being healthy, if it does and this start is not published yet."""
-        g, seen, hot = None, None, None
+        g, seen, judged, hot = None, None, None, None
+        if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
+            seen, judged = watcher_rests() if exc is Refuse else (watcher(), None)
         if ginv is not None:
             try:
                 g = read_guard()
@@ -1583,9 +1593,6 @@ class Controller:
                 pass
             if self.gen > 1 and g is not None:  # a return
                 no_emergency(g, ginv)
-        if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
-            seen = watcher(rest=exc is Refuse)
-        if ginv is not None:
             try:
                 ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
             except (KeyError, TypeError, AttributeError):
@@ -1605,7 +1612,7 @@ class Controller:
             raise exc("prox-fan-guard record not fresh any more during acquisition")
         if seen is not None:
             self.watch_mono = seen
-            if not 0 <= now - seen < FRESH_S:
+            if not 0 <= now - seen < FRESH_S or exc is Refuse and not hot and not judged_since_well(judged, g or {}):
                 raise exc("the permanent watcher is not there, or still waits for something")
         return now, hot
 
@@ -2226,7 +2233,7 @@ class Rest:
             if now - at >= limit:
                 raise Fault(f"{what} unreadable")
         self.ctl._guard_asks()  # its loss or its emergency is a fault here too; its question about heat has its answer
-        return now >= self.not_before and self.cooling.done() and self.full() and guard_calm(self.ctl.ginv) and (not c["always"] or watcher_ready())
+        return now >= self.not_before and self.cooling.done() and self.full() and guard_calm(self.ctl.ginv, c["always"])
 
 
 def only_hot(g, inv, cfg):
@@ -2252,12 +2259,15 @@ def no_guard():
     return (NotYet if guard_hot() else Refuse)("prox-fan-guard is not running healthy with these settings")
 
 
-def guard_calm(ginv):
-    """By its record alone: this guard is healthy, waits for nothing and has seen the machine cool at full speed for long enough."""
+def guard_calm(ginv, always=False):
+    """By its record alone: this guard is healthy, waits for nothing and has seen the machine cool at full speed for long enough. With `always` the permanent watcher is ready
+    for it as well, by records that were read before."""
     try:
+        at, judged = watcher_rests() if always else (None, None)
         g = read_guard()
         no_emergency(g, ginv)
-        return good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
+        return (good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
+                and (not always or clock() - at < FRESH_S and judged_since_well(judged, g)))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

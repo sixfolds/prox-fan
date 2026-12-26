@@ -28,6 +28,7 @@ _spec = importlib.util.spec_from_loader("prox_fan", _loader)
 pf = importlib.util.module_from_spec(_spec)
 _loader.exec_module(pf)
 pf.log = lambda msg: None
+PID_ALIVE = pf.pid_alive
 
 KERNEL, SRCV, BOOT = "7.0.14-33-pve", "PATCHED123", "00000000-0000-4000-8000-000000000001"
 IDENT = {"kernel": KERNEL, "srcversion": SRCV, "fan_control": 2, "boot_id": BOOT}
@@ -2338,11 +2339,13 @@ class TestAlways(FakeTime):
                                                                                               "is dead": {"pid": -5}, "answered long ago": {"at": self.clock.t - 6}, "answered at another time": {"at": self.clock.t + 9}}.items()],
                            ("no answer of the reserve", lambda: self.beat() or pf.remove(pf.WATCH_RUN + "/reserve.json")), ("nothing judged", lambda: self.beat(judged=None)),
                            ("not judged since the guard is well", lambda: self.beat() or self.guard(healthy_since=self.clock.t + 0.1)),
+                           ("judged after its own report", lambda: self.beat(mono=self.clock.t - 1, judged=self.clock.t - 0.5)), ("judged before time", lambda: self.beat(judged=-1.0)),  # review 62, 447
+                           *[(f"the guard is well since {x!r}", lambda x=x: self.beat() or self.guard(healthy_since=x)) for x in (None, -1.0, "x")],
                            ("no such field", lambda: pf.write_json_atomic(pf.WATCH_RUN + "/watch.hb", {"mono": self.clock.t, "pid": os.getpid()})),
                            ("capped before", lambda: self.beat() or pf.write_json_atomic(pf.WATCH_RUN + "/power.json", {}))):
             with self.subTest(name):
                 make()
-                self.assertFalse(pf.watcher_ready())
+                self.assertFalse(pf.watcher_ready(pf.read_guard()))
                 self.hw = FakeHw(ovr=True)
                 c = pf.Controller(self.hw, dict(self.c0), IDENT)
                 self.authorise()
@@ -2352,12 +2355,8 @@ class TestAlways(FakeTime):
                 self.guard()
         pf.remove(pf.WATCH_RUN + "/power.json")
         self.beat(held={"at": self.clock.t - 5.9})
-        self.assertTrue(pf.watcher_ready())
-        pf.write_json_atomic(pf.GUARD_STATUS, {"mono": self.clock.t})  # one that does not say since when it is well
-        self.assertFalse(pf.watcher_ready())
-        pf.remove(pf.GUARD_STATUS)  # before any guard is started
+        self.assertEqual((pf.watcher_ready(pf.read_guard()), pf.watcher_ready(), pf.watcher_ready({})), (True, True, False))  # before there is a guard, too; and with one that does not say since when
         self.beat()
-        self.assertTrue(pf.watcher_ready())
         self.guard()
         self.hw = FakeHw(ovr=True)
         self.authorise()
@@ -2366,6 +2365,27 @@ class TestAlways(FakeTime):
             with self.assertRaisesRegex(pf.Refuse, "power limits back"):
                 pf.Controller(self.hw, dict(self.c0), IDENT).start()
         self.assertEqual(self.hw.writes(), [])
+
+    @unittest.skipIf(os.name == "nt", "there is no /proc")
+    def test_a_process_that_has_ended_is_not_there(self):
+        """Review 62, 444: although its parent has not taken note yet, and /proc still has it."""
+        p = subprocess.Popen([sys.executable, "-c", ""])
+        self.addCleanup(p.wait)
+        os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)
+        self.assertTrue(os.path.isdir(f"/proc/{p.pid}"))
+        with mock.patch.object(pf, "pid_alive", PID_ALIVE):
+            for held, kw in (({"pid": p.pid}, {}), ({}, {"pid": p.pid})):
+                self.guard()
+                self.beat(held=held, **kw)
+                self.hw = FakeHw(ovr=True)
+                self.authorise()
+                with self.assertRaisesRegex(pf.Refuse, "permanent watcher"):
+                    pf.Controller(self.hw, dict(self.c0), IDENT).start()
+                self.assertEqual(self.hw.writes(), [])
+            self.beat()
+            self.assertTrue(pf.watcher_ready(pf.read_guard()))
+            for bad in ("x", None, 0, -5):
+                self.assertFalse(pf.pid_alive(bad))
 
     def test_every_age_is_judged_at_the_end(self):
         """Review 49, 406: what grew old, or changed, while the disk was slow admits nothing; and only heat that nothing else goes with is worth another try (413)."""
@@ -2991,15 +3011,45 @@ class TestBoost(FakeTime):
             pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="OTHER")
         self.assertEqual(self.hw.writes(), [])
 
+    def test_what_the_guard_says_while_the_watcher_is_looked_at_counts(self):
+        """Review 62, 445: there is one record of the guard in each decision, read after those of the watcher and of its reserve."""
+        self.c0 = dict(self.c0, always=True)
+        os.makedirs(pf.WATCH_RUN)
+        real = pf.read_json
+        for n in range(1, 99):
+            self.hw, seen = FakeHw(ovr=True, temp=50), []
+
+            def read(path):
+                rec = real(path)
+                if path.endswith("reserve.json"):
+                    seen.append(1)
+                    if len(seen) == n:
+                        self.guard(temp_c=84.0, cool=False)  # still healthy, and since as long
+                return rec
+            self.guard()
+            watch_beat(self.clock.t)
+            with self.subTest(n), mock.patch.object(pf, "read_json", read):
+                try:
+                    pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="GUARDINV")
+                except pf.Refuse:
+                    self.assertEqual(self.hw.writes(), [])
+                else:
+                    break
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(n, len(seen) + 1)  # the first that came after all of them
+
     def test_an_emergency_of_the_guard_during_a_return_is_a_fault(self):
         """Reviews 53 and 54, 422 and 423: whichever look sees it first, by that one alone, and whatever was asked for meanwhile."""
         real, self.hw.ovr, self.hw.temp_c = pf.read_json, True, 50
         self.addCleanup(pf._stop_asked.clear)
-        for cancel in (False, True):
+        os.makedirs(pf.WATCH_RUN)
+        for cancel, always in ((False, False), (True, False), (False, True), (True, True)):  # the permanent watcher adds no look (446)
+            self.c0 = dict(self.c0, always=always)
             for n in range(1, 9):  # the first look is other_guard()'s
-                with self.subTest(n, cancel=cancel):
+                with self.subTest(n, cancel=cancel, always=always):
                     pf._stop_asked.clear()
                     self.guard()
+                    watch_beat(self.clock.t)
                     reads = []
 
                     def read(path):
@@ -3111,24 +3161,32 @@ class TestBoost(FakeTime):
 
     def test_an_emergency_that_the_boost_sees_and_a_stop_end_the_run_as_a_fault(self):
         """Review 55, 426: at its question whether the guard is calm, the last one before a return, and the record cannot be read again."""
-        real, read, asked = pf.guard_calm, pf.read_json, []
+        for always in (False, True):
+            with self.subTest(always=always):
+                self.tearDown()
+                self.setUp()
+                os.makedirs(pf.WATCH_RUN)
+                self.c0 = dict(self.c0, always=always)
+                real, read, asked = pf.guard_calm, pf.read_json, []
 
-        def calm(ginv):
-            self.guard(emergency="x", healthy=False)
-            pf._stop(None, None)
-            asked.append(1)
-            return real(ginv)
+                def calm(*a):
+                    self.guard(emergency="x", healthy=False)
+                    pf._stop(None, None)
+                    pf.write_json_atomic(pf.WATCH_RUN + "/reserve.json", {})  # and its watcher is not ready (446)
+                    asked.append(1)
+                    return real(*a)
 
-        def once(path):
-            if path == pf.GUARD_STATUS and asked:
-                asked.append(1)
-                if len(asked) > 2:
-                    raise OSError("x")
-            return read(path)
-        with mock.patch.multiple(pf, guard_calm=calm, read_json=once):
-            rc, rec = self.go(self.heat, until=900)
-        self.assertEqual((rc, len(self.offs)), (pf.EXIT_FAULT, 1))
-        self.assertIn("guard emergency: x", rec["reason"])
+                def once(path):
+                    if path == pf.GUARD_STATUS and asked:
+                        asked.append(1)
+                        if len(asked) > 2:
+                            raise OSError("x")
+                    return read(path)
+                watch_beat(self.clock.t)
+                with mock.patch.multiple(pf, guard_calm=calm, read_json=once):
+                    rc, rec = self.go(self.heat, until=900, each=lambda t: watch_beat(self.clock.t))
+                self.assertEqual((rc, len(self.offs)), (pf.EXIT_FAULT, 1))
+                self.assertIn("guard emergency: x", rec["reason"])
 
     def test_a_return_never_goes_on_from_lost_full_speed(self):
         """Review 45, 379: the override is off, by somebody else, after the reservation."""

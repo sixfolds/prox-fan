@@ -260,7 +260,7 @@ class FanTest(unittest.TestCase):
                 return rc
             return f
         now = [0.0]
-        fakes = dict(systemctl=systemctl, guard_healthy=lambda inv=None: over.get("healthy", True), _resume=act("resume", over.get("resume", 0)),
+        fakes = dict(systemctl=systemctl, guard_healthy=lambda inv=None: over.get("healthy", True), healthy_guard=lambda inv=None: {} if over.get("healthy", True) else None, _resume=act("resume", over.get("resume", 0)),
                      _guard_disarm=act("disarm", over.get("disarm", 0)), recover=act("recover", over.get("recover", True)),
                      qualify=lambda *a: over.get("why", []), identity=lambda hw: {}, load_ok=lambda: over.get("load_ok", 0),
                      writers_quiet=lambda: over.get("quiet", True), clock=lambda: now[0],
@@ -318,19 +318,24 @@ class FanTest(unittest.TestCase):
         self.assertIn("NOT reporting", self.status())
         self.units, self.jobs, there = [], [], []
         self.addCleanup(setattr, pf, "watcher_ready", pf.watcher_ready)
-        pf.watcher_ready = lambda: bool(there)
+        pf.watcher_ready = lambda *a: bool(there)
         calls = self.switch()
         rc, out = self.run_fan("on")
         self.assertEqual((rc, calls), (1, [("start", "prox-fan-watch.service")]), out)
         self.assertIn("the permanent watcher is not ready", out)
         there.append(1)
         self.units, seen = ["prox-fan-watch.service"], []
-        pf.watcher_ready = lambda: seen.append(1) or "prox-fan-guard.service" not in self.units or len(seen) > 9  # busy with the new guard for a while
+        pf.watcher_ready = lambda *a: seen.append(1) or "prox-fan-guard.service" not in self.units or len(seen) > 9  # busy with the new guard for a while
         calls.clear()
         self.assertEqual(self.run_fan("on")[0], 0)
         self.assertEqual(calls, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service"), ("start", "prox-fan-watch.service"), ("resume",)])
         self.assertGreater(len(seen), 9)
-        pf.watcher_ready = lambda: bool(there)
+        pf.watcher_ready = lambda g=None: g is None  # it has not judged since this guard is well: the start waits for that (444), but not for a guard that is not healthy any more
+        for g, rc in (({}, 1), (None, 0)):
+            self.units, pf.healthy_guard = ["prox-fan-watch.service", "prox-fan-guard.service"], lambda inv=None: g
+            calls.clear()
+            self.assertEqual((self.run_fan("on")[0], ("resume",) in calls), (rc, rc == 0))
+        pf.watcher_ready = lambda *a: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)
         there.clear()
@@ -349,7 +354,7 @@ class FanTest(unittest.TestCase):
     def test_boot_waits_only_for_the_heat(self):
         self.assertEqual(self.run_fan("always", "on")[0], 0)
         self.addCleanup(setattr, pf, "watcher_ready", pf.watcher_ready)
-        pf.watcher_ready = lambda: True
+        pf.watcher_ready = lambda *a: True
         calls, temps = self.switch(), [90, 80]
 
         def resume(hw):

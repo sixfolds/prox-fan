@@ -263,8 +263,8 @@ def turn_on(hw, curve=True):
         if pf.clock() >= end:
             raise (pf.NotYet if pf.guard_hot() else ValueError)("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
-    if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then
-        ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
+    if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then; if that is not healthy any more, the start itself says why
+        ready(lambda: (g := pf.healthy_guard()) is None or pf.watcher_ready(g), "prox-fan-watch.service", "the permanent watcher")
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
