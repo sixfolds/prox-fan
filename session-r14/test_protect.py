@@ -2149,8 +2149,8 @@ class MonitorTest(Base):
                     self.run_all(1, watch)
                     self.assertIs(there(), True)
                     Helper.silent = True
-                if how in ("answered", "both"):
-                    w.enf._met(w.enf.left[-1], "test", False)
+                for d in w.enf.left[-1:] if how in ("answered", "both") else ():
+                    w.enf._met(d, "test", False)
                 self.run_all(1, watch)
                 self.assertIs(there(), False, how)
                 Helper.silent = False
