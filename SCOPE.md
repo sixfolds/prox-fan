@@ -251,7 +251,10 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      the watcher must have judged a whole round since the guard is well (444).
    - **Changes of review 62:** a process that has ended counts as gone although its parent has not taken note yet (444). Each decision reads the guard once, after the watcher and its reserve, and
      takes everything from that one record: an emergency first, then the temperature, the rest and since when it is well (445, 446). A judgement counts only from before the watcher's own report
-     (447). `fan on` waits for the watcher only while the guard is healthy; else the start itself says why, so that heat is still worth another try at boot.
+     (447).
+   - **Changes of review 63:** before a start is submitted, one record of the guard decides, read after the watcher and its reserve. The heat is worth another try at boot only if these are at rest
+     and that same record shows nothing else (448). `fan on` waits for the watcher also when the guard is not healthy any more, 45 s at most. In permanent use the first start, too, goes on only
+     from full speed that is still there, else it is a fault with an inhibit (449); and a reading of the power limits counts only from before the watcher's own report (450).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

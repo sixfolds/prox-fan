@@ -472,10 +472,29 @@ class FanTest(unittest.TestCase):
             with self.subTest(bad):
                 self.units, calls = [], self.switch(hw=Hot, healthy=False)
                 pf.write_json_atomic(pf.GUARD_STATUS, dict({"mono": time.monotonic()}, **good, **{}) | bad)
-                with mock.patch.object(pf, "fresh", lambda g, now=None: g["mono"] > 0), self.assertRaises((ValueError, pf.NotYet)) as cm:
+                with mock.patch.object(pf, "fresh", lambda g, now=None: g["mono"] > 0), self.assertRaises(pf.Refuse) as cm:
                     fan.turn_on(Hot())
                 self.assertIs(isinstance(cm.exception, pf.NotYet), not bad)
                 self.assertEqual(calls[-1], ("start", "prox-fan-guard.service"))
+
+    @unittest.skipIf(os.name == "nt", "flock is POSIX only")
+    def test_boot_does_not_wait_for_heat_that_something_else_goes_with(self):
+        """Review 63, 448: a guard that is hot, and a reserve that is there or not."""
+        self.assertEqual(self.run_fan("always", "on")[0], 0)
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                self.units, calls, wait = [], self.switch(healthy=False), pf.sleep
+                pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True, "policy": pf.policy(pf.load_config(pf.CONF)), "invocation": "INV", "pid": 1, "mono": 1.0, "healthy": False, "healthy_since": None,
+                                                       "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0})
+
+                def nap(s):
+                    wait(s)
+                    if s == 60:
+                        pf.guard_healthy = lambda inv=None: True
+                with mock.patch.multiple(pf, sleep=nap, fresh=lambda g, now=None: True, watcher_ready=lambda *a: True,
+                                         watcher_rests=lambda: (-pf.math.inf, -pf.math.inf) if gone else (pf.clock(), pf.clock())):
+                    rc, out = self.run_fan("boot")
+                self.assertEqual((rc, calls.count(("resume",)), "for the heat alone" in out, "permanent watcher" in out), (1, 0, False, True) if gone else (0, 1, True, False), out)
 
     def test_on_checks_everything_before_it_changes_anything(self):
         class Slow(FakeHw):

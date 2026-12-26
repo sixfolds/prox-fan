@@ -2334,7 +2334,9 @@ class TestAlways(FakeTime):
     def test_no_start_without_a_watcher_at_rest(self):
         for name, make in (("none", lambda: pf.remove(pf.WATCH_RUN + "/watch.hb")), ("old", lambda: self.beat(mono=self.clock.t - 4)), ("of another time", lambda: self.beat(mono=self.clock.t + 9)),
                            ("dead", lambda: self.beat(pid=-5)), ("owes", lambda: self.beat(owed=1)), ("caps", lambda: self.beat(writers=1)), ("aborts", lambda: self.beat(aborting=True)), ("other power limits", lambda: self.beat(stock=False)), ("limits of a while ago", lambda: self.beat(stock_at=self.clock.t - 4)),
-                           ("limits never read", lambda: self.beat(stock_at=None)), ("no reserve", lambda: self.beat(reserve=False)),
+                           ("limits never read", lambda: self.beat(stock_at=None)),
+                           ("limits read after its own report", lambda: self.beat(mono=self.clock.t - 1, judged=self.clock.t - 1, stock_at=self.clock.t - 0.5)),  # review 63, 450
+                           ("limits read at another time", lambda: self.beat(stock_at=self.clock.t + 9)), ("no reserve", lambda: self.beat(reserve=False)),
                            *[("the reserve: " + k, lambda v=v: self.beat(held=v)) for k, v in {"has heard of more": {"rev": 8}, "holds a duty": {"owed": ["f"]}, "is of another watcher": {"invocation": "X"},  # review 61, 444
                                                                                               "is dead": {"pid": -5}, "answered long ago": {"at": self.clock.t - 6}, "answered at another time": {"at": self.clock.t + 9}}.items()],
                            ("no answer of the reserve", lambda: self.beat() or pf.remove(pf.WATCH_RUN + "/reserve.json")), ("nothing judged", lambda: self.beat(judged=None)),
@@ -2365,6 +2367,32 @@ class TestAlways(FakeTime):
             with self.assertRaisesRegex(pf.Refuse, "power limits back"):
                 pf.Controller(self.hw, dict(self.c0), IDENT).start()
         self.assertEqual(self.hw.writes(), [])
+
+    def test_only_the_heat_is_worth_another_try(self):
+        """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest."""
+        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0), dict(pending=False, owes={}, cool=False)
+        t = self.clock.t
+        for name, guard, beat, temp, kind in (
+                ("hot", hot, {}, 92, pf.NotYet), ("warm", warm, {}, 70, pf.NotYet), ("hot, no reserve", hot, {"reserve": False}, 92, pf.Refuse), ("warm, no reserve", warm, {"reserve": False}, 70, pf.Refuse),
+                ("cold, no reserve", warm, {"reserve": False}, 50, pf.Refuse), ("hot, a dead reserve", hot, {"held": {"pid": -5}}, 92, pf.Refuse), ("hot, a duty there", hot, {"held": {"owed": ["f"]}}, 92, pf.Refuse),
+                ("hot, other limits", hot, {"stock": False}, 92, pf.Refuse), ("hot, old limits", hot, {"stock_at": t - 4}, 92, pf.Refuse), ("warm, not judged since", dict(warm, healthy_since=t + 0.1), {}, 70, pf.Refuse),
+                ("hot, an emergency", dict(hot, emergency="x"), {}, 92, pf.Refuse), ("hot and waits", dict(hot, pending=True), {}, 92, pf.Refuse), ("hot and owes", dict(hot, owes={"heat": 1.0}), {}, 92, pf.Refuse),
+                ("warm and waits", dict(warm, pending=True), {}, 70, pf.Refuse), ("hot, other settings", dict(hot, policy="x"), {}, 92, pf.Refuse), ("hot, another one", dict(hot, invocation="X"), {}, 92, pf.Refuse),
+                ("hot, an old record", dict(hot, mono=t - 4), {}, 92, pf.Refuse), ("one that could not be read, then hot", hot, {}, 92, pf.Refuse)):
+            with self.subTest(name):
+                self.guard(**guard)
+                self.beat(**beat)
+                real, first = pf.read_json, ["then" in name]
+
+                def read(path):
+                    if path == pf.GUARD_STATUS and first.pop() if first else False:
+                        raise OSError("x")
+                    return real(path)
+                with mock.patch.multiple(pf, read_json=read, load_config=lambda *a: dict(self.c0), qualify=lambda *a: [], identity=lambda hw: IDENT, session_left=lambda: None, other_guard=lambda *a: False), \
+                        self.assertRaises(pf.Refuse) as cm:
+                    pf._resume(FakeHw(ovr=True, temp=temp))
+                self.assertIs(type(cm.exception), kind, cm.exception)
+                self.assertFalse(os.path.exists(pf.RESUME_AUTH))
 
     @unittest.skipIf(os.name == "nt", "there is no /proc")
     def test_a_process_that_has_ended_is_not_there(self):
@@ -2503,7 +2531,7 @@ class TestAlways(FakeTime):
         def sleep(s):
             real(s)
             self.beat()
-        with mock.patch.object(pf, "sleep", sleep):
+        with mock.patch.multiple(pf, sleep=sleep, full_now=lambda hw: self.clock.t):  # this fan knows no full speed
             c = self.begun(verified=False)
         while not (c.verified and c.valid):
             self.beat()
@@ -3200,6 +3228,31 @@ class TestBoost(FakeTime):
             pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lost, guard="GUARDINV")
         self.assertEqual(self.hw.writes(), [])
 
+    def test_the_first_start_in_permanent_use_never_goes_on_from_lost_full_speed_either(self):
+        """Review 63, 449: the override goes off, or the fan slows down, once this start is published, and the reserve ends."""
+        for how in ("ovr", "fan"):
+            with self.subTest(how):
+                self.tearDown()
+                self.setUp()
+                os.makedirs(pf.WATCH_RUN)
+                watch_beat(self.clock.t)
+                self.c0, real, did = dict(self.c0, always=True), pf.record_run, []
+
+                def record(**kw):
+                    real(**kw)
+                    if not did and "rests" not in kw:  # the publication of the start itself
+                        watch_beat(self.clock.t, reserve=False)
+                        did.append(len(self.hw.events))
+                        if how == "ovr":
+                            self.hw.ovr = False
+                        else:
+                            self.hw.fan = lambda: 5600 if len(self.hw.events) > did[0] else 3000
+                with mock.patch.object(pf, "record_run", record):
+                    rc, rec = self.go(self.heat, until=60)
+                self.assertEqual((rc, self.offs, os.path.exists(pf.INHIBIT)), (pf.EXIT_FAULT, [], True), rec)
+                self.assertIn("full speed was not there", rec["reason"])
+                self.assertEqual(self.hw.events[did[0]], ("set_ovr", True))  # the recovery is the first that writes anything
+
     def test_a_return_starts_under_its_limit_only(self):
         self.hw.ovr, self.hw.temp_c = True, 75
         self.guard()
@@ -3375,25 +3428,21 @@ class TestCoolStart(FakeTime):
     def test_when(self):
         c0 = everyday_cfg()
         for name, t, g, ok in (("cold", 65, None, True), ("no guard", 66, None, None), ("cool", 74, {}, True), ("at the limit", 75, {}, False), ("not cool for long", 66, {"cool": False}, False),
-                               ("an older guard", 66, {"cool": None}, False), ("other settings", 66, {"policy": "x"}, None)):
+                               ("an older guard", 66, {"cool": None}, False), ("other settings", 66, {"policy": "x"}, None), ("one that waits", 66, {"cool": False, "pending": True}, None),
+                               ("one that owes", 66, {"cool": False, "owes": {"heat": 1.0}}, None)):
             with self.subTest(name):
                 self.hw.temp_c = t
-                rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True}, **g)
-                with mock.patch.object(pf, "healthy_guard", lambda: rec):
-                    if ok:
-                        pf.cool_start(self.hw, c0)
-                    elif ok is None:  # a guard that is gone or another one is no matter of the heat, unless it says so itself (review 48, 398)
-                        for hot, kind in ((False, pf.Refuse), (True, pf.NotYet)):
-                            with mock.patch.object(pf, "guard_hot", lambda: hot), self.assertRaisesRegex(pf.Refuse, "not running healthy") as cm:
-                                pf.cool_start(self.hw, c0)
-                            self.assertIs(type(cm.exception), kind)
-                    else:
-                        with self.assertRaisesRegex(pf.NotYet, f"^CPU at {t}C; wait until it is under 65C\n"):
-                            pf.cool_start(self.hw, c0)
+                rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True, "pending": False, "owes": {}}, **g)
+                if ok:
+                    pf.cool_start(self.hw, c0, rec)
+                else:
+                    with self.assertRaisesRegex(pf.Refuse, "not running healthy" if ok is None else f"^CPU at {t}C; wait until it is under 65C\n") as cm:
+                        pf.cool_start(self.hw, c0, rec)
+                    self.assertIs(type(cm.exception), pf.Refuse if ok is None else pf.NotYet)
         test = cfg()  # the test configuration knows only the cold start
         self.hw.temp_c = test["start_max_c"] - 9
-        with mock.patch.object(pf, "healthy_guard", lambda: self.fail("asked")), self.assertRaises(pf.NotYet):
-            pf.cool_start(self.hw, test)
+        with self.assertRaises(pf.NotYet):
+            pf.cool_start(self.hw, test, None)
 
 
 class TestEverydayGuard(FakeTime):
@@ -5344,7 +5393,7 @@ class TestResume(Base):
             with self.assertRaisesRegex(pf.Refuse, "another configuration"):
                 pf.resume(self.hw)
             self.assertEqual((self.calls, self.aborted), ([], []))
-            pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": False, "invocation": "GUARDINV", "pid": 1, "mono": time.monotonic()})
+            pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": False, "invocation": "GUARDINV", "pid": 1, "mono": time.monotonic(), "healthy": True, "emergency": None})
             pf.write_json_atomic(pf.DISARM, {"nonce": "left by a killed guard-disarm"})
             self.hw.temp_c = 50
             pf.curve_verified = lambda nonce, wait_s=5: not os.path.exists(pf.DISARM)
@@ -5408,7 +5457,7 @@ class TestResume(Base):
         self.start = lambda: subprocess.CompletedProcess([], 1, "", "")
         pf.curve_verified = lambda nonce, wait_s=5: False
         pf.load_config = lambda: everyday_cfg()
-        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: {}):
             for rec, rc, aborts in (({"end": 5, "reason": "CPU at 68C"}, 5, 0), ({"end": 0, "reason": "stopped"}, 5, 0), (None, pf.EXIT_ERROR, 1)):
                 self.aborted.clear()
                 with mock.patch.object(pf, "ended_well", lambda hw, nonce: rec):
@@ -5424,7 +5473,7 @@ class TestResume(Base):
         self.start = lambda: during.append(signal.getsignal(signal.SIGTERM)) or subprocess.CompletedProcess([], 1, "", "")
         pf.load_config, pf.curve_verified, pf.on_signals = (lambda: everyday_cfg()), (lambda nonce, wait_s=5: False), self._saved_fns[0]
         pf.abort = lambda *a, **k: during.append(signal.getsignal(signal.SIGTERM)) or 0
-        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True):
+        with mock.patch.multiple(pf, guard_for_start=lambda cfg: {}):
             with mock.patch.object(pf, "ended_well", lambda hw, nonce: {"end": 5, "reason": "CPU at 76C"}):
                 self.assertEqual(pf.resume(self.hw), 5)
             self.assertIs(signal.getsignal(signal.SIGTERM), mine)
@@ -5434,7 +5483,7 @@ class TestResume(Base):
 
     def test_permanent_use_does_not_start_beside_a_session(self):
         pf.load_config = lambda: everyday_cfg(always=True)
-        with mock.patch.multiple(pf, guard_healthy=lambda inv=None: True, session_left=lambda: "a session"):
+        with mock.patch.multiple(pf, session_left=lambda: "a session"):
             with self.assertRaisesRegex(pf.Refuse, "a session"):
                 pf.resume(self.hw)
         self.assertEqual((self.calls, self.aborted), ([], []))
