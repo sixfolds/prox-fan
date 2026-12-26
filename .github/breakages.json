@@ -841,9 +841,6 @@
  "stock_at=self.judge and self.judge.t0[\"power\"] -> stock_at=0": [
   "test_the_permanent_watcher"
  ],
- "reserve=self.reserve and self.reserve.there() -> reserve=True": [
-  "test_the_permanent_watcher"
- ],
  "and clock() - self.at >= 10: -> and True:": [
   "test_the_permanent_watcher"
  ],
@@ -867,12 +864,6 @@
  ],
  " and set(enf.owed) <= set(r.get(\"owed\") or ()) -> ": [
   "test_the_reserve_stays_until_a_later_one_is_there"
- ],
- "    enf.adopt(left)\n -> ": [
-  "test_what_was_never_published_is_owed_by_the_reserve"
- ],
- "\n                and {d[\"file\"] for d in self.enf.left} <= set(r.get(\"owed\") or ()) -> ": [
-  "test_the_reserve_is_told_every_duty"
  ],
  "            if mine is not None and mine.get(\"of\") != of: ->             if False:": [
   "test_a_name_that_comes_later_changes_no_deadline"
@@ -918,9 +909,6 @@
  ],
  "pf.pid_alive(r.get(\"pid\")) and set -> set": [
   "test_the_reserve_stays_until_a_later_one_is_there"
- ],
- "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and {d -> {d": [
-  "test_the_reserve_is_told_every_duty"
  ],
  "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who -> if False else who": [
   "test_the_name_of_a_start_from_the_record_of_its_run"
@@ -1030,9 +1018,6 @@
  "                    self.owed[d[\"file\"]] = self._taken(d)\n ->                     self.owed[d[\"file\"]] = d\n": [
   "test_who_takes_over_has_time_for_readings_of_its_own"
  ],
- "((d[\"file\"], self._taken(d)) for d in duties_) -> ((d[\"file\"], d) for d in duties_)": [
-  "test_who_takes_over_has_time_for_readings_of_its_own"
- ],
  "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and  -> if (": [
   "test_a_damaged_duty_holds_up_no_other"
  ],
@@ -1080,5 +1065,53 @@
  ],
  "        except OSError:\n            return False\n        if j is None or owed ->         except OSError:\n            owed = []\n        if j is None or owed": [
   "test_no_retirement_by_old_readings_or_at_other_power"
+ ],
+ "    while not ended.is_set():\n        pulse(enf)\n ->     while not ended.is_set():\n": [
+  "test_the_watcher_stands_still_before_a_deadline"
+ ],
+ "for f, d in self.owed.items() if f in told} -> for f, d in list(self.owed.items()) if told.setdefault(f, d)}": [
+  "test_the_watcher_stands_still_before_a_deadline"
+ ],
+ "new = [d for f, d in told.items() if f not in self.seen] -> new = list(told.values())": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "            if not self.beside:\n                self.capper.crew.send((\"record\",), pf.remove, d[\"file\"]) ->             if True:\n                self.capper.crew.send((\"record\",), pf.remove, d[\"file\"])": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "        if not self.beside:\n            self._take() ->         if True:\n            self._take()": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "when = lambda: bool(enf.owed) or not enf.beside -> when = lambda: True": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "when = lambda: bool(enf.owed) or not enf.beside -> when = lambda: bool(enf.owed)": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "and pf.is_num(j) and 0 <= j <= at: -> and pf.is_num(j) and j <= at:": [
+  "test_a_damaged_time_in_the_pipe"
+ ],
+ "and pf.is_num(j) and 0 <= j <= at: -> and pf.is_num(j) and 0 <= j:": [
+  "test_a_damaged_time_in_the_pipe"
+ ],
+ "if pf.is_num(at) and pf.is_num(j) and 0 <= j <= at: -> if True:": [
+  "test_a_damaged_time_in_the_pipe"
+ ],
+ "and r[\"at\"] >= self.since and files -> and files": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "reserve=self.reserve and self.reserve.there(left) -> reserve=True": [
+  "test_the_permanent_watcher"
+ ],
+ "\n                and r[\"at\"] >= self.since and files == set(r.get(\"owed\") or ()) -> ": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and r[\"at\"] -> r.get(\"at\") is not None and r[\"at\"]": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "{d[\"file\"]: self._taken(d) for d in new} -> {d[\"file\"]: d for d in new}": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "                enf.hold(owed)\n -> ": [
+  "test_what_was_never_published_is_owed_by_the_reserve"
  ]
 }

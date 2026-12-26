@@ -314,7 +314,10 @@ def now_utc():
 
 
 def is_num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # an integer that no float can hold (440)
+        return False
 
 
 def validate(cfg):

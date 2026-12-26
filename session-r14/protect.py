@@ -642,6 +642,7 @@ class Enforcer:
         self.gone = set()                   # those that need no file any more
         self.judged = None                  # when the last complete round of judgement of this process began, or what it had seen by then and not concluded yet
         self.scanned = False                # what others left on the disk was read and taken over once
+        self.beside = False                 # it is the reserve of a watcher that is still there: the disk is that one's
         self.found, self.moving = [], None  # as read last: the duties on disk, and (since, token) of a restoration under way
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
@@ -681,13 +682,15 @@ class Enforcer:
         """Another process owed it. In permanent use there is always time for three readings of one's own: it may be answered already, and its file or its copy too old (424, 428, 429)."""
         return d if ATTENDED or d["kind"] == "power" else dict(d, grace=clock() + TAKEN_S)
 
-    def adopt(self, duties_):
-        """What a process that is gone still owed by its own memory, on the disk or not: with its deadlines, from now on."""
+    def hold(self, duties_):
+        """What the watcher owes now by its own word, in its reserve: what is new is owed here too from now on, what the watcher answered is not any more, and the rest keeps its time (439)."""
+        told = {d["file"]: d for d in duties_}
         with self.lock:
-            self.seen.update(d["file"] for d in duties_)
-            self.owed.update((d["file"], self._taken(d)) for d in duties_)
-        for d in duties_:
-            log(f"OWED {d['kind']} by {d['by']:.1f} (adopted): {d['why']}")
+            new = [d for f, d in told.items() if f not in self.seen]
+            self.owed = {**{f: dict(d, of=told[f]["of"]) for f, d in self.owed.items() if f in told}, **{d["file"]: self._taken(d) for d in new}}
+            self.seen = set(told)
+        for d in new:
+            log(f"OWED {d['kind']} by {d['by']:.1f} (told): {d['why']}")
 
     def publish(self):
         """What is owed here also on the disk, for whoever comes after."""
@@ -745,7 +748,9 @@ class Enforcer:
                     self.kept.pop(next(iter(self.kept)))
         log(f"MET {d['kind']} {d['name']}: {how}")
         if not ATTENDED:
-            self.capper.crew.send(("record",), pf.remove, d["file"])
+            if not self.beside:
+                self.capper.crew.send(("record",), pf.remove, d["file"])
+            self.copied()
             return
         self.capper.crew.send(("record",), pf.write_json_atomic, f"{d['file'][:-5]}.{self.me.replace(' ', '-')}.met", {"how": how, "at": clock(), "late": late})
 
@@ -755,7 +760,8 @@ class Enforcer:
         for _, at, t in drain(self.temp_q):
             self.cooler.add(t, at)
         looked = self.looked  # before its result is taken over
-        self._take()
+        if not self.beside:
+            self._take()
         self.scanned = self.scanned or looked is not None
         now = clock()
         for d in self.left:
@@ -1123,6 +1129,31 @@ class Judge:
         return None
 
 
+def eyes(me, crew, beside=False):
+    """An Enforcer with readings of its own, in threads that are there already. Without a thread there is no reading, so the caps come at the deadline. In a reserve they are taken only
+    while something is owed, until its watcher is gone."""
+    when = lambda: bool(enf.owed) or not enf.beside
+    fan_s, temp_s = Sampler(fan_reading, when=when), Sampler(temp, when=when)
+    enf = Enforcer(me, fan_s.subscribe(), temp_s.subscribe(), Capper(crew))
+    enf.beside = beside
+    for key, s in (("fan", fan_s), ("temp", temp_s)):
+        crew.send((key,), s._run, here=False)
+    return enf
+
+
+def pulse(enf):
+    """One look at what is owed, by a process that has no other loop for it."""
+    crew = enf.capper.crew
+    try:
+        if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
+            enf.capper.step("no thread to protect with")
+        enf.step()
+    except Exception as e:
+        log(f"{enf.me}: {e!r}")
+    while crew.last_resort() and any(key[0] == "cap" for key, *_ in list(crew.undone)):  # everything was asked for by now, the caps first
+        pass
+
+
 # ---- the two processes
 
 def beat(name, **more):
@@ -1332,7 +1363,8 @@ class Monitor:
         return False
 
     def beat(self, name):
-        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(), owed=len(self.enf.owed) if ATTENDED or self.enf.scanned else None, writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
+        left = self.enf.left  # once, so that nothing is owed only when the reserve says so too
+        beat(name, stock=self.judge is not None and self.judge.stock(clock()), stock_at=self.judge and self.judge.t0["power"], reserve=self.reserve and self.reserve.there(left), owed=len(left) if ATTENDED or self.enf.scanned else None, writers=self.enf.capper.writers(), aborting=self.act.aborting, active=self.active, judged=self.enf.judged, moving=(self.enf.moving or (None, None))[1])
 
     told = None
 
@@ -1365,20 +1397,24 @@ class Monitor:
 
 
 class Reserve:
-    """A process beside the permanent watcher, with every thread of its own started beforehand. When the watcher ends, however that is, it keeps the deadlines from that moment on, whatever
-    systemd does first (405) and although no new thread or process may be had (397): it lowers the power when one passes. Everything else is the stop hook's. What the watcher owes it is
-    told at once and every second through its own input, so that nothing depends on a disk (410); its answer says what it holds."""
-    p, at = None, -math.inf
+    """A process beside the permanent watcher, with every thread of its own started beforehand. What the watcher owes it is told at once and every second through its own input, so that
+    nothing depends on a disk (410); its answer says what it holds. It keeps each of these deadlines from then on by its own readings, also when the watcher only stands still (439), and
+    when the watcher ends, however that is, goes on with all that is owed, whatever systemd does first (405) and although no new thread or process may be had (397): it lowers the power
+    when a deadline passes. Everything else is the stop hook's."""
+    p, at, files, since = None, -math.inf, set(), -math.inf
 
     def __init__(self, crew, enf):
         self.crew, self.enf, self.lock = crew, enf, threading.Lock()
         enf.copied = self.tell
 
-    def there(self):
-        """It lives, answered just now, and holds everything that is owed."""
+    def there(self, left):
+        """It lives, answered just now, and holds what is owed, all of it and nothing else, by an answer to what it was told since that changed."""
+        files = {d["file"] for d in left}
+        if files != self.files:
+            self.files, self.since = files, clock()
         r = rj(f"{RUN}/reserve.json") or {}
         return (self.p is not None and self.p.poll() is None and r.get("pid") == self.p.pid and pf.is_num(r.get("at")) and 0 <= clock() - r["at"] < BEAT_S
-                and {d["file"] for d in self.enf.left} <= set(r.get("owed") or ()))
+                and r["at"] >= self.since and files == set(r.get("owed") or ()))
 
     def keep(self):
         if (self.p is None or self.p.poll() is not None) and clock() - self.at >= 10:
@@ -1402,17 +1438,32 @@ class Reserve:
 
 
 def reserve():
-    crew, last, judged = Crew(zones()), [], None
+    crew, judged, ended = Crew(zones()), None, threading.Event()
     if not crew.whole:
         raise RuntimeError("not every emergency thread could be started")
-    for line in sys.stdin.buffer:
+    enf = eyes("watch reserve", crew, beside=True)
+
+    def listen():
+        nonlocal judged
         try:
-            told = json.loads(line)
-            last, at, judged = told_duties(told["owed"]), told["at"], told.get("judged")
-        except ERR:  # cut off by the end of the watcher: what came before it stands
-            continue
-        crew.send(("record",), pf.write_json_atomic, f"{RUN}/reserve.json", {"invocation": os.environ.get("INVOCATION_ID"), "pid": os.getpid(), "at": at, "owed": [d["file"] for d in last]}, most=1, here=False)
-    return post("watch", crew=crew, left=last, judged=judged)
+            for line in sys.stdin.buffer:
+                try:
+                    told = json.loads(line)
+                    owed, at, j = told_duties(told["owed"]), told["at"], told.get("judged")
+                except ERR:  # cut off by the end of the watcher: what came before it stands
+                    continue
+                enf.hold(owed)
+                if pf.is_num(at) and pf.is_num(j) and 0 <= j <= at:  # else the last one that was sound stands (440)
+                    judged = j
+                crew.send(("record",), pf.write_json_atomic, f"{RUN}/reserve.json", {"invocation": os.environ.get("INVOCATION_ID"), "pid": os.getpid(), "at": at, "owed": [d["file"] for d in owed]}, most=1, here=False)
+        finally:
+            ended.set()
+    crew.send(("told",), listen, here=False)  # it waits for the watcher, and the deadlines do not wait for it
+    while not ended.is_set():
+        pulse(enf)
+        sleep(0.5)
+    enf.beside = False
+    return post("watch", held=enf, judged=judged)
 
 
 def relieved(enf, r):
@@ -1499,25 +1550,22 @@ def soon(crew, fn, within=2):
         return None
 
 
-def post(name, limit=150, crew=None, left=(), judged=None):
-    """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified. `crew`: as the reserve of a watcher, with the
-    threads that it has already and with what was `left` to do by the watcher's own memory; it only keeps the deadlines, and goes on until nothing is owed or a later one holds all of it.
+def post(name, limit=150, held=None, judged=None):
+    """Any end of a protecting process but its acknowledged retirement protects, and stays until the cooling or the caps are verified. `held`: as the reserve of a watcher, with the
+    Enforcer that it has already and all that this one holds; it only keeps the deadlines, and goes on until nothing is owed or a later one holds all of it.
     It keeps them from its first moment on: whether the watcher retired, and whether a later one is there, is read beside that and holds up nothing (414)."""
-    env, hook = os.environ.get, crew is None
+    env, hook = os.environ.get, held is None
     how = f"{env('SERVICE_RESULT')} {env('EXIT_CODE')} {env('EXIT_STATUS')}" if hook else "seen by its reserve"
-    crew = crew or Crew(zones())
+    crew = Crew(zones()) if hook else held.capper.crew
     if hook and how == "success exited 0" and soon(crew, lambda: retired(name, env("INVOCATION_ID"))):
         log(f"{name}: retired")
         return 0
-    me, now = f"{name} {'stop hook' if hook else 'reserve'}", clock()
-    fan_s, temp_s = Sampler(fan_reading), Sampler(temp)
-    enf = Enforcer(me, fan_s.subscribe(), temp_s.subscribe(), Capper(crew))
-    act = Act(me, crew, enf.owe)
-    enf.adopt(left)
+    now, enf = clock(), held or eyes(f"{name} stop hook", crew)
+    act = Act(enf.me, crew, enf.owe)
     seen, open_ = {}, hook  # what was read beside; is this end known to be no retirement, and owed for?
 
     def since(at):
-        if pf.is_num(at) and at < now:
+        if pf.is_num(at) and 0 <= at < now:
             enf.owe("full", f"{name}-ended", at, ANSWER_S, f"{name} ended: {how}", taken=True)
 
     def earlier():  # its last sign of life is where the time began, in permanent use its last round of judgement: what it saw after that it may have told nobody (427); only now, for this read may hang
@@ -1535,8 +1583,6 @@ def post(name, limit=150, crew=None, left=(), judged=None):
         owes()
         act.protect(f"{name} ended ({how})")
         crew.send(("record",), pf.write_json_atomic, f"{RUN}/{name}.ended", {"invocation": env("INVOCATION_ID"), "how": how, "mono": now})
-    for key, s in (("fan", fan_s), ("temp", temp_s)):
-        crew.send((key,), s._run, here=False)  # without a thread: no reading, so the caps at the deadline
     while clock() < now + limit or not hook and not relieved(enf, seen.get("reserve") or {}):
         if not hook:
             crew.send(("relief",), lambda: seen.update(reserve=rj(f"{RUN}/reserve.json")), most=1, here=False)
@@ -1546,18 +1592,11 @@ def post(name, limit=150, crew=None, left=(), judged=None):
         if not open_ and ("retired" in seen or clock() >= now + 2):
             open_ = True
             owes()
-        try:
-            if crew.undone and enf.capper.tries == 0:  # this loop must do that itself and may hang in it: the caps are not left to a deadline that nobody may see (397)
-                enf.capper.step("no thread to protect with")
-            enf.step()
-        except Exception as e:
-            log(f"stop hook: {e!r}")
-        while crew.last_resort() and any(key[0] == "cap" for key, *_ in list(crew.undone)):  # everything was asked for by now, the caps first
-            pass
+        pulse(enf)
         if open_ and not enf.owed and not act.aborting and not enf.capper.writers() and not crew.undone:
             break
         sleep(0.5)
-    log(f"{me}: owed {len(enf.owed)}, abort {act.aborted}")
+    log(f"{enf.me}: owed {len(enf.owed)}, abort {act.aborted}")
     if not hook:
         settled(enf)
         return 0

@@ -392,6 +392,19 @@ ok(f"after {time.monotonic() - t0:.0f} s, inhibited", bool(inhibited()))
 stuck.clear()
 clear()
 
+power_on(meanwhile=stuck.set)
+owed = lambda: [d for d in map(rj, glob.glob("/run/prox-fan-watch/duty/*-full-start.json")) if d]
+ok("no cooling at boot: full speed is owed, and the reserve holds that too", wait(lambda: owed() and any(f.endswith("-full-start.json") for f in rj("/run/prox-fan-watch/reserve.json").get("owed", [])), 60))
+by, pid = owed()[0]["by"], int(show("prox-fan-watch", "MainPID"))
+time.sleep(max(0, by - 1 - time.monotonic()))
+os.kill(pid, signal.SIGSTOP)
+capped = wait(lambda: fixture.limits(ROOT) == [30, 30], 8)
+took = time.monotonic() - by
+ok(f"the whole watcher stands still just before: 30 W by the reserve, {took:.1f} s after the deadline", capped and -0.5 <= took <= 4 and int(show("prox-fan-watch", "MainPID")) == pid and not active("prox-fan-guard"))
+stuck.clear()
+ok("a watcher is there again, at full speed", wait(lambda: int(show("prox-fan-watch", "MainPID")) not in (0, pid) and active("prox-fan-watch") and full(), 200))
+clear()
+
 power_on(meanwhile=lambda: (shutil.move(os.path.dirname(f"{ROOT}/{OVR}"), ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
 ok("no firmware interface and a slow fan at boot: 30 W, no curve", wait(lambda: fixture.limits(ROOT) == [30, 30], 150) and bool(inhibited()) and not active("prox-fan"))
 print(f"{N} of {N} system checks passed", flush=True)

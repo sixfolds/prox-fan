@@ -995,7 +995,7 @@ class EnforcerTest(Base):
                         pr.owe(kind, "x", t - 40, 30, "why")
                     self.clock.t += 1
                     if how == "copy":
-                        self.e.adopt([{"kind": kind, "name": "x", "since": t - 40, "by": t - 10, "why": "why", "of": None, "file": pr.duty_file(kind, "x", t - 40)}])
+                        self.e.hold([{"kind": kind, "name": "x", "since": t - 40, "by": t - 10, "why": "why", "of": None, "file": pr.duty_file(kind, "x", t - 40)}])
                     self.clock.t -= 1
                     self.run_for(20, rpm=rpm, temp=95.0)
                     self.assertEqual([x - t for x in self.capper.calls[:1]], [] if late is None else [late])
@@ -1692,7 +1692,8 @@ class PostTest(Base):
             self.clock.t += s
             self.assertLess(self.clock() - t0, 2000, "it never ends")
             for x in self.made:
-                x.poll()
+                if x.when():
+                    x.poll()
             self.each()
         ctx = [mock.patch.object(pr.time, "sleep", lambda s: None), mock.patch.dict(os.environ, self.ENV), mock.patch.object(pr.Sampler, "_run", lambda s: self.made.append(s)), mock.patch.object(pr.pf, "pid_alive", lambda pid: self.alive.get(pid, False)),
                mock.patch.object(pr.pf, "let_go", lambda: self.did.append("let go")), mock.patch.object(pr.pf, "set_inhibit", lambda why: self.did.append("inhibit")),
@@ -1704,14 +1705,89 @@ class PostTest(Base):
             self.addCleanup(m.stop)
         self.bad = []
 
-    def reserve(self, dies=lambda: None, owed=(), judged=None):
-        """The watcher tells it what is `owed`, and is cut off in the middle of the next line."""
+    def reserve(self, dies=lambda: None, owed=(), *judged):
+        """The watcher tells it what is `owed`, once for each time in `judged`, and is cut off in the middle of the next line."""
+        failed = []
+
         def lines():
-            yield json.dumps({"at": self.clock(), "judged": judged, "owed": owed}).encode() + b"\n"
-            dies()
+            for j in judged or (None,):
+                yield json.dumps({"at": self.clock(), "judged": j, "owed": owed}).encode() + b"\n"
+            try:
+                dies()
+            except AssertionError as e:
+                failed.append(e)  # a worker's own errors end nothing
             yield b'{"at": 1, "owed": ['
         with mock.patch.object(pr.sys, "stdin", mock.Mock(buffer=lines())):
-            return pr.reserve()
+            code = pr.reserve()
+        self.assertEqual(failed, [])
+        return code
+
+    def stands_still(self, told, until):
+        """When it first lowers the power, in seconds from now: the watcher says what it owes, line by line, stands still in the middle of the next one, and is gone after `until` s. The
+        cooling is back 20 s after that."""
+        t, (r, w), heard, listener = self.clock(), os.pipe(), threading.Semaphore(0), []
+        pipe = [w]
+        os.write(w, b"".join(json.dumps({"at": t, "judged": None, "owed": owed}).encode() + b"\n" for owed in told) + b'{"at": 1, "ow')
+
+        def crew(zones_):
+            c = FakeCrew()
+            now = c.send
+
+            def send(key, fn, *a, **k):
+                if key != ("told",):
+                    now(key, fn, *a, **k)
+                    return key != ("record",) or heard.release() or True
+                listener.append(threading.Thread(target=fn, daemon=True))
+                listener[0].start()
+                return all([heard.acquire(timeout=5) for _ in told])
+            c.send = send
+            return c
+
+        def each():
+            if pipe and self.clock() - t >= until:
+                os.close(pipe.pop())
+                listener[0].join(5)
+            if self.clock() - t > until + 20:
+                self.rpm = 5600
+        self.each = each
+        with os.fdopen(r, "rb") as f, mock.patch.object(pr.sys, "stdin", mock.Mock(buffer=f)), mock.patch.object(pr, "Crew", crew):
+            self.assertEqual(pr.reserve(), 0)
+        return [round(x - t, 2) for x in self.did if not isinstance(x, str)][:1]
+
+    def test_the_watcher_stands_still_before_a_deadline(self):
+        """Review 59, 439: the reserve keeps what it was told by its own readings while the pipe is still open, and its end begins no new time for that."""
+        for name, rpm, until, lines, caps in (("no cooling", 3000, 45, 1, True), ("gone just before", 3000, 28, 1, True), ("cooled", 5600, 45, 1, False), ("answered by the watcher", 3000, 45, 2, False)):
+            with self.subTest(name):
+                self.setUp()
+                self.rpm, t = rpm, self.clock()
+                d = {"kind": "full", "name": "start", "since": t, "by": t + 30, "why": "x", "of": None, "file": pr.duty_file("full", "start", t)}
+                if lines == 1:
+                    pr.pf.write_json_atomic(d["file"], d)
+                first = self.stands_still([[d], []][:lines], until)
+                self.assertEqual(len(first), int(caps), first)
+                self.assertTrue(not caps or 30 <= first[0] <= 31, first)
+                self.assertEqual(pr.duties(), [])
+
+    def test_the_disk_is_the_watchers_while_that_one_is_there(self):
+        """Review 59, 439: its reserve answers for itself, and reads the machine only while something is owed."""
+        t, crew = self.clock(), FakeCrew()
+        d = {"kind": "full", "name": "start", "since": t, "by": t + 30, "why": "x", "of": None, "file": pr.duty_file("full", "start", t)}
+        pr.pf.write_json_atomic(d["file"], d)
+        e = pr.eyes("watch reserve", crew, beside=True)
+        self.rpm = 5600
+        self.assertEqual([x.when() for x in self.made], [False] * 2)
+        e.hold([d])
+        self.assertEqual([x.when() for x in self.made], [True] * 2)
+        for _ in range(8):
+            pr.pulse(e)
+            pr.sleep(1)
+        self.assertEqual((e.left, e.looked, os.path.exists(d["file"]), [x.when() for x in self.made]), ([], None, True, [False] * 2))
+        e.hold([d])  # still in the watcher's list: answered here all the same
+        self.assertEqual(e.left, [])
+        e.beside = False
+        pr.pulse(e)
+        pr.pulse(e)
+        self.assertEqual((os.path.exists(d["file"]), [x.when() for x in self.made]), (False, [True] * 2))
 
     def test_what_was_never_published_is_owed_by_the_reserve(self):
         """Review 49, 410: no record of it reached the disk before the watcher died."""
@@ -1805,7 +1881,7 @@ class PostTest(Base):
                     self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
                     if hook:
                         pr.pf.write_json_atomic(pr.RUN + "/watch.hb", {"invocation": INV, "mono": t, "judged": judged})
-                    pr.post("watch") if hook else self.reserve(judged=judged)
+                    pr.post("watch") if hook else self.reserve(lambda: None, (), judged)
                     caps = [x - t for x in self.did if not isinstance(x, str)]
                     self.assertTrue(caps and by <= caps[0] <= by + 1, caps)
 
@@ -1820,6 +1896,32 @@ class PostTest(Base):
                                              dict(d, file=at + "/" + os.path.basename(d["file"])), d, dict(d, by=t + 900)]), 0)
         self.assertEqual([x for x in self.did if isinstance(x, str)], [])
         self.assertTrue(self.did and self.did[0] - t <= 1, self.did)
+
+    def test_a_damaged_time_in_the_pipe(self):
+        """Review 59, 440: it ends nothing and hides no duty, although no record can be written; the last sound one stands."""
+        for bad in (10 ** 400, "x", -1.0, self.clock() + 900):
+            with self.subTest(str(bad)[:20]):
+                self.setUp()
+                self.bad, t = ["not lowered"], self.clock()
+                d = {"kind": "full", "name": "start", "since": t - 20, "by": t + 10, "why": "x", "of": None, "file": pr.duty_file("full", "start", t - 20)}
+
+                def crew(zones_):
+                    c = FakeCrew()
+                    now = c.send
+                    c.send = lambda key, *a, **k: key == ("record",) or now(key, *a, **k)  # there it hangs
+                    return c
+
+                def each():
+                    if self.clock() - t > 200:
+                        self.bad, self.rpm = [], 5600
+                self.each = each
+                with mock.patch.object(pr, "Crew", crew):
+                    self.assertEqual(self.reserve(lambda: None, [d], bad), 0)
+                self.assertTrue(self.did and 10 <= self.did[0] - t <= 11 and self.did[-1] - t >= 195, self.did)
+                self.setUp()
+                self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
+                self.assertEqual(self.reserve(lambda: None, (), t - 5, bad), 0)
+                self.assertTrue(self.did and 25 <= self.did[0] - t <= 26, self.did)
 
     def test_no_reserve_without_every_thread(self):
         with mock.patch.object(pr, "Crew", lambda z: mock.Mock(whole=False)), self.assertRaisesRegex(RuntimeError, "emergency thread"):
@@ -2039,6 +2141,14 @@ class MonitorTest(Base):
             self.fan = 5600
             self.run_all(10, watch)
             self.assertEqual((w.enf.left, there()), ([], True))
+            for silent, good in ((True, False), (False, True)):  # an answer from before it was told of another one says nothing (439)
+                Helper.silent = silent
+                w.enf.owe("full", "y", self.clock(), 30, "why")
+                self.run_all(1, watch)
+                self.assertIs(there(), good)
+                w.enf.owed.clear()
+                self.run_all(1, watch)
+                self.assertIs(there(), good)
             Helper.silent = True  # it hangs
             self.run_all(4, watch)
             self.assertIs(there(), True)
