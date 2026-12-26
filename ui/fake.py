@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 HWMON = "/sys/class/hwmon"
-HELP_13 = "fan: see what the fan is doing\n\n  fan                      current status\n  fan set curve T:RPM ...  change the fan curve\n"
+HELP_13 = "fan: see what the fan is doing\n\n  fan                      current status\n  fan curve T:RPM ...      set your own everyday curve\n"
 HELP_14 = HELP_13 + "  fan on                   quiet fan curve on\n  fan off                  curve and guard off\n"
 
 
@@ -64,10 +64,10 @@ class Fake:
             out = self.help
         elif argv[1] in ("on", "off"):
             out = f"pretend: the fan curve is {argv[1]}\n"
-        elif argv[1:3] == ("set", "curve"):
-            out = f"curve: pretend -> {' '.join(argv[3:])}\nSaved. Used from the next start of the controller.\n"
+        elif argv[1] == "curve":
+            out = f"curve: pretend -> {' '.join(argv[2:])}\nSaved. Used from the next start of the controller.\n"
             self.files[self.host.CONF] = json.dumps(dict(json.loads(self.files[self.host.CONF]),
-                                                         curve=[[float(x) for x in a.split(":")] for a in argv[3:]]))
+                                                         curve=[[float(x) for x in a.split(":")] for a in argv[2:]]))
         return SimpleNamespace(returncode=rc, stdout=out, stderr="")
 
     # the same three calls as fanui.Ssh
@@ -84,6 +84,6 @@ class Fake:
 
     def run(self, verb, *args):
         if verb == "curve":
-            r = self.command(self.host.FAN, "set", "curve", *args)
+            r = self.command(self.host.FAN, "curve", *args)
             return r.returncode, r.stdout, r.stderr
         return 0, json.dumps(self.host.VERBS[verb](*args)), ""

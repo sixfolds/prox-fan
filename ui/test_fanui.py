@@ -21,7 +21,7 @@ def load(name, file):
 
 
 ui, fake = load("fanui", "fanui.py"), load("fanui_fake", "fake.py")
-GOOD = [[45, 1200], [60, 2000], [85, 4000]]
+GOOD = [[45, 2500], [60, 3600], [70, 4017]]
 
 
 def sample(t, **kw):
@@ -179,7 +179,7 @@ class Commands(unittest.TestCase):
     def test_fixed_list(self):
         c = ui.Ssh.command
         self.assertEqual(c("mode", "Enabled"), "python3 -u - mode Enabled")
-        self.assertEqual(c("curve", "45:1200", "60.5:2000"), "/usr/local/sbin/fan set curve 45:1200 60.5:2000")
+        self.assertEqual(c("curve", "45:1200", "60.5:2000"), "/usr/local/sbin/fan curve 45:1200 60.5:2000")
         for bad in (("mode",), ("mode", "Enabled; reboot"), ("mode", "enabled"), ("software", "restart"), ("session", "1 2"), ("session", "../x"),
                     ("curve", "45:1200"), ("curve", "45:1200", "$(x):1"), ("curve", "45:1200", "60:2000\n"), ("stream", "x"), ("reboot",), ("", "")):
             with self.assertRaises(ValueError, msg=bad):
@@ -215,7 +215,7 @@ class Curve(Base):
         self.assertEqual({r for _, r in flat}, {round(ui.pf.interp(GOOD, 52))})
         up = ui.replay(cfg, [[t, 50 if t < 1010 else 60] for t in range(1000, 1200, 5)])
         self.assertTrue(up[2][1] < up[5][1] < up[-1][1])  # smoothed, not at once
-        self.assertAlmostEqual(up[-1][1], 2000, delta=5)
+        self.assertAlmostEqual(up[-1][1], 3600, delta=5)
         hot = ui.replay(cfg, [[t, 60 if t < 1010 else 75] for t in range(1000, 1060, 3)])
         self.assertEqual(hot[-1][1], 4017)  # thermal priority: the top speed at 70 C and over
         self.assertIn([1006, None], ui.replay(cfg, [[1000, 50], [1005, 50], [2000, 50]]))  # a hole is not bridged
@@ -289,12 +289,15 @@ class Web(Base):
         status, body, _ = self.ask("POST", "/api/curve", {"curve": [[45, 900], [60, 2000]]})
         self.assertEqual((status, len(self.fake.calls)), (409, before))  # refused here: nothing reached the machine
         self.assertIn("calibrated levels", json.loads(body)["message"])
+        status, body, _ = self.ask("POST", "/api/curve", {"curve": [[45, 1200], [60, 2000], [85, 4000]]})
+        self.assertEqual((status, len(self.fake.calls)), (409, before))
+        self.assertIn("must not be slower", json.loads(body)["message"])
 
     def test_save_curve(self):
         self.slow()
         status, body, _ = self.ask("POST", "/api/curve", {"curve": GOOD})
         self.assertEqual(status, 200)
-        self.assertEqual(self.fake.calls[-1], (self.fake.host.FAN, "set", "curve", "45:1200", "60:2000", "85:4000"))
+        self.assertEqual(self.fake.calls[-1], (self.fake.host.FAN, "curve", "45:2500", "60:3600", "70:4017"))
         self.assertIn("Used from the next start", json.loads(body)["output"])
 
 

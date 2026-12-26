@@ -252,7 +252,7 @@ function renderControls(live, slow) {
   const has = live && slow?.software_switch;
   $("b-on").disabled = true;  // the server refuses it too
   $("b-off").disabled = busy || !has;
-  $("soft-why").textContent = !live ? "Off while the page is not live." : !slow ? "" : has ? "Switching on is blocked here until the software is approved to run without somebody watching. It uses its own fixed curve."
+  $("soft-why").textContent = !live ? "Off while the page is not live." : !slow ? "" : has ? "Switching on is blocked here until the software is approved to run without somebody watching. It uses the curve saved on the machine."
     : slow.fan_command ? "Not available: the fan command on the machine has no on or off. They come with revision 14." : "Not available: the machine has no working fan command.";
   $("b-save").disabled = busy || !live || !good;
 }
@@ -282,11 +282,11 @@ $("b-full").onclick = async () => await ask("Full speed?", "The BIOS runs the fa
   && change($("result"), "/api/mode", {mode: "full"});
 $("b-dell").onclick = async () => await ask("Dell automatic?", "Dell's own control sets the fan speed. On this machine it runs the fan slowly under load, and the CPU gets hot. Watch the temperature.", "Set Dell automatic")
   && change($("result"), "/api/mode", {mode: "dell"});
-$("b-on").onclick = async () => await ask("Software on?", "This runs `fan on` on the machine. The fan curve takes control, with its guard. It uses its own fixed curve, not the curve saved here.", "Software on")
+$("b-on").onclick = async () => await ask("Software on?", "This runs `fan on` on the machine. The fan curve takes control, with its guard. It uses the curve saved on the machine.", "Software on")
   && change($("result"), "/api/software", {state: "on"});
 $("b-off").onclick = async () => await ask("Software off?", "This runs `fan off` on the machine. The fan goes to full speed.", "Software off")
   && change($("result"), "/api/software", {state: "off"});
-$("b-save").onclick = async () => await ask("Save this curve?", `This runs fan set curve ${draft.map(p => p.join(":")).join(" ")} on the machine. The fan does not change now.`, "Save curve")
+$("b-save").onclick = async () => await ask("Save this curve?", `This runs fan curve ${draft.map(p => p.join(":")).join(" ")} on the machine. The fan does not change now.`, "Save curve")
   && change($("save-result"), "/api/curve", {curve: draft});
 
 // ---------- the software
@@ -430,9 +430,9 @@ async function check() {
 async function loadCurves() {
   const first = !curves;
   curves = await api("/api/curves");
-  if (first) draft = structuredClone(curves.draft || curves.builtin["On the machine now"] || curves.builtin["Project default"]);
-  const every = curves.builtin["Revision 14, everyday use"], picked = $("presets").value;
-  $("fixed").textContent = every ? `Note: "Software on" in revision 14 always uses its own fixed curve, ${every.map(p => `${p[0]} \u00b0C: ${num(p[1])} RPM`).join(", ")}, and writes it over a saved one.` : "";
+  if (first) draft = structuredClone(curves.draft || curves.builtin["Everyday default"] || curves.builtin["On the machine now"] || curves.builtin["Project default"]);
+  const least = curves.builtin["Slowest allowed"], picked = $("presets").value;
+  $("fixed").textContent = least ? `The curve may be faster than ${least.map(p => `${p[0]} \u00b0C: ${num(p[1])} RPM`).join(", ")}, never slower.` : "";
   $("presets").replaceChildren(...Object.keys(curves.presets).map(n => el("option", {value: "p" + n}, n)), ...Object.keys(curves.builtin).map(n => el("option", {value: "b" + n}, n)));
   if (picked) $("presets").value = picked;
   $("b-del").disabled = !$("presets").value.startsWith("p");

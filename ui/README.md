@@ -34,10 +34,10 @@ use another folder than the real one.
 | Control | What it runs |
 |---|---|
 | Full speed, Dell automatic | writes `Enabled` or `Disabled` to `FanCtrlOvrd` and reads it back; refused while any prox-fan unit is active, or if systemd does not answer |
-| Save curve | `fan set curve T:RPM ...`; used from the next start of the software |
+| Save curve | `fan curve T:RPM ...`; used from the next start of the software |
 | Software on, off | `fan on`, `fan off`, only if the machine's `fan` has them (revision 14) |
 
-`fan on` always runs the one everyday curve of revision 14 and saves it over the curve in `/etc/prox-fan.json`.
+`fan on` runs the curve saved here, or the everyday default if none was. It is never slower than 45 C 2,200 RPM to 70 C the fastest level.
 
 There is nothing here for safety limits, calibration, power limits or the inhibit file, and nothing that starts a unit directly.
 

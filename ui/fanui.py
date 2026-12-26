@@ -79,7 +79,7 @@ class Ssh:
               "curve": len(args) >= 2 and all(re.fullmatch(r"\d+(\.\d+)?:\d+(\.\d+)?", a) for a in args)}
         if not ok.get(verb):
             raise ValueError("not a known command")
-        return " ".join(["/usr/local/sbin/fan set curve" if verb == "curve" else f"python3 -u - {verb}", *args])
+        return " ".join(["/usr/local/sbin/fan curve" if verb == "curve" else f"python3 -u - {verb}", *args])
 
     def argv(self, command):
         return ["ssh", "-T", "-i", self.key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
@@ -285,10 +285,12 @@ def parse_curve(value):
 
 
 def config(slow, curve=None):
-    """The machine's settings with the project's defaults, as prox-fan reads them, and `curve` in place of its own."""
+    """The machine's settings with the project's defaults, as prox-fan reads them; with a `curve`, the everyday settings that `fan curve` would save."""
     own = (slow or {}).get("config") or {}
     cfg = dict(pf.DEFAULTS, **{k: v for k, v in own.items() if k in pf.DEFAULTS})
-    return dict(cfg, curve=curve) if curve else cfg
+    if curve is None:
+        return cfg
+    return dict(pf.everyday(cfg) if cfg["levels"] else cfg, curve=curve)
 
 
 def check(cfg):
@@ -382,7 +384,8 @@ class Curves:
         if slow and slow.get("config") is not None:
             out["On the machine now"] = cfg["curve"]
         if cfg["levels"]:
-            out["Revision 14, everyday use"] = pf.everyday(cfg)["curve"]
+            out["Everyday default"] = pf.everyday(dict(cfg, heat_yields=False))["curve"]
+            out["Slowest allowed"] = pf.everyday_floor(cfg["levels"])
         return out
 
 
@@ -426,7 +429,7 @@ class Changes:
         if verb == "curve":
             return {"ok": rc == 0, "output": (out + ("\n" if out and err else "") + err).strip(),
                     "message": "The curve is saved on the machine. It is used the next time the fan software starts."
-                    if rc == 0 else "The machine refused the curve. Nothing was changed."}
+                    if rc == 0 else "The `fan` command on the machine is older and has no `fan curve` yet. Nothing was changed." if rc == 2 else "The machine refused the curve. Nothing was changed."}
         try:
             r = json.loads(out)
         except ValueError:
