@@ -337,7 +337,6 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "return d if ATTENDED or d[\"kind\"] == \"power\" else", "return d if d[\"kind\"] == \"power\" else"),
  (P, "                    self.owed[d[\"file\"]] = self._taken(d)\n", "                    self.owed[d[\"file\"]] = d\n"),
  (P, "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and ", "if ("),
- (P, "    except (*ERR, AttributeError, OverflowError):", "    except ERR:"),
  (P, "name != \".json\" and f.isprintable() and f not in used", "f.isprintable() and f not in used"),
  (P, "f.isprintable() and f not in used", "f not in used"),
  (P, "f.isprintable() and f not in used", "f.isprintable()"),

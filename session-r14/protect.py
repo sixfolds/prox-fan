@@ -410,7 +410,7 @@ def sound(d, f):
         if (d["kind"] in ("full", "heat", "power") and isinstance(d["name"], str) and isinstance(d["why"], str) and (d.get("of") is None or isinstance(d["of"], dict))
                 and pf.is_num(d["since"]) and pf.is_num(d["by"]) and d["since"] <= d["by"]):
             return dict({k: d.get(k) for k in ("kind", "name", "since", "by", "why", "of")}, file=f)
-    except (*ERR, AttributeError, OverflowError):
+    except ERR:
         pass
     return {"kind": "power", "name": "unreadable", "since": 0.0, "by": 0.0, "why": f, "file": f}
 

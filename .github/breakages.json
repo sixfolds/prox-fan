@@ -1021,9 +1021,6 @@
  "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and  -> if (": [
   "test_a_damaged_duty_holds_up_no_other"
  ],
- "    except (*ERR, AttributeError, OverflowError): ->     except ERR:": [
-  "test_a_damaged_duty_holds_up_no_other"
- ],
  "name != \".json\" and f.isprintable() and f not in used -> f.isprintable() and f not in used": [
   "test_damage_in_the_pipe"
  ],

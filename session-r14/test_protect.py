@@ -1718,9 +1718,10 @@ class PostTest(Base):
                 failed.append(e)  # a worker's own errors end nothing
             yield b'{"at": 1, "owed": ['
         with mock.patch.object(pr.sys, "stdin", mock.Mock(buffer=lines())):
-            code = pr.reserve()
-        self.assertEqual(failed, [])
-        return code
+            try:
+                return pr.reserve()
+            finally:
+                self.assertEqual(failed, [])
 
     def stands_still(self, told, until):
         """When it first lowers the power, in seconds from now: the watcher says what it owes, line by line, stands still in the middle of the next one, and is gone after `until` s. The
@@ -1917,10 +1918,12 @@ class PostTest(Base):
                 self.each = each
                 with mock.patch.object(pr, "Crew", crew):
                     self.assertEqual(self.reserve(lambda: None, [d], bad), 0)
+                self.assertEqual([x for x in self.did if isinstance(x, str)], [])
                 self.assertTrue(self.did and 10 <= self.did[0] - t <= 11 and self.did[-1] - t >= 195, self.did)
                 self.setUp()
                 self.each = lambda: self.clock() - t > 40 and setattr(self, "rpm", 5600)
                 self.assertEqual(self.reserve(lambda: None, (), t - 5, bad), 0)
+                self.assertEqual([x for x in self.did if isinstance(x, str)], [])
                 self.assertTrue(self.did and 25 <= self.did[0] - t <= 26, self.did)
 
     def test_no_reserve_without_every_thread(self):
