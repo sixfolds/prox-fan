@@ -947,7 +947,8 @@ class EnforcerTest(Base):
         jobs, link, t = [], os.link, self.clock()
         self.capper.crew.send = lambda key, fn, *a, **k: jobs.append((fn, a)) or True
 
-        def last(*a):
+        def last(*a):  # the answer and its removal come while the first write is about to link its file
+            e._met(e.left[0], "by itself", False)
             jobs[-1][0](*jobs[-1][1])
             link(*a)
 
@@ -966,8 +967,8 @@ class EnforcerTest(Base):
                             e.publish()
                         elif by == "name":
                             e.owe("full", by, t, 30, "why", {"invocation": INV, "nonce": "n", "gen": 1})
-                        e._met(e.left[0], "by itself", False)
                         if before:
+                            e._met(e.left[0], "by itself", False)
                             jobs.insert(0, jobs.pop())
                             for fn, a in jobs:
                                 fn(*a)
