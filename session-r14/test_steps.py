@@ -141,7 +141,7 @@ class JudgementTest(StepsBase):
 
     def test_a_load_that_completed_leaves_what_a_later_step_goes_by(self):
         self.ran_load(289.0)
-        self.assertEqual(steps.rj(self.e + "/ran.json")["end"], 290.0)
+        self.assertEqual((steps.rj(self.e + "/ran.json") or {}).get("end"), 290.0)
 
     def test_whole(self):
         recs = [cycle(n, 60.0, 40.0 + n) for n in range(1, 11)]
@@ -167,7 +167,7 @@ class JudgementTest(StepsBase):
                         "thermal_high": high, "state": state, "guard_asked": None}, **k)
             return steps.trigger({"reason": reason, "last": obs}, recs, c)
         hot, top = "81C >= hot_c: full speed", "71C: at or above thermal_high_c for 30 s in the top state"
-        self.assertIn("95", T("critical 95C", [60.0, 95.0], 95.0))
+        self.assertIn("95", T("critical 95C", [60.0, 95.0], 95.0) or "")
         self.assertIsNone(T("critical 95C", [95.0, 60.0], 95.0))  # one reading is a spike
         self.assertIsNone(T("critical 94C", [60.0], 94.0))
         self.assertIsNone(T("critical 95C", [95.0], 60.0))  # it is the last observation that decides
@@ -201,6 +201,8 @@ class JudgementTest(StepsBase):
         for k in (dict(invocation=INV), dict(policy="q"), dict(yield_request=False), dict(mono=-2.0)):
             self.assertIsNone(T(guard, [60.0], 60.0, guard_asked=dict(asked, **k)), k)
         self.assertIsNone(T(guard, [60.0], 60.0))
+        self.assertIsNone(T(guard, [60.0], 60.0, guard_asked=asked, cycle_seq=2))  # a cycle before it is missing
+        self.assertIsNone(T(guard, [60.0], 60.0, end=9.0, guard_asked=dict(asked, mono=8.5)))  # a gap before it
         self.assertIsNone(T("stopped", [90.0] * 60, 90.0))
 
     def test_gaps(self):
@@ -939,10 +941,10 @@ class RefusalTest(StepsBase):
         pr.pf.set_inhibit("a")
         self.unlocked("b")
         both, real = pr.pf.inhibits(), steps.rd
-        with mock.patch.object(pr.pf, "inhibits", mock.Mock(side_effect=[both, OSError("a second look")])):
-            steps.gather()
-        self.assertEqual((sorted(steps.reasons()), pr.pf.inhibits()), (["a", "b"], [pr.pf.INHIBIT]))
         self.unlocked("c")
+        with mock.patch.object(pr.pf, "inhibits", mock.Mock(side_effect=[both, pr.pf.inhibits()])):  # it comes after the first look
+            steps.gather()
+        self.assertEqual((sorted(steps.reasons()), len(pr.pf.inhibits())), (["a", "b", "c"], 2))
 
         def bad(path):
             if ".late-" in path:

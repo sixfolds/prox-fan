@@ -530,9 +530,6 @@
  "need(rec.get(\"end\") == pf.EXIT_YIELD, f\"the curve ended -> need(True, f\"the curve ended": [
   "test_every_end_of_a_curve_is_accounted_for"
  ],
- "if self.watts is not None: -> if True:": [
-  "test_energy_has_its_own_time"
- ],
  "by_it and found.index(r) < found.index(abort) -> by_it": [
   "test_what_the_abort_after_the_killed_guard_explains"
  ],
@@ -747,9 +744,6 @@
  "    keep(\"ran.json\", ran) ->     pass": [
   "test_a_load_that_completed_leaves_what_a_later_step_goes_by"
  ],
- "0 <= now - m[\"to\"] <= LONGEST[\"energy\"] + 1 or -> False or": [
-  "test_admission_by_the_clock_of_now"
- ],
  "if self.parts and self.parts[-1][1] != began or done - began > self.GAP_S: -> if False:": [
   "test_the_power_of_the_last_minute"
  ],
@@ -771,5 +765,11 @@
  ],
  "run.get(\"confirmed\") is True and run.get(\"end\") in -> run.get(\"end\") in": [
   "test_who_may_have_had_the_fan_last"
+ ],
+ "not 0 <= now - m[\"to\"] <= LONGEST[\"energy\"] + 1 or  -> ": [
+  "test_admission_by_the_clock_of_now"
+ ],
+ "if self.watts is not None: -> if self.watts is not None or self._read(\"energy\", now, now) or setattr(self, \"energy_to\", now):": [
+  "test_energy_has_its_own_time"
  ]
 }
