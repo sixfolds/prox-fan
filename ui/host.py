@@ -165,10 +165,11 @@ def slow(help_text):
     return {
         "type": "slow", "running": running(), "units": unit_states(), "software_switch": has_on(help_text), "fan_command": help_text is not None,
         "limits": [attempt(lambda i=i: int(read(f"{RAPL}/constraint_{i}_power_limit_uw")) / 1e6) for i in (0, 1)],
-        "inhibit": [line for p in find(STATE + "/inhibit") + find(STATE + "/inhibit.late-*")
+        "inhibit": [line for p in find(STATE + "/inhibit") + find(STATE + "/inhibit.late-*") + find(STATE + "/inhibit.raw-*")
                     for line in (attempt(lambda: read(p)) or "a reason that cannot be read").splitlines()],
         "config": attempt(lambda: json.loads(read(CONF))) if find(CONF) else {},
-        "last_status": attempt(lambda: json.loads(read(RUN + "/status.json")))}
+        "last_status": attempt(lambda: json.loads(read(RUN + "/status.json"))),
+        "logged_s": attempt(lambda: round(time.time() - os.stat(find(LOGS + "/fan-*.csv")[-1]).st_mtime))}  # None: there is no log
 
 
 def journal():

@@ -296,18 +296,22 @@ function renderSoftware(live, s, slow) {
   const at = r => r.wall ?? Date.parse(r.time) / 1000;
   let state = "Not known";
   if (!live) state = "Not live";
+  else if (c?.mode === "recovering") state = `Too hot (${c.reason}): going to full speed`;
+  else if (c?.mode === "boost") state = `Resting at full speed after heat (${c.reason}). ${c.not_before > c.mono ? `It may come back in ${ago(c.not_before - c.mono)}, once it is cool` : "It comes back once it is cool"}`;
   else if (c) state = c.mode === "ending" ? `Ending: ${c.reason}` : c.valid !== true ? "On, but its last readings were not valid" : c.mode === "curve" ? "On" : "Starting";
   else if (running == null) state = slow ? "Not known: systemd does not answer" : "Waiting for the state";
   else if (running.includes("prox-fan.service")) state = "Running, but not reporting";
   else state = running.length ? `Curve off. Running: ${running.join(", ")}` : "Off";
   $("soft-state").textContent = state;
-  if (live && c) list.push(["Target", num(c.target_rpm, " RPM")], ["Measured", num(c.rpm, " RPM")], ["Smoothed temperature", num(c.ema_c, " \u00b0C", 1)],
+  if (live && c?.mode === "boost") list.push(["Average of the last minute", num(c.mean_c, " \u00b0C", 1)]);
+  else if (live && c) list.push(["Target", num(c.target_rpm, " RPM")], ["Measured", num(c.rpm, " RPM")], ["Smoothed temperature", num(c.ema_c, " \u00b0C", 1)],
     ["Heat priority (top speed)", c.thermal_high ? "Yes" : "No"], ["Speed state", c.state], ["State changes", num(c.transitions)]);
   else if (live && old) list.push(["Last record (old)", full(at(old))]);
   if (live) list.push(["Guard", g ? (g.emergency ? `Emergency: ${g.emergency}` : `${g.ready ? "ready" : "not ready"}, ${g.healthy ? "healthy" : "NOT healthy"}`) : "off or not reporting"]);
   if (slow) {
     list.push(["Power limit, long", num(slow.limits[0], " W")], ["Power limit, short", num(slow.limits[1], " W")],
-      ["Start blocked", slow.inhibit.length ? slow.inhibit.join("; ") : "No"]);
+      ["Start blocked", slow.inhibit.length ? slow.inhibit.join("; ") : "No"],
+      ["Permanent log", slow.logged_s == null ? "NOT THERE" : slow.logged_s > 30 ? `STOPPED ${ago(slow.logged_s)} ago` : "Writing"]);
     for (const u of slow.units || []) list.push([u.Id, `${u.ActiveState}${u.Result && u.Result !== "success" ? ", last end: " + u.Result : ""}`]);
     const seen = now.slow_age + (performance.now() - heardAt) / 1000;
     if (seen > 60) list.push(["These are old", ago(seen)]);

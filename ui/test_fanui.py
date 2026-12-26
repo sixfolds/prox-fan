@@ -77,6 +77,17 @@ class Log(Base):
         h.prune()
         self.assertEqual(os.listdir(logs.name), left[-1:])  # never the day that is written
 
+    def test_a_log_that_stopped_is_seen(self):
+        h, logs, other = self.fake.host, tempfile.TemporaryDirectory(), self.fake.host.find
+        self.addCleanup(logs.cleanup)
+        h.LOGS = logs.name
+        h.find = lambda p: [f"{logs.name}/{x}" for x in sorted(os.listdir(logs.name))] if p.startswith(logs.name) else other(p)
+        self.assertIsNone(h.slow(None)["logged_s"])
+        path = logs.name + "/fan-2026-01-05.csv"
+        open(path, "w").close()
+        os.utime(path, (time.time() - 100,) * 2)
+        self.assertTrue(95 <= h.slow(None)["logged_s"] <= 130)
+
 
 class Readings(Base):
     def test_values_and_stale(self):
