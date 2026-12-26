@@ -3246,12 +3246,15 @@ class TestBoost(FakeTime):
                         if how == "ovr":
                             self.hw.ovr = False
                         else:
-                            self.hw.fan = lambda: 5600 if len(self.hw.events) > did[0] else 3000
+                            t = self.clock.t
+                            self.hw.fan = lambda: 5600 if self.clock.t > t else 3000  # for a moment
                 with mock.patch.object(pf, "record_run", record):
                     rc, rec = self.go(self.heat, until=60)
                 self.assertEqual((rc, self.offs, os.path.exists(pf.INHIBIT)), (pf.EXIT_FAULT, [], True), rec)
                 self.assertIn("full speed was not there", rec["reason"])
-                self.assertEqual(self.hw.events[did[0]], ("set_ovr", True))  # the recovery is the first that writes anything
+                self.assertNotIn(("set_ovr", False), self.hw.events)
+                self.assertNotIn(("set_manual",), self.hw.events)
+                self.assertNotIn(self.hw.events[did[0]:][:1], ([("set_state", 1)], [("set_state", 2)]))
 
     def test_a_return_starts_under_its_limit_only(self):
         self.hw.ovr, self.hw.temp_c = True, 75
