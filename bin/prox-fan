@@ -39,6 +39,7 @@ import os
 import signal
 import socket
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -284,6 +285,15 @@ def write_sync(path, text):
     os.replace(tmp, path)
 
 
+def sync_dir(path):
+    """After a file was put in place: its name is on the disk too, not only what is in it."""
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def read_json(path):
     with open(path) as f:
         return json.load(f)
@@ -470,13 +480,18 @@ class Hw:
             raise ValueError(f"implausible fan speed {r}")
         return r
 
-    def set_state(self, state):
+    def set_state(self, state, last=lambda: None):
+        """`last`: what can still stop an operating write, asked once its file was found, for the search may take long."""
         if type(state) is not int or state not in (1, 2):
             raise ValueError(f"refusing fan state {state!r}")
-        write(self.cdev() + "/cur_state", state)
+        f = self.cdev() + "/cur_state"
+        last()
+        write(f, state)
 
-    def set_manual(self):
-        write(self.enable_path(), 1)
+    def set_manual(self, last=lambda: None):
+        f = self.enable_path()
+        last()
+        write(f, 1)
 
     def set_auto(self):
         write(self.enable_path(), 2)
@@ -560,9 +575,9 @@ def inhibits(raw=True):
 NO_REASON = "no reason given"
 
 
-def inhibit_lines(path):
+def inhibit_lines(path, text=None):
     """The reasons in one of these files. One without any is a reason of its own, with the time of the file: it must never disappear among others."""
-    lines = [x for x in read(path).splitlines() if x.strip()]
+    lines = [x for x in (read(path) if text is None else text).splitlines() if x.strip()]
     if lines:
         return lines
     at = datetime.datetime.fromtimestamp(os.path.getmtime(path), datetime.timezone.utc).isoformat(timespec="seconds")
@@ -622,24 +637,36 @@ def set_inhibit(reason):
         return False
 
 
+def _look(path):
+    """One look at a file: which one it is and all that is in it; None if it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            return os.fstat(f.fileno()).st_ino, f.read()
+    except OSError:
+        return None
+
+
 def clear_inhibit(cut_off=False):
     """The operator has read the reasons. One of the last resort whose line has no end yet may still be being written: it stays, until it is a minute
-    old and the operator says `cut-off`."""
+    old and the operator says `cut-off`. What is shown is what goes: one look decides both, and a file that changed since stays."""
     with file_lock(INHIBIT_LOCK, 2, False, "inhibit lock") as held:
         if not held:
             raise Refuse("a reason is being written just now; look at it, then again")
-        files, left = inhibits(), []
-        log(f"clearing: {why_blocked()}" if files else "nothing to clear")
-        for f in files:  # exactly these; one that comes now stays in force
-            if f.startswith(INHIBIT + ".raw-"):
-                with open(f, "rb") as h:
-                    whole = h.read().endswith(b"\n")
-                if not whole and not (cut_off and time.time() - os.path.getmtime(f) >= 60):
-                    left.append(os.path.basename(f))
-                    continue
-            os.remove(f)
+        seen, out, left = {f: _look(f) for f in inhibits()}, [], []
+        for f, got in seen.items():
+            try:
+                out += [x for x in inhibit_lines(f, got[1].decode()) if x not in out]
+            except (OSError, ValueError, TypeError):
+                out.append("reason unreadable")
+        log("clearing: " + "\n".join(out) if seen else "nothing to clear")
+        for f, got in seen.items():  # exactly these; one that comes now stays in force
+            whole = not f.startswith(INHIBIT + ".raw-") or got is not None and got[1].endswith(b"\n")
+            if _look(f) != got or not whole and not (cut_off and time.time() - os.path.getmtime(f) >= 60):
+                left.append(os.path.basename(f))
+            else:
+                os.remove(f)
         if left:
-            raise Refuse(f"not finished, and kept: {left}; a minute after its writer failed: `prox-fan clear-inhibit cut-off`")
+            raise Refuse(f"not finished, or changed just now, and kept: {left}; a minute after its writer failed: `prox-fan clear-inhibit cut-off`")
     return 0
 
 
@@ -1359,6 +1386,8 @@ class Controller:
             self._start_readings(back)  # again under the lock
             if back:
                 self._still_full()
+                if not guard_calm(ginv):
+                    raise NotYet("the guard does not see the machine cool for long enough")
                 self.nonce = again()
             else:
                 try:
@@ -1370,6 +1399,7 @@ class Controller:
                 if not 0 <= age <= auth_max_age_s:
                     raise Refuse("resume authorisation is stale")
                 self.nonce = auth.get("nonce")
+                _leased[0] = _leased[0] or auth.get("leased") is True  # it was submitted as an attended run: without its lease it does not go on
             if c["heat_yields"]:  # the guard, and the stop hook, must know of this start before the override goes off
                 try:
                     record_run(nonce=self.nonce, end=None, gen=self.gen)
@@ -1386,10 +1416,9 @@ class Controller:
                 log("FanCtrlOvrd -> Disabled")
             self._acquire_check(read_at, ginv, Fault)
             set_owner("held", "controller")  # fsync'd write: may stall
-            self._acquire_check(read_at, ginv, Fault)  # immediately before manual acquisition
-            self.hw.set_manual()
-            self._acquire_check(read_at, ginv, Fault)  # it may have stalled: a fault comes before a stop
-            self.hw.set_state(top_state)  # hold the top state until verified, then slew down
+            last = lambda: self._acquire_check(read_at, ginv, Fault)  # immediately before each command, which may have stalled: a fault comes before a stop
+            self.hw.set_manual(last)
+            self.hw.set_state(top_state, last)  # hold the top state until verified, then slew down
             if c["heat_yields"]:
                 self._acquire_check(read_at, ginv, Fault)
         self.cur_state = top_state
@@ -1453,12 +1482,11 @@ class Controller:
 
     def _reassert(self, st):
         """Manual mode, then the state; observations and the inhibit re-checked between the two SMM calls."""
-        self.hw.set_manual()
+        self.hw.set_manual(self._not_stopped)
         self._check_ages(clock())
         if blocked():
             raise Fault("inhibit file present")
-        self._not_stopped()
-        self.hw.set_state(st)
+        self.hw.set_state(st, self._not_stopped)
 
     def _not_stopped(self):
         """Last before every operating write, after every fault: nothing is written any more once a stop was asked for."""
@@ -1695,7 +1723,7 @@ class Controller:
         if state != self.cur_state:
             if not self.th_high and clock() - self.writes[-1][0] < 0.5 * c["tick_s"]:
                 return  # the last write came late: a state is held long enough to count, corrected next cycle
-            if not self._write(lambda: self.hw.set_state(state)):
+            if not self._write(lambda: self.hw.set_state(state, self._not_stopped)):
                 return  # FanCtrlOvrd unreadable at the write: the running state stays, and is what the ramp follows
             self._changed(state)
 
@@ -1818,10 +1846,13 @@ _leased = [False]  # this run began with a LEASE
 
 def stop_asked():
     """By a signal, or because the attended run is over: with a LEASE at the start there is no control and no return after its time, nor once it is
-    taken back, gone or unreadable. Recovery does not ask."""
+    taken back, gone or unreadable, nor when the file that it names as `attend` was not renewed for `attend_s`. Recovery does not ask."""
     if _leased[0] and not _stop_asked:
         try:
-            over = not clock() < read_json(LEASE)["until"]
+            lease = read_json(LEASE)
+            heard = read_json(lease["attend"])["mono"] if "attend" in lease else None
+            now = clock()  # after everything was read, which may have taken long
+            over = not now < lease["until"] or heard is not None and not now - heard <= lease["attend_s"]
         except (OSError, ValueError, KeyError, TypeError):
             over = True
         if over:
@@ -1890,15 +1921,18 @@ def end_of_control(hw, reason, fault, alive=None):
     return ok and gone
 
 
+BOOT_ID = re.compile("[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}")
+
+
 def returns_used(now=None):
     """The returns that still count against the longest of RETURNS, oldest first, each with its age in seconds by the clock that nobody sets. One of an
     earlier boot is surely as old as this boot, and counts as no older. Raises if the record cannot be used."""
-    boot, now, kept = Hw().boot_id(), time.monotonic() if now is None else now, read_json(RETURNED)["returns"]
-    out = []
-    if not isinstance(kept, list):
-        raise ValueError(f"unusable: {kept}")
+    boot, now, rec = Hw().boot_id(), time.monotonic() if now is None else now, read_json(RETURNED)
+    out, kept = [], rec["returns"]
+    if not (isinstance(kept, list) and isinstance(rec["begun"], str)):
+        raise ValueError(f"unusable: {rec}")
     for r in kept:
-        if not (is_num(r["mono"]) and isinstance(r["boot"], str)):
+        if not (is_num(r["mono"]) and r["mono"] >= 0 and BOOT_ID.fullmatch(r["boot"])):
             raise ValueError(f"unusable: {r}")
         age = max(0.0, now - r["mono"] if r["boot"] == boot else now)
         if age < RETURNS[-1][0]:
@@ -1913,21 +1947,25 @@ def take_return():
         used = returns_used()
         if any(sum(age < span for age, _ in used) >= most for span, most in RETURNS):
             return False
-        write_json_atomic(RETURNED, {"returns": [r for _, r in used] + [{"wall": time.time(), "mono": time.monotonic(), "boot": Hw().boot_id()}]})
+        write_json_atomic(RETURNED, {"begun": read_json(RETURNED)["begun"], "returns": [r for _, r in used] + [{"wall": time.time(), "mono": time.monotonic(), "boot": Hw().boot_id()}]})
+        sync_dir(RETURNED)  # before the setting is touched: a power cut must not give this return back
         return True
 
 
-def begin_returns():
-    """`prox-fan returns`, by the operator when it is commissioned: without this record the curve does not return after heat. One that is there and
-    usable stays; one that is not is kept beside the new one."""
+def begin_returns(begin=False):
+    """`prox-fan returns` shows the record of automatic returns, without which the curve does not return after heat. Only `prox-fan returns begin`, by the operator when it
+    is commissioned or when it was lost, makes one: a usable one stays, one that is not is kept beside the new one."""
     with file_lock(RETURNED + ".lock", 1, True, "returns lock"):
+        try:
+            log(f"{len(returns_used())} returns in the last {RETURNS[-1][0] // 3600} h")
+            return 0
+        except (FileNotFoundError, ValueError, KeyError, TypeError) as e:  # anything else, such as a machine that cannot be read, leaves it alone
+            if not begin:
+                raise Refuse(f"no usable record of automatic returns ({e!r}): how often the curve came back is not known; review, then `prox-fan returns begin`")
         if os.path.lexists(RETURNED):
-            try:
-                log(f"{len(returns_used())} returns in the last {RETURNS[-1][0] // 3600} h")
-                return 0
-            except (ValueError, KeyError, TypeError):  # anything else, such as a machine that cannot be read, leaves it alone
-                os.replace(RETURNED, RETURNED + ".unusable")
-        write_json_atomic(RETURNED, {"returns": []})
+            os.replace(RETURNED, RETURNED + ".unusable")
+        write_json_atomic(RETURNED, {"begun": now_utc(), "returns": []})
+        sync_dir(RETURNED)
     log("the record of automatic returns begins now")
     return 0
 
@@ -1967,12 +2005,17 @@ class Rest:
     def __init__(self, hw, ctl):
         self.hw, self.ctl, self.cfg = hw, ctl, ctl.cfg
         self.since = self.temp_ok_at = self.rpm_ok_at = self.ovr_ok_at = clock()
-        self.not_before = self.since + RETURN_DWELL_S
+        self.again_at = 0.0
         self.cooling = Cooling(ctl.cfg["start_max_c"], self.since)
         self.temp = self.rpm = self.on = self.low_since = None
 
     def later(self):
-        self.not_before = clock() + RETURN_AGAIN_S
+        self.again_at = clock() + RETURN_AGAIN_S
+
+    @property
+    def not_before(self):
+        since = self.cooling.since
+        return max(self.again_at, (clock() if since is None else since) + RETURN_DWELL_S)
 
     def full(self):
         """Full speed by the last observation, all of it read."""
@@ -2001,6 +2044,10 @@ class Rest:
         except (OSError, ValueError):
             pass
         now = clock()
+        if not (self.on is True and self.rpm is not None and self.rpm >= FULL_RPM_MIN):
+            self.cooling.since = None  # the 5 minutes are those of full speed without a gap, as the guard counts them
+        elif self.cooling.since is None:
+            self.cooling.since = self.rpm_ok_at
         if self.on is False:
             raise Fault("full speed lost: FanCtrlOvrd Disabled")
         if self.low_since is not None and now - self.low_since >= 5:
@@ -2013,10 +2060,10 @@ class Rest:
 
 
 def guard_calm(ginv):
-    """By its record alone: this guard is healthy and waits for nothing."""
+    """By its record alone: this guard is healthy, waits for nothing and has seen the machine cool at full speed for long enough."""
     try:
         g = read_json(GUARD_STATUS)
-        return good_guard(g, ginv) and g.get("pending") is False
+        return good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -2122,7 +2169,7 @@ class Run:
                 return f"boost error: {e!r}", EXIT_ERROR
             mean = rest.cooling.mean()
             self.put(self.say("boost", reason=why, valid=rest.full(), ovr=rest.on, temp_c=rest.temp, temp_mono=rest.temp_ok_at, rpm=rest.rpm,
-                              mean_c=None if mean is None else round(mean, 1), since=rest.since, not_before=rest.not_before))
+                              mean_c=None if mean is None else round(mean, 1), since=rest.cooling.since, not_before=rest.not_before))
             notify("WATCHDOG=1")
             if not cool:
                 continue
@@ -2740,8 +2787,13 @@ class Guard:
         if mode in ("verifying", "curve"):
             self.run = now
             return True
-        if mode in ("ending", "recovering") and None not in now[:2] and now != was:
-            self.run = self.missed = now
+        if mode in ("ending", "recovering") and None not in now and now != was:
+            try:
+                rec = read_json(EVERYDAY_RUN)  # written before the override went off: this start was authorized
+                if now == (rec.get("invocation"), rec.get("gen"), rec.get("nonce")):
+                    self.run = self.missed = now
+            except (OSError, ValueError, AttributeError):
+                pass
         return False
 
     def _answer(self, t, r):
@@ -3243,7 +3295,7 @@ def _resume(hw):
     on_signals(interrupted)  # before submission: a signal from here on ends in abort, never a bare exit
     ok = False
     try:
-        write_json_atomic(RESUME_AUTH, {"wall": time.time(), "nonce": nonce})
+        write_json_atomic(RESUME_AUTH, {"wall": time.time(), "nonce": nonce, "leased": os.path.lexists(LEASE)})
         r = systemctl("start", "prox-fan.service", timeout=90)  # from here the service may hold manual control
         remove(RESUME_AUTH)  # consumed by the service, or no longer wanted
         ok = r is not None and r.returncode == 0 and curve_verified(nonce)
@@ -3520,7 +3572,7 @@ def main(argv):
         if cmd == "clear-inhibit":
             return clear_inhibit(argv[2:] == ["cut-off"])
         if cmd == "returns":
-            return begin_returns()
+            return begin_returns(argv[2:] == ["begin"])
         if cmd == "status":
             return show_status()
     except Refuse as e:
@@ -3536,7 +3588,7 @@ def main(argv):
         log(f"{cmd}: {e!r}")
         return EXIT_ERROR
     sys.exit(f"usage: {argv[0]} [run|run-ended|resume|restore|abort [reason]|probe|calibrate|result-ok NAME|guard|"
-             "guard-ack|guard-disarm|guard-bye|settle|carry|returns|load-ok|writers-quiet|loads-quiet|owner-ok|inhibit REASON|rapl [seconds]|rapl-check PL1 PL2|validate|clear-inhibit [cut-off]|status]")
+             "guard-ack|guard-disarm|guard-bye|settle|carry|returns [begin]|load-ok|writers-quiet|loads-quiet|owner-ok|inhibit REASON|rapl [seconds]|rapl-check PL1 PL2|validate|clear-inhibit [cut-off]|status]")
 
 
 if __name__ == "__main__":

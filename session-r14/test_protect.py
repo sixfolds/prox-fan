@@ -47,6 +47,7 @@ class Recorder:
 
     def __init__(self, clock):
         self.clock, self.trips, self.stops, self.owed, self.capped = clock, [], [], [], []
+        self.ofs = []
 
     def trip(self, key, reason, since):
         self.trips.append((self.clock(), key, reason, since))
@@ -54,8 +55,9 @@ class Recorder:
     def stop(self, reason):
         self.stops.append((self.clock(), reason))
 
-    def owe(self, kind, name, since, within, why):
+    def owe(self, kind, name, since, within, why, of=None):
         if (kind, name, since) not in [x[:3] for x in self.owed]:
+            self.ofs.append(of)
             self.owed.append((kind, name, since, since + within))
 
     def owing(self, kind):
@@ -484,6 +486,37 @@ class JudgeTest(Base):
         self.rests("ending", 3, 5)  # review 45, 294: a return that failed at once
         self.assertEqual([x[:2] for x in self.a.owed], [("full", "end")])
 
+    def test_a_return_that_systemd_already_stops(self):
+        """Review 46, 294: whatever comes first, systemd's answer or the record, and whether or not the override was seen off."""
+        for seen_off in (False, True):
+            for mode in ("ending", "verifying"):
+                for lag in (0, 1):
+                    with self.subTest(mode, seen_off=seen_off, lag=lag):
+                        self.setUp()
+                        self.curve()
+                        self.s.valid = False
+                        self.s.ovr, self.s.rpm = True, 5600
+                        self.rests("boost", 1, 5, nonce="n")
+                        self.a.owed.clear()
+                        self.a.ofs.clear()
+                        if seen_off:
+                            self.s.ovr = False
+                            self.rests("boost", 1, 1, nonce="n")  # the record was read just before the new one was written
+                            self.s.ovr = True
+                        elif lag:
+                            self.s.ctl = "deactivating"
+                            self.rests("boost", 1, 1, nonce="n")
+                        self.assertEqual(self.a.owed, [])
+                        self.s.ctl = "deactivating"
+                        if not seen_off:
+                            self.rests("ending", 2, 1, nonce="of another start")
+                            self.assertEqual(self.a.ofs, [])
+                        self.rests(mode, 2, 1, nonce="n")
+                        self.assertEqual((self.a.trips, [x[:2] for x in self.a.owed], self.a.ofs), ([], [("full", "end")], [{"invocation": INV, "nonce": "n", "gen": 2}]))
+                        self.rests("ending", 2, 5, nonce="n")
+                        self.assertEqual((self.a.trips, len(self.a.owed), self.j.on), ([], 1, False))
+                        self.assertIsNotNone(self.j.est_at)
+
     def test_full_speed_is_owed_all_through_the_rest(self):
         self.curve()
         self.s.valid = False
@@ -659,6 +692,14 @@ class EnforcerTest(Base):
         self.assertEqual([d["by"] for d in self.e.left], [t + 30])
         self.e.owe("full", "x", t - 5, 30, "why")
         self.assertEqual(sorted(d["by"] for d in self.e.left), [t + 25, t + 30])
+
+    def test_each_start_has_its_own_duty(self):
+        """Review 46, 392: the end of one start is no answer for another; the same end is owed once."""
+        t, of = self.clock(), [{"invocation": INV, "nonce": "n", "gen": g} for g in (1, 2)]
+        for k, g in enumerate((0, 1, 0)):
+            self.e.owe("full", "end", t + k, 30, "why", of[g])
+        self.assertEqual([(d["by"], d["of"]) for d in self.e.left], [(t + 30, of[0]), (t + 31, of[1])])
+        self.assertEqual([d["of"] for d in pr.duties()], of)
 
     def test_a_restoration_that_does_not_end(self):
         pr.set_power_mode("moving", "x")
@@ -1124,15 +1165,22 @@ class ActTest(Base):
         self.assertEqual([(d["since"], d["by"]) for d in pr.duties()], [(990.0, 1020.0)])
         self.assertIn("watcher: why", pr.rd(pr.RUN + "/tripped"))
 
-    def test_a_stop_takes_the_lease_back_first(self):
-        """Review 45, 387: systemd may answer late, or never."""
+    def test_a_trip_and_a_stop_take_the_lease_back_first(self):
+        """Review 45, 387, and 46, 391: systemd may answer late, or never, and so may an abort."""
         until = []
+        look = lambda *a, **k: until.append(pr.pf.read_json(pr.pf.LEASE)["until"])
         pr.pf.set_paths(self.root + "/var/lib/prox-fan", self.root + "/run/prox-fan")
         self.addCleanup(pr.pf.set_paths)
-        pr.pf.write_json_atomic(pr.pf.LEASE, {"until": 1e9})
-        with mock.patch.object(pr.pf, "kill_units", lambda u: until.append(pr.pf.read_json(pr.pf.LEASE)["until"])), mock.patch.object(pr.pf, "systemctl", lambda *a, **k: None):
-            self.act._stop()
-        self.assertEqual(until, [0])
+        self.during = look
+        with mock.patch.object(pr.pf, "kill_units", look), mock.patch.object(pr.pf, "systemctl", look):
+            pr.pf.write_json_atomic(pr.pf.LEASE, {"until": 1e9})
+            self.act.stop("why")
+            self.act.dispatch()
+            self.assertEqual(set(until), {0})
+            until.clear()
+            pr.pf.write_json_atomic(pr.pf.LEASE, {"until": 1e9})
+            self.act.trip("cycle", "why", 990.0)
+            self.assertEqual(set(until), {0})
 
     def test_a_loss_during_an_abort_is_followed_by_another(self):
         def during():
@@ -1467,7 +1515,7 @@ class MonitorTest(Base):
         w.act.stop("the guest does not answer")
         with mock.patch.object(w.act.crew, "send", lambda key, *a, **k: seen.append(key[0])), mock.patch.object(pr, "rj", rj), mock.patch.dict(os.environ, INVOCATION_ID=INV):
             w.look()
-        self.assertEqual((before, seen), ([["note", "stop"]], ["note", "stop"]))
+        self.assertEqual((before, seen), ([["lease", "note", "stop"]], ["lease", "note", "stop"]))
 
     def test_the_keeper_answers_the_challenge_while_it_stands_by(self):
         w, watch = self.process(pr.watch, INV)

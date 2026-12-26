@@ -50,6 +50,19 @@ class StepsBase(Base):
         pr.pf.write_json_atomic(pr.RUN + "/watcher.json", s)
         return s
 
+    def entry(self, inv=INV, **k):
+        """A yield as settle_yield() lists it, of a curve that `on` had started; INV2 is the later one."""
+        for n, x in enumerate((INV, INV2), 1):
+            os.makedirs(f"{self.e}/00{n}-on", exist_ok=True)
+            pr.pf.write_json_atomic(f"{self.e}/00{n}-on/control.json", {"controller": x})
+        return dict({"step": "x", "controller": inv, "reason": "hot", "under_load": False, "of": None, "at": 950.0, "there": {}, "tried": None, "halted": False, "returned": None}, **k)
+
+    def control(self, c):
+        """The curve that the last `on` started."""
+        os.makedirs(self.e + "/003-on", exist_ok=True)
+        pr.pf.write_json_atomic(self.e + "/003-on/control.json", c)
+        steps.put("control", c)
+
     def got(self, fn, *a):
         try:
             return fn(*a)
@@ -111,7 +124,7 @@ class JudgementTest(StepsBase):
         rec = {"reason": "hot", "last": {"obs_mono": 50.0, "invocation": INV}}
         for ran, under, kind in ((None, False, steps.Failed), ({"end": 49.9}, False, steps.Failed), ({"end": 50.0}, False, steps.Incomplete), ({"end": None}, False, steps.Incomplete),
                                  ({"end": 50.0}, True, None), ({"end": None}, True, None)):
-            steps.put("yields", {"list": [{"controller": INV2, "of": None, "under_load": False, "returned": None}, {"controller": INV, "of": None, "under_load": False, "returned": None}]})
+            steps.put("yields", {"list": [self.entry(INV2), self.entry()]})
             if kind:
                 self.stops(steps.belongs, rec, ran, under, kind=kind)
             else:
@@ -129,7 +142,7 @@ class JudgementTest(StepsBase):
                                  show=lambda *a: shown, load_ran=lambda x, n: ran, sound_or_yield=lambda c: rec, slow_smm=lambda n: None, covered=lambda t: {"temp": [50, 90]},
                                  settle_yield=lambda *a, **k: (rec, steps.under_load(at, ran, rec["load"])), D=self.e), \
                 mock.patch.multiple(pr.pf, loads_quiet=lambda: True, load_ok=lambda *a: 0), mock.patch.object(steps.subprocess, "run", lambda *a, **k: None):
-            steps.put("yields", {"list": [{"controller": INV, "of": None, "under_load": False, "returned": None}]})
+            steps.put("yields", {"list": [self.entry(tried="d", there=rec["load"])]})
             return self.got(steps.load, ["4"])
 
     def test_a_yield_after_the_load_is_one_at_idle_for_the_load_step_too(self):
@@ -302,6 +315,7 @@ class JudgementTest(StepsBase):
         rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 2, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
         recs = [cycle(1, 96.0, 48.0), cycle(2, 96.0, 49.0, True)]
         self.each = self.record
+        self.entry()
         steps.put("yields", {"list": []})
         ran = lambda **k: dict({"how": "protection", "began": 48.5, "end": 50.0, "alive": 49.9, "workers": ["1:7"], "result": "exit-code", "unit": "u"}, **k)
         with mock.patch.multiple(steps, end_of=lambda *a: rec, full_again=lambda t: None, cycles=lambda *a: recs, stock_exact=lambda n: None,
@@ -497,13 +511,14 @@ class JudgementTest(StepsBase):
         ran = {"how": "complete", "began": 700.0, "end": 960.0, "alive": 959.0, "workers": ["1:7"], "result": "success", "unit": "u"}
         attempted = lambda **k: pr.pf.write_json_atomic(steps_[0][2] + "/attempted.json", dict({"controller": INV, "nonce": "n", "at": 699.0}, **k))
         self.record()
-        steps.put("yields", {"list": [{"controller": INV, "of": None, "under_load": False, "returned": None}]})
+        steps.put("yields", {"list": []})
         with mock.patch.multiple(steps, settle_yield=lambda *a, **k: did.append(a), end_of=lambda *a: did.append(a), history=lambda: steps_, load_ran=lambda x, name: ran):
             self.stops(steps.account, why="history of this session cannot be read (control)")  # `enter` began it: it is never missing
             steps.put("control", {"controller": None})
             steps.account()
             self.assertEqual(did, [])  # no curve yet
-            steps.put("control", c)
+            steps.put("yields", {"list": [self.entry(tried=steps_[0][2], there=rec["load"])]})
+            self.control(c)
             steps.put("last-end", {"kind": "none", "controller": None})
             self.stops(steps.account, why="left no record")
             write(nonce="another")
@@ -539,7 +554,7 @@ class JudgementTest(StepsBase):
 
     def test_a_history_that_cannot_be_read_is_no_empty_one(self):
         """Review 44, 371: neither by a later step nor by the last one, and nothing is written over it."""
-        c, entry = {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"}, {"controller": INV, "of": "idle", "under_load": False, "returned": None}
+        c, entry = {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"}, self.entry(of="idle")
         ended = {"nonce": "n", "reason": "hot", "last": {"obs_mono": 950.0, "invocation": INV}}
         self.record()
         for name, uses in (("control", (lambda: steps.account(), lambda: steps.on([]), lambda: steps.close(None), lambda: steps.running())),
@@ -547,7 +562,7 @@ class JudgementTest(StepsBase):
             bad = [json.dumps({"list": x}) for x in ({}, [dict(entry, controller=1)], [dict(entry, of="x")], [dict(entry, under_load=None)], [dict(entry, returned="")])]
             bad += [json.dumps(x) for x in ({"controller": INV}, dict(c, nonce=None), dict(c, mono="1"), dict(c, controller=""), dict(c, controller=None))]
             for how in ("gone", "", "{", "[]", "{}", '{"list": [{}]}', *bad):
-                steps.put("control", c)
+                self.control(c)
                 steps.put("last-end", {"kind": "yield", "controller": INV})
                 steps.put("yields", {"list": [entry]})
                 f = f"{self.e}/state/{name}.json"
@@ -618,6 +633,24 @@ class JudgementTest(StepsBase):
         pr.pf.write_json_atomic(self.e + "/004-on/control.json", {"controller": INV})
         self.stops(steps.history_of, "control", why="history of this session cannot be read")
 
+    def test_a_history_that_contradicts_itself(self):
+        """Review 46, 371: of another start than the last one, or a class without what it was taken from."""
+        c = {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"}
+        self.control(c)
+        self.assertEqual(steps.history_of("control"), c)
+        pr.pf.write_json_atomic(self.e + "/state/control.json", dict(c, nonce="of an earlier one"))
+        self.stops(steps.history_of, "control", why="history of this session cannot be read")
+        os.remove(self.e + "/003-on/control.json")
+        load = dict(of="load", under_load=True, tried="d", there={"by": {}})
+        for good in (self.entry(), self.entry(of="idle"), self.entry(**load), self.entry(**load, returned=INV2), self.entry(INV2)):
+            steps.put("yields", {"list": [good]})
+            self.assertEqual(steps.history_of("yields")["list"], [good])
+        for bad in (self.entry("c" * 32), self.entry(**load, returned="unrelated"), self.entry(returned=INV), self.entry(INV2, returned=INV), self.entry(of="idle", under_load=True),
+                    self.entry(**dict(load, under_load=False)), self.entry(**dict(load, tried=None)), self.entry(**dict(load, there={})), self.entry(**load, halted=True), self.entry(at=None), self.entry(reason="")):
+            with self.subTest(bad):
+                steps.put("yields", {"list": [bad]})
+                self.stops(steps.history_of, "yields", why="history of this session cannot be read")
+
     def test_a_yield_of_unknown_class_is_never_passed_over(self):
         """Review 43, 360: load 4 completed, later a yield whose load the journal does not know any more."""
         folder = self.e + "/001-load-4"
@@ -626,12 +659,13 @@ class JudgementTest(StepsBase):
         pr.pf.write_json_atomic(pr.pf.EVERYDAY_RUN, rec)
         pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": "n"})
         lost = {"how": "fault", "began": None, "end": None, "alive": None, "workers": [], "result": "unknown", "unit": "u"}
-        steps.put("control", {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"})
+        self.control({"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"})
         steps.put("yields", {"list": []})
 
         def settle(c, name, since, ran=None, tried=None):
             steps.put("last-end", {"kind": "yield", "controller": INV})
-            steps.put("yields", {"list": [{"controller": INV, "reason": "hot", "under_load": False, "of": None, "at": 950.0, "there": {}, "tried": tried, "halted": False, "returned": None}]})
+            steps.put("yields", {"list": [self.entry(tried=tried)]})
+        self.entry()
         gone = mock.Mock(side_effect=steps.Failed("went on"))
         done = [(n, "PASS", folder) for n in steps.ORDER]
         self.record()
@@ -641,12 +675,12 @@ class JudgementTest(StepsBase):
                 self.stops(steps.on, [], kind=steps.Incomplete, why="no proof")
             self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")
             entry = steps.get("yields")["list"][0]
-            steps.put("yields", {"list": [dict(entry, returned="x", under_load=True)]})
+            steps.put("yields", {"list": [dict(entry, returned=INV2, under_load=True)]})
             self.assertEqual(self.got(steps.close, None)[1]["overall"], "INCOMPLETE")  # by its class alone
             pr.pf.write_json_atomic(folder + "/ran.json", dict(lost, how="complete", began=700.0, end=830.0))  # as the load's own step had verified it
             self.stops(steps.on, [], kind=steps.Failed, why="at idle")
             self.assertEqual(steps.get("yields")["list"][0]["of"], "idle")
-            steps.put("yields", {"list": [dict(entry, returned="x", under_load=True, of="load")]})
+            steps.put("yields", {"list": [dict(entry, returned=INV2, under_load=True, of="load", there={"by": {}})]})
             self.stops(steps.on, [], kind=steps.Failed, why="went on")
             self.assertEqual(self.got(steps.close, None)[1]["overall"], "PASS")
 

@@ -380,11 +380,11 @@ def duty_file(kind, name, since):
     return f"{RUN}/duty/{int(since * 1000):012d}-{kind}-{name}.json"
 
 
-def owe(kind, name, since, within, why):
-    """Leave a duty for the protecting processes: each takes it over and answers it itself."""
+def owe(kind, name, since, within, why, of=None):
+    """Leave a duty for the protecting processes: each takes it over and answers it itself. `of`: the start of the curve whose end it is."""
     f = duty_file(kind, name, since)
     if not os.path.exists(f):
-        pf.write_json_atomic(f, {"kind": kind, "name": name, "since": since, "by": since + within, "why": why})
+        pf.write_json_atomic(f, {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of})
 
 
 def duties():
@@ -443,7 +443,7 @@ def caps_bad():
         return [repr(e)]
 
 
-OTHER = ("verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended")
+OTHER = ("lease", "verify", "store", "record", "abort", "kill", "inhibit", "note", "stop", "fan", "temp", "ended")
 
 
 class Crew:
@@ -592,16 +592,16 @@ class Enforcer:
     def owing(self, kind):
         return any(d["kind"] == kind for d in self.left)
 
-    def owe(self, kind, name, since, within, why):
-        """First here, then on disk for the others. An unanswered duty of the same kind and name keeps its earlier deadline."""
-        f, d = duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why}
+    def owe(self, kind, name, since, within, why, of=None):
+        """First here, then on disk for the others. An unanswered duty of the same kind and name, and of the same start of the curve, keeps its earlier deadline."""
+        f, d = duty_file(kind, name, since), {"kind": kind, "name": name, "since": since, "by": since + within, "why": why, "of": of}
         with self.lock:
-            if f in self.seen or any((x["kind"], x["name"]) == (kind, name) and x["by"] <= d["by"] for x in self.owed.values()):
+            if f in self.seen or any((x["kind"], x["name"], x.get("of")) == (kind, name, of) and x["by"] <= d["by"] for x in self.owed.values()):
                 return
             self.seen.add(f)
             self.owed[f] = dict(d, file=f)
         log(f"OWED {kind} by {d['by']:.1f}: {why}")
-        self.capper.crew.send(("record",), owe, kind, name, since, within, why)
+        self.capper.crew.send(("record",), owe, kind, name, since, within, why, of)
 
     def _look(self):
         """The disk, in its own thread. What cannot be read changes nothing."""
@@ -697,6 +697,7 @@ class Judge:
         self.temp = self.rpm = self.ovr = self.units = self.watts = self.state = self.vm = None
         self.proof, self.cooler = Proof(), Cooler()
         self.on, self.inv, self.ended_inv, self.off_since = None, None, None, now
+        self.nonce, self.said = None, {}  # of the last such start; the controller's record of this round
         self.gen, self.rest = None, False  # of this controller: the last start that was seen to begin or to end; it recovers from heat or rests, and may come back by itself
         self.est_at = None        # full speed established since control ended, and not lost again
         self.took = None          # when this controller was first seen with the override off
@@ -716,9 +717,16 @@ class Judge:
         self.guard_at = max(self.guard_at, at)
 
     def _ended(self, inv, at, why):
+        of = self._of(inv)
         self.on, self.inv, self.ended_inv, self.off_since, self.est_at = False, inv, inv, at, None
         self.valid_at = self.exp = self.short = self.took = self.under = None
-        self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})")
+        self.act.owe("full", "end", at, ANSWER_S, f"curve control ended ({why})", of)
+
+    def _of(self, inv):
+        """Which start of the curve it was: as followed, or as the record of this round says if it was never seen running."""
+        s = self.said if self.said.get("invocation") == inv else {}
+        nonce, gen = (s.get("nonce"), s.get("gen")) if self.gen is None or inv != self.inv else (self.nonce, self.gen)
+        return {"invocation": inv, "nonce": nonce, "gen": gen}
 
     def _once(self, key, what, reason, now):
         """A condition that stays true, such as a dead process, is one trip; the deadlines go on without it."""
@@ -755,6 +763,7 @@ class Judge:
                 self._ended(inv, at, c["ActiveState"])
         elif inv and inv != self.inv:
             self._ended(inv, at, "between two answers")  # it came and went unseen
+            self.gen = None
         elif self.est_at is not None and self.dis_at is not None and self.est_at < self.dis_at <= t0:
             self._lost("FanCtrlOvrd Disabled", self.dis_at)
         if g["ActiveState"] in ON and (g["InvocationID"], self.gstate in ON) != (self.ginv, True):
@@ -766,21 +775,23 @@ class Judge:
 
     def _boost(self, s, now):
         """A controller that yields to heat goes on without control and may take it again: each start of it has a number of its own (`gen`), published before the
-        override goes off, and each end is owed full speed like any other."""
-        mode, gen = s.get("mode"), s.get("gen")
-        if self.units is None or self.units[CTL]["ActiveState"] not in ON or not self.inv or s.get("invocation") != self.inv or not pf.is_num(gen):
+        override goes off, and each end is owed full speed like any other, also of one that systemd is already stopping when it is first seen (294)."""
+        mode, gen, nonce, first = s.get("mode"), s.get("gen"), s.get("nonce"), self.gen is None
+        if (self.units is None or not self.inv or s.get("invocation") != self.inv or not pf.is_num(gen) or not (first or nonce == self.nonce)
+                or mode not in ("recovering", "boost", "verifying", "curve", "ending")):
             return
-        self.rest = mode in ("recovering", "boost")
-        begun = self.gen is None or gen > self.gen
+        there, begun = self.units[CTL]["ActiveState"] in ON, first or gen > self.gen
+        over = begun and not first and not self.on and (mode == "ending" or not there)
+        if not there and not over:
+            return
+        self.rest, self.gen, self.nonce = there and mode in ("recovering", "boost"), gen, nonce
         if self.rest and (self.on or begun):
             self._ended(self.inv, now, "heat, the controller rests")
-        elif mode == "ending" and begun and not self.on and self.gen is not None:
+        elif over:
             self._ended(self.inv, now, "a return that was over when it was first seen")
-        elif mode in ("verifying", "curve") and not self.on and begun and self.gen is not None:
+        elif mode in ("verifying", "curve") and not self.on and begun and not first:
             self._started(self.inv, now)
             self.ended_inv = None  # the same unit is in control again
-        if self.rest or mode in ("verifying", "curve", "ending"):
-            self.gen = gen
 
     def _read(self, key, t0, at):
         self.at[key], self.t0[key] = at, t0
@@ -839,10 +850,12 @@ class Judge:
 
     def see(self, o):
         """One round. `o`: lists of samples `temp`, `fan`, `power`, `crit`, `mgr`, `vm`, `host`, and the records and ages read just now."""
+        s, g = o["status"] or {}, o["guard"] or {}
+        self.said = s
+        self._boost(s, clock())  # before systemd's answer: a start that is new here explains why the override is off
         for t0, at, v in o["mgr"]:
             if v is not None:
                 self._manager(t0, at, v)
-        s, g = o["status"] or {}, o["guard"] or {}
         now = clock()
         self._boost(s, now)
         if self.on:
@@ -999,6 +1012,7 @@ class Act:
         log(f"TRIP {key}: {reason}")
 
     def protect(self, reason):
+        self.crew.send(("lease",), pf.end_lease)  # what an attended controller reads before its next command, whatever else takes long
         with self.lock:  # one abort at a time; a loss during one is followed by another
             self.want, start, self.aborting = reason, not self.aborting, True
         if start and not self.crew.send(("abort",), self._aborts, here=False):  # no thread to wait for it: then nobody waits
@@ -1035,15 +1049,12 @@ class Act:
         reason, self.halt = self.halt, None
         if reason is None:
             return
+        self.crew.send(("lease",), pf.end_lease)  # first: systemd may take long, and an attended controller may be about to return
         log(f"STOP: {reason}")
         self.crew.send(("note",), note, "stopped", reason)
         self.crew.send(("stop",), self._stop)
 
     def _stop(self):
-        try:
-            pf.end_lease()  # first: the calls to systemd may take long, and an attended controller may be about to return
-        except OSError as e:
-            log(f"lease: {e!r}")
         pf.kill_units(list(LOADS))
         pf.systemctl("stop", "--no-block", *LOADS)  # and a start that is still queued
         pf.systemctl("stop", CTL, timeout=100)

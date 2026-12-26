@@ -515,8 +515,13 @@ class FanTest(unittest.TestCase):
     def test_status_after_heat(self):
         self.units = ["prox-fan.service"]
         for mode, age, text in (("recovering", 20, "heat, going to full speed (critical 96C); it comes back"), ("boost", 1, "resting at full speed after heat (critical 96C)"), ("boost", 20, "STALE")):
-            pf.write_json_atomic(pf.STATUS, {"mode": mode, "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic() - age})
+            full = {"mode": mode, "reason": "critical 96C", "invocation": "INV", "pid": 1, "mono": time.monotonic() - age, "valid": True, "ovr": True, "rpm": 5600}
+            pf.write_json_atomic(pf.STATUS, full)
             self.assertIn(text, self.status())
+        for bad in ({"valid": False}, {"ovr": None}, {"ovr": False}, {"rpm": 3000}, {"rpm": None}):  # review 46, 381
+            pf.write_json_atomic(pf.STATUS, dict(full, mono=time.monotonic(), **bad))
+            self.assertIn("full speed is NOT verified", self.status())
+            self.assertNotIn("resting at full speed", self.status())
 
     def test_a_guard_that_declines_leaves_the_curve_off(self):
         self.units = ["prox-fan-guard.service"]

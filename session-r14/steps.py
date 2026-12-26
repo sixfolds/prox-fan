@@ -102,15 +102,27 @@ def a_name(x):
     return isinstance(x, str) and x != ""
 
 
+def starts():
+    """The record that every `on` of this session kept of its curve, oldest first; one that cannot be read is among them."""
+    return [x for x in (rj(f) or {"controller": "unreadable"} for f in sorted(glob.glob(f"{E}/[0-9][0-9][0-9]-on/control.json"))) if x.get("controller") is not None]
+
+
+def a_yield(y, known):
+    """Of a curve that `on` started (`known`), with what its class was taken from; if it was answered, then by a later start."""
+    c, back, of, under = y["controller"], y["returned"], y["of"], y["under_load"]
+    return (a_name(y["reason"]) and pf.is_num(y["at"]) and isinstance(under, bool) and isinstance(y["halted"], bool) and (y["tried"] is None or a_name(y["tried"]))
+            and (y["there"] is None or isinstance(y["there"], dict)) and c in known and (back is None or back in known[known.index(c) + 1:])
+            and (of is None or of == "idle" and not under or of == "load" and under and a_name(y["tried"]) and bool(y["there"]) and not y["halted"]))
+
+
 def history_of(name):
     """What `enter` began and every later step adds to: never taken for empty because it cannot be read."""
     try:
-        v = pf.read_json(f"{E}/state/{name}.json")
-        if name == "yields" and isinstance(v["list"], list) and all(
-                a_name(y["controller"]) and y["of"] in (None, "idle", "load") and isinstance(y["under_load"], bool) and (y["returned"] is None or a_name(y["returned"])) for y in v["list"]):
+        v, kept = pf.read_json(f"{E}/state/{name}.json"), starts()
+        if name == "yields" and isinstance(v["list"], list) and all(a_yield(y, [x["controller"] for x in kept]) for y in v["list"]):
             return v
-        if name == "control" and (v == {"controller": None} and not glob.glob(f"{E}/[0-9][0-9][0-9]-on/control.json")  # nothing was started yet
-                                  or all(a_name(v[k]) for k in ("controller", "nonce", "guard", "policy")) and pf.is_num(v["mono"])):
+        if name == "control" and (v == {"controller": None} and not kept  # nothing was started yet
+                                  or all(a_name(v[k]) for k in ("controller", "nonce", "guard", "policy")) and pf.is_num(v["mono"]) and kept[-1:] == [v]):
             return v
         raise ValueError(f"unusable: {v}")
     except (OSError, ValueError, KeyError, TypeError) as e:

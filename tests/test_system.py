@@ -195,7 +195,7 @@ levels = [[1, 1188], [2, 4017]]
 pf.write_json_atomic(pf.PROBE, dict(ident, ok=True, handback_ok=True, run="P", ec_auto_rpm=1910))
 pf.write_json_atomic(pf.CALIB, dict(ident, ok=True, handback_ok=True, levels=levels, ec_auto_rpm=1910, probe_run="P"))
 pf.write_json_atomic("/etc/prox-fan.json", {"levels": levels, "ec_auto_rpm": 1910, "qualified_kernel": ident["kernel"], "qualified_srcversion": ident["srcversion"], "qualified_fan_control": 2})
-for a in (("fan", "always", "on"), ("prox-fan", "carry"), ("prox-fan", "returns")):
+for a in (("fan", "always", "on"), ("prox-fan", "carry"), ("prox-fan", "returns", "begin")):
     r = sh(*a)
     ok(f"{' '.join(a)}: {(r.stdout + r.stderr)[-200:]}", r.returncode == 0)
 

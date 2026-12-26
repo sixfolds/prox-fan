@@ -128,6 +128,8 @@ def status(hw=None):
             control = "ending; its stop hook checks the full speed once more"
         elif ctl.get("mode") == "recovering":
             control = f"heat, going to full speed ({ctl.get('reason')}); it comes back by itself"
+        elif ctl.get("mode") == "boost" and not (ctl.get("valid") is True and ctl.get("ovr") is True and pf.is_num(ctl.get("rpm")) and ctl["rpm"] >= pf.FULL_RPM_MIN):
+            control = f"rest after heat ({ctl.get('reason')}), but full speed is NOT verified: {ctl.get('rpm')} RPM, BIOS override {ctl.get('ovr')}"
         elif ctl.get("mode") == "boost":
             control = f"resting at full speed after heat ({ctl.get('reason')}); it comes back by itself when the CPU is cool"
         elif ctl.get("mode") != "curve":

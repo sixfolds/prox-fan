@@ -28,7 +28,7 @@ pf = importlib.util.module_from_spec(_spec)
 _loader.exec_module(pf)
 pf.log = lambda msg: None
 
-KERNEL, SRCV, BOOT = "7.0.14-33-pve", "PATCHED123", "BOOT1"
+KERNEL, SRCV, BOOT = "7.0.14-33-pve", "PATCHED123", "00000000-0000-4000-8000-000000000001"
 IDENT = {"kernel": KERNEL, "srcversion": SRCV, "fan_control": 2, "boot_id": BOOT}
 LEVELS = [[1, 1000], [2, 4000]]
 WRITES = ("set_state", "set_manual", "set_auto", "set_ovr")
@@ -98,7 +98,11 @@ class FakeHw:
         self._op("rpm")
         return self.firmware_rpm()
 
-    def set_state(self, s):
+    looks = staticmethod(lambda what: None)  # while it looks for the file of a command
+
+    def set_state(self, s, last=lambda: None):
+        self.looks("state")
+        last()
         self._op("set_state", s)
         if type(s) is not int or s not in (1, 2):
             raise ValueError(s)
@@ -108,7 +112,9 @@ class FakeHw:
         if not self.frozen():
             self.state = s
 
-    def set_manual(self):
+    def set_manual(self, last=lambda: None):
+        self.looks("manual")
+        last()
         self._op("set_manual")
         self.mode = "manual"
 
@@ -722,9 +728,9 @@ class TestRevision12(Base):
         c, _ = self.ramp_run(60, 100, cls=RecordedFan)
         real = self.hw.set_state
 
-        def slow(s):
+        def slow(*a):
             self.clock.t += 0.9
-            real(s)
+            real(*a)
         self.hw.set_state, n = slow, c.transitions
         self.tick(c)
         self.hw.set_state = real
@@ -867,8 +873,8 @@ class TestRevision11(Base):
         c, _ = TestCurve.run_steady(self, 60, 100)
         real = self.hw.set_manual
 
-        def slow_manual():
-            real()
+        def slow_manual(*a):
+            real(*a)
             self.clock.t += 4  # longer than every observation deadline
         self.hw.set_manual = slow_manual
         c.manual_at = -1e9
@@ -883,8 +889,8 @@ class TestRevision11(Base):
         c, _ = TestCurve.run_steady(self, 60, 100)
         real = self.hw.set_manual
 
-        def manual_then_inhibit():
-            real()
+        def manual_then_inhibit(*a):
+            real(*a)
             pf.set_inhibit("test: set by another component")
         self.hw.set_manual = manual_then_inhibit
         c.manual_at = -1e9
@@ -1675,7 +1681,7 @@ class TestEveryday(FakeTime):
         c = pf.Controller(self.hw, dict(self.c0), IDENT)
         self.authorise()
         real = self.hw.set_state
-        self.hw.set_state = lambda st: real(st) or self.guard(emergency="x")
+        self.hw.set_state = lambda *a: real(*a) or self.guard(emergency="x")
         with self.assertRaisesRegex(pf.Fault, "record not healthy"):
             c.start()
 
@@ -1696,7 +1702,7 @@ class TestEveryday(FakeTime):
     def test_a_stop_between_manual_mode_and_its_state(self):
         """Review 39, 293: the last operating write of the start is not made."""
         self.hw.temp_c, self.hw.ovr, real = 50, True, self.hw.set_manual
-        self.hw.set_manual = lambda: real() or pf._stop(None, None)
+        self.hw.set_manual = lambda *a: real(*a) or pf._stop(None, None)
         c = pf.Controller(self.hw, dict(self.c0), IDENT)
         self.authorise()
         with self.assertRaises(pf.Stopped):
@@ -1707,8 +1713,8 @@ class TestEveryday(FakeTime):
         """Review 45, 293: the readings of the start are too old by then."""
         self.hw.temp_c, self.hw.ovr, real = 50, True, self.hw.set_manual
 
-        def stall():
-            real()
+        def stall(*a):
+            real(*a)
             self.clock.t += 4
             self.guard()
             pf._stop(None, None)
@@ -1728,10 +1734,26 @@ class TestEveryday(FakeTime):
                 c = self.begun()
                 self.hw.events.clear()
                 real = getattr(self.hw, where)
-                setattr(self.hw, where, lambda: (real(), pf._stop(None, None))[0])
+                setattr(self.hw, where, lambda *a: (real(*a), pf._stop(None, None))[0])
                 c.manual_at = -1e9  # the manual command is due again
                 with self.assertRaises(pf.Stopped):
                     self.sec(c)
+                self.assertEqual(self.hw.writes(), writes)
+
+    def test_a_stop_while_the_file_of_a_command_is_looked_for(self):
+        """Review 46, 385: that search may take long; nothing is written after it."""
+        for where, begun, writes in (("manual", False, [("set_ovr", False)]), ("state", False, [("set_ovr", False), ("set_manual",)]), ("manual", True, []), ("state", True, [("set_manual",)]), ("state", None, [])):
+            with self.subTest(where, begun=begun):
+                self.tearDown()
+                self.setUp()
+                self.hw.temp_c, self.hw.ovr = 50, True
+                c = pf.Controller(self.hw, dict(self.c0), IDENT) if begun is False else self.begun()
+                self.authorise()
+                self.hw.events.clear()
+                self.hw.looks = lambda what: pf._stop(None, None) if what == where else None
+                c.manual_at = -1e9 if begun else 1e9  # the manual command is due again, or only the next state is
+                with self.assertRaises(pf.Stopped):
+                    c.start() if begun is False else self.sec(c, 60)
                 self.assertEqual(self.hw.writes(), writes)
 
     def test_a_fault_of_the_start_wins_over_a_stop(self):
@@ -2284,7 +2306,7 @@ class TestBoost(FakeTime):
 
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "everyday": True,
-             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "steady": 0.0}
+             "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "steady": 0.0, "cool": True}
         pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
 
     def go(self, temp, until=3000, each=lambda t: None, fan=None, guard=lambda t: {}, returns=True):
@@ -2318,7 +2340,7 @@ class TestBoost(FakeTime):
         self.guard()
         self.authorise()
         if returns:
-            pf.write_json_atomic(pf.RETURNED, {"returns": []})
+            pf.write_json_atomic(pf.RETURNED, {"begun": "T", "returns": []})
         with mock.patch.multiple(pf, CONF=self.dir + "/conf", Hw=lambda: self.hw, in_unit=lambda u: True, acquire_lock=lambda: None, identity=lambda hw: IDENT,
                                  sleep=nap, kill_units=lambda *a, **k: True, busy_cgroups=lambda **k: [], write_status=write_status,
                                  load_config=lambda p=self.dir + "/conf": pf.validate(pf.read_json(p))), mock.patch.dict(os.environ, INVOCATION_ID="CTLINV"):
@@ -2376,15 +2398,19 @@ class TestBoost(FakeTime):
         self.assertIn("as often as is allowed", rec["reason"])
 
     def test_what_counts_as_a_return(self):
+        EARLIER = BOOT[:-1] + "0"
         with mock.patch.object(pf, "Hw", lambda: self.hw):
             for kept, up, ok in (([], 1000, True), ([(BOOT, 0)] * 3, 1e5, True), ([(BOOT, 0)] * 4, 1e5, False), ([(BOOT, 3601)] * 4, 1e5, True), ([(BOOT, 3601)] * 24, 1e5, False), ([(BOOT, 86401)] * 24, 1e5, True),
                                  # of an earlier boot: surely as old as this one, whatever any calendar says (review 45, 383)
-                                 ([("EARLIER", 0)] * 4, 3599, False), ([("EARLIER", 0)] * 4, 3600, True), ([("EARLIER", 0)] * 24, 86399, False), ([("EARLIER", 0)] * 24, 86400, True)):
+                                 ([(EARLIER, 0)] * 4, 3599, False), ([(EARLIER, 0)] * 4, 3600, True), ([(EARLIER, 0)] * 24, 86399, False), ([(EARLIER, 0)] * 24, 86400, True)):
                 with self.subTest(kept, up=up):
                     self.clock.t = up
-                    pf.write_json_atomic(pf.RETURNED, {"returns": [{"boot": b, "mono": up - a if b == BOOT else 5.0, "wall": 0.0} for b, a in kept]})
+                    pf.write_json_atomic(pf.RETURNED, {"begun": "T", "returns": [{"boot": b, "mono": up - a if b == BOOT else 5.0, "wall": 0.0} for b, a in kept]})
                     self.assertIs(pf.take_return(), ok)
-            for bad in ("", "{", "[]", '{"returns": {}}', '{"returns": [{"boot": "B"}]}', '{"returns": [{"boot": "B", "mono": "1", "wall": 1}]}'):
+            one = lambda **k: json.dumps({"begun": "T", "returns": [dict({"boot": BOOT, "mono": 1.0, "wall": 1}, **k)]})
+            pf.write(pf.RETURNED, one())
+            self.assertTrue(pf.take_return())
+            for bad in ("", "{", "[]", '{"returns": []}', '{"begun": "T", "returns": {}}', '{"begun": "T", "returns": [{"mono": 1}]}', one(mono="1"), one(mono=-1.0), one(boot="B"), one(boot=BOOT[:-1]), one(boot=None)):  # review 46, 383
                 with self.subTest(bad), self.assertRaises((ValueError, KeyError, TypeError)):
                     pf.write(pf.RETURNED, bad)
                     pf.take_return()
@@ -2412,8 +2438,30 @@ class TestBoost(FakeTime):
                 self.assertEqual((rc, len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_FAULT, 1, True))
 
     def test_a_guard_that_waits_for_something_holds_it_back(self):
-        rc, rec = self.go(self.heat, until=900, guard=lambda t: {"healthy": False} if t > 100 else {})
-        self.assertEqual((rc, len(self.offs)), (pf.EXIT_STOPPED, 1))
+        for bad in ({"healthy": False}, {"pending": True}, {"cool": False}, {"cool": None}):
+            with self.subTest(bad):
+                self.tearDown()
+                self.setUp()
+                rc, rec = self.go(self.heat, until=900, guard=lambda t: bad if t > 100 else {})
+                self.assertEqual((rc, len(self.offs)), (pf.EXIT_STOPPED, 1))
+
+    def test_its_five_minutes_are_without_a_gap(self):
+        """Review 46, 393: a slow or unknown reading, too short for a fault, begins them anew."""
+        for name, slow, op in (("slow", 3000, None), ("override unknown", 5600, "get_ovr"), ("speed unknown", 5600, "rpm")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                bad = []
+
+                def each(t):
+                    self.hw.fail.clear()
+                    if 290 < t < 293:
+                        bad.append(self.clock.t)
+                        if op:
+                            self.hw.fail[op] = OSError("x")
+                rc, rec = self.go(self.heat, until=1500, each=each, fan=lambda: slow if bad and self.clock.t - bad[0] < 2 else 5600 if self.hw.ovr else 4000)
+                self.assertEqual((rc, len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 2, False))
+                self.assertTrue(300 <= self.offs[1] - bad[-1] <= 312, self.offs[1] - bad[-1])
 
     def test_lost_full_speed_in_a_boost_is_a_fault(self):
         gone = []
@@ -2499,6 +2547,10 @@ class TestBoost(FakeTime):
                 self.hw.fan = fan
                 with self.assertRaises(exc):
                     pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=again, guard="GUARDINV")
+        self.guard(cool=False)  # review 46, 393: at the very last look
+        with self.assertRaisesRegex(pf.NotYet, "does not see the machine cool"):
+            pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: self.fail("asked"), guard="GUARDINV")
+        self.guard()
         with self.assertRaisesRegex(pf.Refuse, "began with"):
             pf.Controller(self.hw, dict(self.c0), IDENT, 2).start(again=lambda: "n", guard="OTHER")
         self.assertEqual(self.hw.writes(), [])
@@ -2590,6 +2642,46 @@ class TestBoost(FakeTime):
             rc, rec = self.go(self.heat, until=900)
         self.assertEqual((rc, len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 1, False))
 
+    def test_a_lease_that_ends_while_it_is_read(self):
+        """Review 46, 387."""
+        self.lease(self.clock.t + 5)
+        pf._leased[0], real = True, pf.read_json
+        self.assertFalse(pf.stop_asked())
+
+        def slow(path):
+            v = real(path)
+            self.clock.t += 10
+            return v
+        with mock.patch.object(pf, "read_json", slow):
+            self.assertTrue(pf.stop_asked())
+
+    def test_an_attended_start_whose_lease_is_gone_before_it_runs(self):
+        """Review 46, 387: how it was submitted decides."""
+        self.authorise = lambda: pf.write_json_atomic(pf.RESUME_AUTH, {"wall": time.time(), "nonce": "n", "leased": True})
+        rc, rec = self.go(self.heat, until=900)
+        self.assertEqual((rc, self.offs, os.path.exists(pf.INHIBIT)), (pf.EXIT_REFUSED, [], False))
+
+    def test_the_attendance_that_a_lease_names(self):
+        """Review 46, 391: the controller judges it itself, in control and in the boost."""
+        for name, how in (("silent", None), ("gone", pf.remove), ("unreadable", lambda f: pf.write(f, "{"))):
+            for at, starts in ((10, 1), (100, 1)):
+                with self.subTest(name, at=at):
+                    self.tearDown()
+                    self.setUp()
+                    f, done = self.dir + "/attend", []
+                    pf.write_json_atomic(pf.LEASE, {"until": 1e9, "attend": f, "attend_s": 15})
+                    pf.write_json_atomic(f, {"mono": self.clock.t})
+
+                    def each(t):
+                        if t <= at:
+                            pf.write_json_atomic(f, {"mono": self.clock.t})
+                        elif not done:
+                            done.append(self.clock.t)
+                            how and how(f)
+                    rc, rec = self.go(self.heat, until=1500, each=each)
+                    self.assertEqual((rc, rec["reason"], len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, "stopped", starts, False))
+                    self.assertLess(self.clock.t - done[0], 60)
+
     def test_a_run_without_a_lease_needs_none(self):
         pf.end_lease()
         self.assertFalse(os.path.exists(pf.LEASE))
@@ -2599,11 +2691,15 @@ class TestBoost(FakeTime):
     def test_the_record_of_returns_begins_only_by_hand(self):
         """Review 45, 383."""
         with mock.patch.object(pf, "Hw", lambda: self.hw):
-            self.assertEqual((pf.begin_returns(), pf.read_json(pf.RETURNED)), (0, {"returns": []}))
+            show, begin = lambda: pf.main(["prox-fan", "returns"]), lambda: pf.main(["prox-fan", "returns", "begin"])
+            kept = lambda: pf.read_json(pf.RETURNED)["returns"]
+            self.assertEqual((show(), os.path.exists(pf.RETURNED)), (pf.EXIT_REFUSED, False))  # review 46, 383: looking at it never begins it
+            self.assertEqual((begin(), kept(), show()), (0, [], 0))
             self.assertTrue(pf.take_return())
-            self.assertEqual((pf.begin_returns(), len(pf.read_json(pf.RETURNED)["returns"])), (0, 1))
+            self.assertEqual((begin(), len(kept())), (0, 1))
             pf.write(pf.RETURNED, "{")
-            self.assertEqual((pf.begin_returns(), pf.read_json(pf.RETURNED), pf.read(pf.RETURNED + ".unusable")), (0, {"returns": []}, "{"))
+            self.assertEqual((show(), pf.read(pf.RETURNED)), (pf.EXIT_REFUSED, "{"))
+            self.assertEqual((begin(), kept(), pf.read(pf.RETURNED + ".unusable")), (0, [], "{"))
         pf.remove(pf.RETURNED)
         rc, rec = self.go(self.heat, until=900, returns=False)
         self.assertEqual((rc, len(self.offs), os.path.exists(pf.RETURNED)), (pf.EXIT_YIELD, 1, False))
@@ -2663,14 +2759,20 @@ class TestCoolStart(FakeTime):
 
 
 class TestEverydayGuard(FakeTime):
-    def missed(self, nonce, gen=1):
+    def missed(self, nonce, gen=1, **run):
         """The next observation finds the end of a control that it never saw."""
         self.clock.t += 1
+        pf.write_json_atomic(pf.EVERYDAY_RUN, dict({"invocation": "I", "gen": gen, "nonce": nonce}, **run))
         pf.write_json_atomic(pf.STATUS, {"mode": "ending", "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic(), "invocation": "I", "gen": gen, "nonce": nonce})
         self.g.tick()
 
     def test_the_end_of_a_control_it_never_saw(self):
         """Review 45, 294: earlier readings prove nothing for it, what was owed stays owed by its own time, and each start is one of its own."""
+        for other in ({"nonce": "x"}, {"gen": 2}, {"invocation": "J"}):  # review 46, 294: not the start that was authorized
+            self.missed("a", **other)
+            self.assertTrue(self.g.answered)
+        self.missed(None)
+        self.assertTrue(self.g.answered)
         self.missed("a")
         t0 = self.clock.t
         self.assertEqual((self.g.answered, self.g.absent_since, self.g.full_n), (False, t0, 0))
@@ -3147,7 +3249,8 @@ class TestEverydayGuard(FakeTime):
         """Review 39, 294: once; an end already seen, or of the start that was watched, is no other."""
         def record(mode, inv, gen):
             self.clock.t += 1
-            pf.write_json_atomic(pf.STATUS, {"mode": mode, "invocation": inv, "gen": gen, "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic()})
+            pf.write_json_atomic(pf.EVERYDAY_RUN, {"invocation": inv, "gen": gen, "nonce": "n"})
+            pf.write_json_atomic(pf.STATUS, {"mode": mode, "invocation": inv, "gen": gen, "nonce": "n", "policy": self.g.policy, "pid": os.getpid(), "mono": time.monotonic()})
             self.g.tick()
         for mode, gen in (("ending", 1), ("recovering", 2)):  # a start, and a return
             self.assertTrue(self.g.answered)
@@ -3793,6 +3896,22 @@ class TestRecover(Base):
             self.assertTrue(pf.blocked())
             self.assertIn("cannot look", pf.why_blocked())
 
+    def test_a_reason_finished_while_it_is_cleared_stays(self):
+        """Review 46, 386: it was shown as unfinished, and is whole by the time it would go."""
+        f = pf.INHIBIT + ".raw-1-1"
+        pf.write(f, "")
+        said = []
+
+        def log(msg):
+            said.append(msg)
+            if msg.startswith("clearing"):
+                pf.write(f, "T the fan stopped\n")
+        with mock.patch.object(pf, "log", log):
+            self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), pf.EXIT_REFUSED)
+        self.assertNotIn("the fan stopped", "".join(said))
+        self.assertEqual(pf.why_blocked(), "T the fan stopped")
+        self.assertEqual((pf.main(["prox-fan", "clear-inhibit"]), pf.blocked()), (0, False))
+
     def test_clearing_takes_only_what_it_showed(self):
         pf.set_inhibit("first")
         real = os.remove
@@ -4411,6 +4530,15 @@ class TestResume(Base):
         self.assertEqual(pf.resume(self.hw), pf.EXIT_ERROR)
         self.assertEqual(self.aborted, ["resume not verified"])
         self.assertFalse(os.path.exists(pf.RESUME_AUTH))
+
+    def test_an_attended_submission_says_so(self):
+        """Review 46, 387: the controller then never runs without the lease."""
+        seen, pf.curve_verified = [], lambda nonce, wait_s=5: True
+        self.start = lambda: seen.append(pf.read_json(pf.RESUME_AUTH)["leased"]) or subprocess.CompletedProcess((), 0, "", "")
+        self.assertEqual(pf.resume(self.hw), 0)
+        pf.write_json_atomic(pf.LEASE, {"until": 1e9})
+        self.assertEqual(pf.resume(self.hw), 0)
+        self.assertEqual(seen, [False, True])
 
     def test_a_guard_of_another_configuration_refuses_before_the_start(self):
         pf.load_config = lambda: cfg(require_guard=True)

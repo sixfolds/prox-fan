@@ -806,13 +806,44 @@
  "\"temp_mono\", least=3) -> \"temp_mono\", least=2)": [
   "test_trigger"
  ],
- "elif mode == \"ending\" and begun and not self.on and self.gen is not None: -> elif False:": [
-  "test_a_return_that_was_over_before_it_was_seen"
+ "(mode == \"ending\" or not there) -> (mode == \"never\")": [
+  "test_a_return_that_was_over_before_it_was_seen",
+  "test_a_return_that_systemd_already_stops"
  ],
- "            pf.end_lease()  # first ->             pass  # first": [
-  "test_a_stop_takes_the_lease_back_first"
+ "(mode == \"ending\" or not there) -> (mode == \"ending\")": [
+  "test_a_return_that_systemd_already_stops"
  ],
- " and not glob.glob(f\"{E}/[0-9][0-9][0-9]-on/control.json\") -> ": [
+ "if not there and not over: -> if not there:": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "        self._boost(s, clock())  # before ->         # before": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "not (first or nonce == self.nonce) -> False": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "self.crew.send((\"lease\",), pf.end_lease)  # first -> pass  # first": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "self.crew.send((\"lease\",), pf.end_lease)  # what -> pass  # what": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "(x[\"kind\"], x[\"name\"], x.get(\"of\")) == (kind, name, of) -> (x[\"kind\"], x[\"name\"]) == (kind, name)": [
+  "test_each_start_has_its_own_duty"
+ ],
+ " and not kept  # ->   #": [
   "test_no_curve_yet_is_not_believed_after_one"
+ ],
+ " and kept[-1:] == [v] -> ": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ " and c in known and ->  and": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ "back in known[known.index(c) + 1:] -> a_name(back)": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ " and a_name(y[\"tried\"]) and bool(y[\"there\"]) and not y[\"halted\"] -> ": [
+  "test_a_history_that_contradicts_itself"
  ]
 }
