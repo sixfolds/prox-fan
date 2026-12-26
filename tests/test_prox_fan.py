@@ -2068,7 +2068,7 @@ class TestBoost(FakeTime):
 
         def write_status(st):
             real_status(st)
-            if not self.modes or self.modes[-1][0] != st["mode"]:
+            if self.names()[-1:] != [st["mode"]]:
                 self.modes.append((st["mode"], self.clock.t))
             if st["mode"] == "curve" and not begun:
                 begun.append(self.clock.t)
@@ -2232,7 +2232,7 @@ class TestBoost(FakeTime):
             with self.subTest(name):
                 self.tearDown()
                 self.setUp()
-                rc, rec = self.go(self.heat, until=900, each=lambda t: pf._stop(None, None) if (t > at if at else self.modes and self.modes[-1][0] == "on" and self.offs) else None)
+                rc, rec = self.go(self.heat, until=900, each=lambda t: pf._stop(None, None) if (t > at if at else self.names()[-1:] == ["recovering"]) else None)
                 self.assertEqual((rc, rec["end"], len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 0, 1, False))
         for name, where in (("the reservation", "take_return"), ("the ownership", "set_owner")):
             with self.subTest(name):
@@ -2250,7 +2250,7 @@ class TestBoost(FakeTime):
                 self.assertTrue(n)
                 self.assertEqual((rc, os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, False))
                 i = [k for k, e in enumerate(self.hw.events) if e == ("set_ovr", False)][-1]
-                self.assertNotIn(("set_state", 2), self.hw.events[i:] if where == "set_owner" else [])
+                self.assertNotIn(("set_manual",), self.hw.events[i:] if where == "set_owner" else [])
 
     def test_a_return_that_fails_is_a_fault(self):
         """The fan does not follow once the override is off again."""
@@ -2731,7 +2731,7 @@ class TestEverydayGuard(FakeTime):
 
     def test_the_test_guard_keeps_its_temperature_rules(self):
         g = pf.Guard(dict(pf.DEFAULTS), self.hw, lambda r: 4)
-        self.hw.temp_c = 91
+        self.hw.temp_c = 86
         g.tick()
         self.assertIn("86C", g.emergency)
 
@@ -2759,8 +2759,8 @@ class TestEverydayTogether(FakeTime):
         while end is None and n < 200:
             n += 1
             if n > 40:
-                self.hw.temp_c = 79 if n % 2 else 85
-                first = first or (self.clock.t + 1 if self.hw.temp_c == 85 else None)
+                self.hw.temp_c = 80 if n % 2 else 91
+                first = first or (self.clock.t + 1 if self.hw.temp_c == 91 else None)
             guard_second()
             try:
                 c.step()
@@ -2778,7 +2778,7 @@ class TestEverydayTogether(FakeTime):
         self.assertIsInstance(end, pf.Yield)
         self.assertEqual(after, 10)  # hot, cooler, hot, and never 5 s cooler
         self.assertIn("guard saw heat", str(end))
-        self.assertEqual((g.emergency, g.healthy, aborts), (None, False, []))  # 79/85 C stays; full speed answers it
+        self.assertEqual((g.emergency, g.healthy, aborts), (None, False, []))  # 91 C stays; full speed answers it
         self.assertFalse(g.pending())
         self.assertFalse(os.path.exists(pf.INHIBIT))
         self.assertNotIn(("cap_power",), self.hw.events)
@@ -3333,13 +3333,13 @@ class TestRecover(Base):
         self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
         self.assertTrue(pf.read(pf.inhibits()[1]).endswith(" second"))
         full_disk = lambda p, t: full(pf.INHIBIT, t)
-        with mock.patch.object(pf, "write_sync", full_disk):  # nothing can be written beside it: it blocks as it is
-            self.assertFalse(pf.set_inhibit("lost"))
+        with mock.patch.object(pf, "write_sync", full_disk):  # no whole file can be put beside it: then one that is written in place
+            self.assertTrue(pf.set_inhibit("third"))
+            self.assertTrue(pf.read(pf.inhibits()[-1]).endswith(" third"))
+            with mock.patch.object(pf, "open", mock.Mock(side_effect=OSError("no space")), create=True):  # nothing at all: it blocks as it is
+                self.assertFalse(pf.set_inhibit("lost"))
         self.assertTrue(pf.read(pf.INHIBIT).endswith(" first"))
-        pf.remove(pf.INHIBIT)
-        with mock.patch.object(pf, "write_sync", lambda p, t: real(p, t) if p == pf.INHIBIT else full(pf.INHIBIT, t)), mock.patch.object(pf, "file_lock", lambda *a: contextlib.nullcontext(False)):
-            self.assertTrue(pf.set_inhibit("third"))  # no file of its own to be had: then the inhibit itself
-        self.assertTrue(pf.read(pf.INHIBIT).endswith(" third"))
+        self.assertEqual(len(pf.inhibits()), 3)
 
     def test_unknown_ownership_value_counts_as_held(self):
         pf.write_json_atomic(pf.OWNER, {"state": "maybe"})
@@ -4410,6 +4410,14 @@ class TestExperiments(Base):
 
     def states(self):
         return [e[1] for e in self.hw.writes() if e[0] == "set_state"]
+
+    def test_the_guard_is_judged_again_before_manual_control(self):
+        """Review 35, 295: its health changed while the manager was asked."""
+        with mock.patch.multiple(pf, unit_invocation=lambda u: "G", other_guard=lambda c: False, guard_fits=mock.Mock(side_effect=[True, False])):
+            self.assertEqual(self.probe(require_guard=True), 2)
+        self.assertIn("no longer healthy", self.result(pf.PROBE)["reason"])
+        self.assertEqual(self.hw.writes(), [])
+        self.assertFalse(os.path.exists(pf.HB_FAILED))
 
     def test_probe_passes_without_state_1(self):
         self.assertEqual(self.probe(), 0)

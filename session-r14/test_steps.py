@@ -617,6 +617,7 @@ class JudgementTest(StepsBase):
         pr.pf.write_json_atomic(folder + "/attempted.json", {"controller": INV, "nonce": "n"})
         lost = {"how": "fault", "began": None, "end": None, "alive": None, "workers": [], "result": "unknown", "unit": "u"}
         steps.put("control", {"controller": INV, "nonce": "n", "mono": 900.0, "guard": GINV, "policy": "p"})
+        steps.put("yields", {"list": []})
 
         def settle(c, name, since, ran=None, tried=None):
             steps.put("last-end", {"kind": "yield", "controller": INV})
@@ -769,6 +770,8 @@ class JudgementTest(StepsBase):
 
     def test_review_of_a_stop(self):
         self.record(unwell="attendance lost")
+        steps.put("control", {"controller": None})
+        steps.put("yields", {"list": []})
         pr.note("stopped", "attendance lost")
         with mock.patch.object(steps, "released", lambda: None):
             self.stops(steps.review, [], kind=steps.Kept, why="attendance lost")
