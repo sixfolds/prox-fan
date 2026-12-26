@@ -1580,7 +1580,7 @@ class Controller:
                 if exc is not Refuse or self.nonce is not None or not only_hot(g, ginv, self.cfg):
                     raise exc(hot)
         now = clock()  # after every lookup of a process, which may take time too (432)
-        if ginv is not None and not 0 <= now - g["mono"] < FRESH_S:
+        if ginv is not None and not 0 <= time.monotonic() - g["mono"] < FRESH_S:  # the clock of fresh()
             raise exc("prox-fan-guard record not fresh any more during acquisition")
         if seen is not None:
             self.watch_mono = seen
