@@ -1,7 +1,10 @@
 """Tests for the local page: a pretend machine and a web server on a free local port. Nothing leaves this computer.
 Run: python3 -m unittest -v ui/test_fanui.py"""
+import collections
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import os
 import re
@@ -70,12 +73,27 @@ class Log(Base):
         h.LOGS, h.KEEP_DAYS = logs.name, 3
         for d in range(1, 6):
             open(os.path.join(logs.name, f"fan-2026-01-0{d}.csv"), "w").close()
-        h.log(1)  # begins a new day
+        h.log(2)  # begins a new day
         left = sorted(os.listdir(logs.name))
         self.assertEqual((len(left), left[:2]), (3, ["fan-2026-01-04.csv", "fan-2026-01-05.csv"]))
-        h.MIN_FREE = 1 << 80
-        h.prune()
+        day, full, real = os.path.join(logs.name, left[-1]), collections.namedtuple("Usage", "free")(0), h.shutil.disk_usage
+        with open(day) as f:
+            before = f.read()
+        self.addCleanup(setattr, h.shutil, "disk_usage", real)
+        h.shutil.disk_usage = lambda path: full  # another program filled it, in the middle of a day
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            h.log(2)
         self.assertEqual(os.listdir(logs.name), left[-1:])  # never the day that is written
+        with open(day) as f:
+            self.assertEqual(f.read(), before)
+        with contextlib.redirect_stdout(said):
+            h.log(1)
+            h.shutil.disk_usage = real
+            h.log(1)
+        self.assertEqual(said.getvalue().count("NOT logging"), 2)  # once for each time it was started
+        with open(day) as f:
+            self.assertEqual(len(f.read().splitlines()), len(before.splitlines()) + 1)
 
     def test_a_log_that_stopped_is_seen(self):
         h, logs, other = self.fake.host, tempfile.TemporaryDirectory(), self.fake.host.find

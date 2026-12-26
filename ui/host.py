@@ -193,15 +193,16 @@ def past():
 
 
 def prune():
-    """Room for the next day: the oldest days go beyond KEEP_DAYS, or while less than MIN_FREE is free (another program may fill the disk)."""
+    """Before every line: the oldest days go beyond KEEP_DAYS, or while less than MIN_FREE is free (another program may fill the disk). Is there room now?"""
     days = sorted(glob.glob(LOGS + "/fan-*.csv"))
     while len(days) > 1 and (len(days) > KEEP_DAYS or shutil.disk_usage(LOGS).free < MIN_FREE):
         os.remove(days.pop(0))
+    return shutil.disk_usage(LOGS).free >= MIN_FREE
 
 
 def log(rounds=None):
     """`cpu_max_c` is the highest of the readings, one a second, since the line before: a spike is shorter than the time between two lines."""
-    prev, paths, text = counters(), {}, ""
+    prev, paths, room = counters(), {}, True
     while rounds is None or rounds > 0:
         rounds, top = None if rounds is None else rounds - 1, []
         for _ in range(EVERY_S):
@@ -210,11 +211,15 @@ def log(rounds=None):
         prev, d = reading(prev, paths)
         s, out = d["status"] or {}, io.StringIO()
         d.update({k: s.get(k) for k in ("target_rpm", "ema_c", "thermal_high")}, cpu_max_c=max((t for t in (*top, d["cpu_c"]) if t is not None), default=None))
+        if prune() != room:  # the page shows a log that stopped, the journal why
+            room = not room
+            print("logging again" if room else f"NOT logging: less than {MIN_FREE // 10**9} GB free", flush=True)
+        if not room:
+            continue
         path = f"{LOGS}/fan-{d['utc'][:10]}.csv"
         with open(path, "a+", newline="") as f:
             w = csv.writer(out, lineterminator="\n")
             if f.tell() == 0:
-                prune()
                 w.writerow(LOG_HEAD)
             else:
                 f.seek(f.tell() - 1)
