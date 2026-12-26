@@ -164,4 +164,5 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 1. Record the operator's attended listening for the revision 13 T6.
 2. Review 45: the 80 C settings, the return after heat and the points of review 44; then a longer watched run with them.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
-4. Unattended use: 288-291 and 345, a permanent independent watcher, start at boot and the order of shutdown, then their review.
+4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). Then review 46 against U1-U11.

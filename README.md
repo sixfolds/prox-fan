@@ -14,7 +14,7 @@ Status: under review, not yet qualified on hardware. See [PROGRESS.md](PROGRESS.
 | `bin/prox-fan` | The controller, guard, probe, calibration and recovery (Python 3, standard library only) |
 | `bin/fan` | Shell command: current status, and changing curve settings |
 | `tests/` | Unit tests for the controller (simulated hardware) and the `fan` command |
-| `systemd/` | Units: controller, guard, probe, calibration, test load |
+| `systemd/` | Units: controller, guard, permanent watcher, start at boot, probe, calibration, test load |
 | `dkms/`, `upstream/` | The `dell_smm_hwmon` patch (`fan_control=2`) as a DKMS module, and the upstream source it patches |
 | `install.sh`, `uninstall.sh` | Install and full removal |
 | `session-r11/` | The supervised hardware test session: step scripts, their helper (`r11.py`), offline tests, fan-model simulation |
@@ -28,6 +28,7 @@ fan settings             the settings you can change, with their allowed range
 fan set NAME VALUE       change one setting, for example: fan set ema_tau_s 15
 fan curve T:RPM ...      your own everyday curve, for example: fan curve 55:1500 70:2000 80:3200 86:4017
 fan return on|off        after heat, does the curve come back by itself?
+fan always on|off        run with nobody watching, from the start of the machine? Needs its permanent watcher (not approved yet)
 ```
 
 `watch fan` refreshes the status every 2 seconds. A change is checked by the controller's own validation before it
@@ -54,8 +55,9 @@ CI runs on every push (`.github/workflows/ci.yml`):
 - no private host details in the tree;
 - the fan-model simulation, with its results as a build artifact.
 
-Locally: `python3 -m unittest tests/test_prox_fan.py`, `python3 -m unittest tests/test_fan.py`, `(cd session-r11 && python3 -m unittest test_r11.py)`,
-`bash session-r11/test_lib.sh`.
+- the installed units over simulated boots, shutdowns and losses, under a real systemd with a pretend machine (`tests/test_system.py`).
+
+The tests run on GitHub only, never on the machine itself or a workstation beside it.
 
 ## Licence
 

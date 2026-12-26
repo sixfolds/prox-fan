@@ -321,10 +321,13 @@ class FanTest(unittest.TestCase):
         self.assertEqual((rc, calls), (1, [("start", "prox-fan-watch.service")]), out)
         self.assertIn("the permanent watcher is not ready", out)
         there.append(1)
-        self.units = ["prox-fan-watch.service"]
+        self.units, seen = ["prox-fan-watch.service"], []
+        pf.watcher_ready = lambda: seen.append(1) or "prox-fan-guard.service" not in self.units or len(seen) > 9  # busy with the new guard for a while
         calls.clear()
         self.assertEqual(self.run_fan("on")[0], 0)
-        self.assertEqual(calls, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service"), ("resume",)])
+        self.assertEqual(calls, [("reset-failed", "prox-fan-guard.service"), ("start", "prox-fan-guard.service"), ("start", "prox-fan-watch.service"), ("resume",)])
+        self.assertGreater(len(seen), 9)
+        pf.watcher_ready = lambda: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)
         there.clear()
@@ -343,7 +346,7 @@ class FanTest(unittest.TestCase):
         calls = self.switch(hw=Cooling)
         rc, out = self.run_fan("boot")
         self.assertEqual((rc, calls[-1], out.count("not yet: CPU at")), (0, ("resume",), 2), out)
-        self.assertEqual(pf.clock(), 120)
+        self.assertTrue(120 <= pf.clock() < 125, pf.clock())
         self.units = []
         calls = self.switch(why=["kernel"])
         self.assertEqual(self.run_fan("boot")[0], 1)
@@ -470,7 +473,7 @@ class FanTest(unittest.TestCase):
     def test_off_with_nothing_running_still_verifies_full_speed(self):
         calls = self.switch()
         rc, out = self.run_fan("off")
-        self.assertEqual((rc, calls), (0, [("recover",)]), out)
+        self.assertEqual((rc, calls), (0, [("stop", "prox-fan-boot.service"), ("recover",)]), out)
         for over in ({"recover": False}, {"quiet": False}):
             with self.subTest(over):
                 self.switch(**over)
@@ -521,14 +524,14 @@ class FanTest(unittest.TestCase):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]
         calls = self.switch()
         rc, out = self.run_fan("off")
-        self.assertEqual((rc, calls), (0, [("stop", "prox-fan.service"), ("disarm",)]), out)
+        self.assertEqual((rc, calls), (0, [("stop", "prox-fan-boot.service"), ("stop", "prox-fan.service"), ("disarm",)]), out)
         self.assertIn("full speed", out)
 
     def test_off_keeps_the_guard_when_the_curve_does_not_stop(self):
         self.units = ["prox-fan.service", "prox-fan-guard.service"]
         calls = self.switch(stop_rc=1)
         rc, out = self.run_fan("off")
-        self.assertEqual((rc, calls), (1, [("stop", "prox-fan.service")]))
+        self.assertEqual((rc, calls), (1, [("stop", "prox-fan-boot.service"), ("stop", "prox-fan.service")]))
         self.assertIn("guard stays on", out)
 
     def test_settings_and_usage(self):

@@ -235,7 +235,8 @@ class Refuse(Exception):
 
 
 class NotYet(Refuse):
-    """Refused for heat, or because the curve has returned too often lately: the one refusal that a boost waits out."""
+    """Refused for heat, because the curve has returned too often lately, or because the permanent watcher still waits for something: what a boost,
+    or the start at boot, waits out."""
 
 
 class Interrupted(Exception):
@@ -1399,7 +1400,7 @@ class Controller:
         if self.cfg["always"]:  # before the override goes off, one that waits for nothing; afterwards it must only be there
             self.watch_mono = watcher(rest=exc is Refuse)
             if clock() - self.watch_mono >= FRESH_S:
-                raise exc("the permanent watcher is not there, or still waits for something")
+                raise (NotYet if exc is Refuse else exc)("the permanent watcher is not there, or still waits for something")
         if blocked():
             raise exc(f"inhibited: {why_blocked()}")
         if clock() - since > FRESH_S:

@@ -255,12 +255,14 @@ def turn_on(hw, curve=True):
         if pf.clock() >= end:
             raise ValueError("the guard is not healthy; the curve stays off")
         pf.sleep(0.5)
+    if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then
+        ready(pf.watcher_ready, "prox-fan-watch.service", "the permanent watcher")
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
     rc = pf._resume(hw)
     if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
-        warm = rc == pf.EXIT_REFUSED and (attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["reason"]) or "").startswith("CPU at ")  # Controller._start_readings
+        warm = rc == pf.EXIT_REFUSED and (attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["reason"]) or "").startswith(("CPU at ", "the permanent watcher"))  # NotYet of Controller
         raise (pf.NotYet if warm else ValueError)(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
     if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
@@ -269,7 +271,7 @@ def turn_on(hw, curve=True):
 
 
 def ready(good, unit, what):
-    """Start `unit` if it is not there, and wait until it is `good`."""
+    """Start `unit`, which does nothing if it runs, and wait until it is `good`."""
     if not good():
         r = pf.systemctl("start", unit, timeout=100)
         if r is None or r.returncode != 0:

@@ -102,10 +102,10 @@ def ok(what, cond):
     N += 1
     print(("ok   " if cond else "FAIL ") + what, flush=True)
     if not cond:
-        print(f"inhibit: {inhibited()!r} fan {get(FAN)} status {rj('/run/prox-fan/status.json')} guard {rj('/run/prox-fan/guard.json')} watcher {rj('/run/prox-fan-watch/watch.hb')}")
+        print(f"inhibit: {inhibited()!r} fan {get(FAN)} run {rj('/run/prox-fan/everyday-run.json')} status {rj('/run/prox-fan/status.json')} guard {rj('/run/prox-fan/guard.json')} watcher {rj('/run/prox-fan-watch/watch.hb')}")
         for u in UNITS:
             print(sh("systemctl", "status", "--no-pager", "-n", "0", u).stdout)
-            print("\n".join(x[:400] for x in sh("journalctl", "-b", "--no-pager", "-o", "short-precise", "-n", "25", "-u", u).stdout.splitlines()), flush=True)
+            print("\n".join(x[:400] for x in sh("journalctl", "--no-pager", "-o", "short-precise", "-n", "25", "-u", u).stdout.splitlines()), flush=True)
         os._exit(1)
 
 

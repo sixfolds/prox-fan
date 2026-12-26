@@ -1516,6 +1516,62 @@ class TestEveryday(FakeTime):
         self.sec(c, 30)
         self.ends(pf.Yield, "thermal_high_c", c)
 
+    def test_from_a_low_speed_to_thermal_priority_and_back(self):
+        """Review 44: the low end is new. From the slowest curve and from the default one."""
+        lo, hi = 1000, 4000
+        for curve in (pf.everyday_floor([[1, lo], [2, hi]]), self.c0["curve"]):
+            with self.subTest(curve):
+                self.tearDown()
+                self.setUp()
+                self.c0 = dict(self.c0, curve=curve)
+                self.guard()
+                c = self.begun()
+                self.hw.temp_c = 45
+                self.sec(c, 200)
+                self.assertLessEqual(abs(self.hw.rpm() - max(curve[0][1], 1100)), 300)  # RampFan ends at 1,100
+                self.hw.temp_c = 86
+                self.sec(c, 2)
+                self.assertTrue(c.th_high)
+                self.sec(c, 18)
+                self.assertGreaterEqual(self.hw.rpm(), 3700)
+                self.hw.temp_c = 83  # held
+                self.sec(c, 300)
+                self.assertTrue(c.th_high and self.hw.rpm() >= 3700)
+                self.hw.temp_c = 74
+                self.sec(c, 300)
+                self.assertFalse(c.th_high)
+                self.assertLessEqual(abs(self.hw.rpm() - pf.interp(curve, 74)), 400)
+
+    def test_temperatures_around_the_limits_of_thermal_priority(self):
+        for every in (1, 3, 5, 8, 20):
+            with self.subTest(every):
+                self.tearDown()
+                self.setUp()
+                c, low = self.begun(), []
+                for t in range(900):
+                    self.hw.temp_c = 86 if t // every % 2 else 80
+                    self.sec(c)
+                    if t > 120:
+                        low.append(self.hw.rpm())
+                self.assertGreaterEqual(min(low), 2700)
+
+    def test_a_recorded_minute_of_heavy_work(self):
+        """From the watched run of 2026-12-26 (package temperature, once a second): its end, two readings of 99 C, was a yield under the limits of then."""
+        seen = (72, 69, 58, 78, 63, 66, 59, 61, 67, 61, 76, 61, 61, 62, 62, 63, 65, 62, 64, 64, 63, 80, 64, 70, 66, 79, 71, 64, 70, 66, 80, 68, 66, 66, 63, 65, 64, 72, 68, 67, 74, 70, 73, 67, 86, 88, 88,
+                68, 74, 66, 68, 67, 72, 70, 68, 66, 68, 66, 84, 73, 72, 69, 72, 69, 68, 77, 88, 72, 69, 99, 99)
+        c = self.begun()
+        self.hw.temp_c = 55
+        self.sec(c, 120)
+        high = 0
+        for i, t in enumerate(seen * 5):
+            self.clock.t += (0.0, -0.01, 0.01)[i % 3]
+            self.hw.temp_c = t
+            self.sec(c)
+            high += c.th_high
+        self.assertTrue(0 < high < 100, high)
+        self.hw.temp_c = 99  # after two of them a third
+        self.ends(pf.Yield, "critical", c)
+
     def test_a_lower_or_missing_reading_restarts_the_30_s(self):
         for how in ("lower", "missing"):
             with self.subTest(how):
