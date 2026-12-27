@@ -252,7 +252,7 @@ def turn_on(hw, curve=True):
             raise ValueError(f"{why}; the curve stays off")
         if pf.owner_state() == "held" and not pf.recover(hw):  # what `settle` left to be done after the review
             raise ValueError("manual control of the fan could not be given back; the curve stays off")
-        ready(lambda left: pf.watcher_ready(), "prox-fan-watch.service", "the permanent watcher")
+        ready(lambda end: pf.watcher_ready(), "prox-fan-watch.service", "the permanent watcher")
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
         r = pf.systemctl("start", "prox-fan-guard.service", timeout=60)
@@ -279,9 +279,11 @@ def turn_on(hw, curve=True):
     return 0
 
 
-def watched(left):
-    """Is the permanent watcher ready for the guard as it is now? Within `left` seconds: after them nothing more is asked."""
-    end = pf.clock() + left
+def watched(end):
+    """Is the permanent watcher ready for the guard as it is now? From `end` on nothing more is asked."""
+    left = end - pf.clock()
+    if left <= 0:
+        return False
     inv = pf.unit_invocation("prox-fan-guard.service", min(pf.SYSTEMCTL_TIMEOUT_S, left)) or ""
     if pf.clock() >= end:
         return False
@@ -290,10 +292,10 @@ def watched(left):
 
 
 def ready(good, unit, what, again=False):
-    """Start `unit`, which does nothing if it runs, and wait until it is `good`, which is told how many seconds are left. `again`: it was already, so that all of this has 45 s, a start included."""
+    """Start `unit`, which does nothing if it runs, and wait until it is `good`, which is told until when that counts. `again`: it was already, so that all of this has 45 s, a start included."""
     late = ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
     end = pf.clock() + 45
-    if not good(45):
+    if not good(end):
         left = end - pf.clock()
         if again and left <= 0:
             raise late
@@ -302,8 +304,8 @@ def ready(good, unit, what, again=False):
             raise ValueError(f"{what} did not start; the curve stays off")
     if not again:
         end = pf.clock() + 45  # its own first proof of full speed
-    while (left := end - pf.clock()) > 0:
-        if good(left) and pf.clock() < end:
+    while pf.clock() < end:
+        if good(end) and pf.clock() < end:
             return
         if (left := end - pf.clock()) > 0:
             pf.sleep(min(0.5, left))

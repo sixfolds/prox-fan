@@ -1134,5 +1134,14 @@
  ],
  "        if late:\n            self._miss(d)\n ->         pass\n": [
   "test_two_missed_deadlines_and_caps_that_are_verified_late"
+ ],
+ "(Capper.RETRY_S if self.leaving else m[3]) -> m[3]": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "min(2 * m[3], 384) -> Capper.RETRY_S": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "        self.enf.leaving = True\n -> ": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
  ]
 }

@@ -2349,6 +2349,29 @@ class MonitorTest(Base):
         self.assertEqual(self.acts, [])
 
 
+    def test_a_missed_deadline_is_written_down_before_the_watcher_goes(self):
+        """Review 67, 456: the disk takes nothing until long after the cooling is back, and the next ordinary attempt would come too late."""
+        t, broken, said = self.clock(), [1], []
+        pr.owe("full", "start", t, 30, "never answered")
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None), mock.patch.object(pr.pf, "set_inhibit", lambda why: not broken and (said.append(why) or True)):
+            w, watch = self.process(pr.watch, INV)
+            self.fan = 1900
+            self.run_all(40, watch)
+            self.fan = 5600
+            self.run_all(20, watch)
+            self.assertEqual((w.enf.left, w.enf.unsaid, w.enf.leaving), ([], True, False))
+            broken.clear()
+            self.run_all(3, watch)
+            self.assertEqual(said, [])
+            pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock()})
+            self.run_all(3, watch)
+            self.assertEqual(len([x for x in said if "full start" in x and f"due by {t + 30:.1f}" in x]), 1, said)
+            self.run_all(12, watch)
+            self.assertTrue(pr.retired("watch", INV))
+            pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock() - 99})
+            self.run_all(1, watch)
+            self.assertFalse(w.enf.leaving)
+
     def test_no_retirement_by_old_readings_or_at_other_power(self):
         w, watch = self.process(pr.watch, INV)
         self.run_all(10, watch)

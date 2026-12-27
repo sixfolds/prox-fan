@@ -374,7 +374,10 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if False:\n            self.missed"),
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if self.me == \"watcher\":\n            self.missed"),
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if not ATTENDED:\n            self.missed"),
- (P, "        if late:\n            self._miss(d)\n", "        pass\n")]
+ (P, "        if late:\n            self._miss(d)\n", "        pass\n"),
+ (P, "(Capper.RETRY_S if self.leaving else m[3])", "m[3]"),
+ (P, "min(2 * m[3], 384)", "Capper.RETRY_S"),
+ (P, "        self.enf.leaving = True\n", "")]
 
 RUNNER = """
 import io, json, sys, unittest

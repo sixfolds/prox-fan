@@ -654,7 +654,8 @@ class Enforcer:
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
         self.asked, self.said = None, None  # the steps' challenge, and the last one answered
-        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that is tried again, written, how often it was tried]
+        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that was tried, written, seconds to the next attempt]
+        self.leaving = False                # this process is asked to retire: there is little time left for that
 
     @property
     def left(self):
@@ -696,16 +697,16 @@ class Enforcer:
         """Somebody has to look before anything starts by itself again, after the next boot too, although the cooling may be back by then, or came too late just now (453). Of any process but
         the permanent watcher that is its stop hook's."""
         if self.me == "watcher" and not ATTENDED:
-            self.missed.setdefault(d["file"], [f"{self.me}: cooling not verified in time: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']}", -math.inf, False, 0])
+            self.missed.setdefault(d["file"], [f"{self.me}: cooling not verified in time: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']}", -math.inf, False, Capper.RETRY_S / 2])
 
     def _blame(self, late):
-        """Each reason is tried until it is on the disk, less and less often: an attempt may leave a file. The caps wait for none of it. `late`: the files of those not answered yet."""
+        """Each reason is tried until it is on the disk, less and less often, as an attempt may leave a file, but at once when this process is asked to retire (456). The caps wait for none of it. `late`: the files of those not answered yet."""
         for f, m in list(self.missed.items()):
             if m[2]:
                 if f not in late:
                     del self.missed[f]
-            elif clock() >= m[1]:
-                m[1], m[3] = clock() + Capper.RETRY_S * 2 ** min(m[3], 7), m[3] + 1
+            elif clock() >= m[1] + (Capper.RETRY_S if self.leaving else m[3]):
+                m[1], m[3] = clock(), min(2 * m[3], 384)
                 self.capper.crew.send(("inhibit",), self._inhibit, m)
 
     @staticmethod
@@ -1394,14 +1395,16 @@ class Monitor:
         ask = f"{RUN}/{name}.retire"
         r = rj(ask) or {}
         if r.get("invocation") != os.environ["INVOCATION_ID"]:
-            self.ask_at = None
+            self.ask_at, self.enf.leaving = None, False
             return False
         self.ask_at = self.ask_at or clock()
         issued = r.get("at")
         if not pf.is_num(issued) or not 0 <= clock() - issued <= RETIRE_S:
             log("retirement refused")
+            self.enf.leaving = False
             pf.remove(ask)
             return False
+        self.enf.leaving = True
         if inhibited() == r.get("inhibit") and self.may_go(self.ask_at, issued):  # the disk first
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")

@@ -352,7 +352,8 @@ class FanTest(unittest.TestCase):
                 calls, left, t, slept, real = self.switch(), [], pf.clock(), [], pf.sleep
                 pf.sleep = lambda s: slept.append(s) or real(s)
 
-                def never(s):
+                def never(end):
+                    s = end - pf.clock()
                     left.append(s)
                     pf.sleep(min(ask, s))
                     return False
@@ -360,13 +361,15 @@ class FanTest(unittest.TestCase):
                     fan.ready(never, "x.service", "x", again=True)
                 self.assertEqual((pf.clock() - t, calls), (45, [first] if first else []))
                 self.assertGreater(min(left + slept), 0)
-        for slow, asked in (("manager", []), ("guard", ["guard"]), (None, ["guard", "watcher"])):  # review 66: nor are the records read any more
-            with self.subTest(slow=slow):
+        for slow, held, asked in (("manager", 0, [3]), ("guard", 0, [3, "guard"]), (None, 0, [3, "guard", "watcher"]),  # review 66: nor are the records read any more
+                                  ("manager", 2, [1]), (None, 2, [1, "guard", "watcher"]), (None, 3, [])):  # review 67: `held` up after the time was looked at
+            with self.subTest(slow=slow, held=held):
                 self.switch()
-                did, took = [], lambda who, s: slow == who and pf.sleep(s)
-                with mock.patch.multiple(pf, unit_invocation=lambda u, s: took("manager", s) or "INV", healthy_guard=lambda inv: did.append("guard") or took("guard", 3) or {},
+                did, end, took = [], pf.clock() + 3, lambda who, s: slow == who and pf.sleep(s)
+                pf.sleep(held)
+                with mock.patch.multiple(pf, unit_invocation=lambda u, s: did.append(s) or took("manager", s) or "INV", healthy_guard=lambda inv: did.append("guard") or took("guard", 3) or {},
                                          watcher_ready=lambda g: did.append("watcher") or True):
-                    self.assertEqual((fan.watched(3), did), (slow is None, asked))
+                    self.assertEqual((fan.watched(end), did), (asked[-1:] == ["watcher"], asked))
         pf.watcher_ready = lambda *a: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)

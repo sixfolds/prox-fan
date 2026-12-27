@@ -1354,6 +1354,11 @@ def guard_matches(g, cfg):
             and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"]))
 
 
+def whole(g):
+    """The guard record `g` says that nothing is pending or owed, and one way or the other whether the machine is cool."""
+    return g.get("pending") is False and g.get("owes") == {} and type(g.get("cool")) is bool
+
+
 def guard_down():
     """systemd says that no guard runs, starts or stops."""
     a = systemctl("is-active", "prox-fan-guard.service")
@@ -1494,7 +1499,7 @@ class Controller:
             try:  # one record, read once, decides: one that cannot be read is no heat, whatever the next one says (413)
                 g = read_guard()
                 emergency = g["invocation"] == ginv and g["emergency"]
-                good = not emergency and good_guard(g, ginv) and guard_matches(g, c)
+                good = not emergency and good_guard(g, ginv) and guard_matches(g, c) and (whole(g) or not c["always"])
             except (OSError, ValueError, KeyError, TypeError) as e:
                 raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
             if emergency and again is not None:
@@ -1601,7 +1606,7 @@ class Controller:
             if self.gen > 1 and g is not None:  # a return
                 no_emergency(g, ginv)
             try:
-                ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
+                ok = good_guard(g, ginv) and guard_matches(g, self.cfg) and (whole(g) or not self.cfg["always"] or exc is not Refuse)  # under control it may well owe something (457)
             except (KeyError, TypeError, AttributeError):
                 ok = False
             if ok:
@@ -2247,7 +2252,7 @@ def only_hot(g, inv, cfg):
     """The heat alone keeps the guard `inv` from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
     try:
         return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and g["healthy"] is False and g["emergency"] is None and g["pending"] is False and g["owes"] == {}
-                and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= cfg["guard_abort_c"])
+                and (whole(g) or not cfg["always"]) and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= cfg["guard_abort_c"])
     except (KeyError, TypeError):
         return False
 
@@ -2266,10 +2271,10 @@ def guard_for_start(cfg):
     try:
         g = read_guard()
         hot, good = only_hot(g, inv, cfg), good_guard(g, inv)
-        fits, whole = guard_matches(g, cfg), g.get("pending") is False and g.get("owes") == {} and type(g.get("cool")) is bool
+        fits = guard_matches(g, cfg) and (whole(g) or not cfg["always"])
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
-    if not good and not hot or not fits or cfg["always"] and not whole:
+    if not good and not hot or not fits:
         raise Refuse("prox-fan-guard is not running healthy with these settings")
     if cfg["always"] and not (hot or judged_since_well(judged, g)) or not timely(g, at):
         raise Refuse("the permanent watcher is not there, or still waits for something, or the record of the guard is too old")
@@ -3539,7 +3544,7 @@ def cool_start(hw, cfg, g, at=None):
     if t <= cfg["start_max_c"] - 10:
         return
     if cfg["heat_yields"]:
-        if g is None or not guard_matches(g, cfg) or g.get("pending") is not False or g.get("owes") != {} or type(g.get("cool")) is not bool:
+        if g is None or not guard_matches(g, cfg) or not whole(g):
             raise Refuse("prox-fan-guard is not running healthy with these settings")
         if g.get("cool") is True and t < cfg["start_max_c"]:
             return

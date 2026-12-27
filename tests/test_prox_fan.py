@@ -2311,7 +2311,10 @@ class TestEveryday(FakeTime):
 
 class TestAlways(FakeTime):
     """`always`: nobody is there, so nothing runs without the permanent watcher, over a boot or a shutdown either."""
-    begun, sec, guard, ends = TestEveryday.begun, TestEveryday.sec, TestEveryday.guard, TestEveryday.ends
+    begun, sec, ends = TestEveryday.begun, TestEveryday.sec, TestEveryday.ends
+
+    def guard(self, **kw):
+        TestEveryday.guard(self, **dict({"pending": False, "owes": {}, "cool": True}, **kw))
 
     def setUp(self):
         super().setUp()
@@ -2393,7 +2396,7 @@ class TestAlways(FakeTime):
                 self.clock.t, hw = t, FakeHw(ovr=True, temp=temp)
                 if "slow reading" in name:
                     hw.temp = lambda: self.clock.sleep(0.2) or temp
-                self.guard(**guard)
+                TestEveryday.guard(self, **guard)  # what a case does not name is not there
                 self.beat(**beat)
                 real, first, there = pf.read_json, ["then" in name], [True]
 
@@ -2446,6 +2449,10 @@ class TestAlways(FakeTime):
                  ("hot meanwhile", good, lambda: self.guard(**hot), pf.Refuse, pf.NotYet, "guard record"),
                  ("hot and more", good, lambda: self.guard(**dict(hot, pending=True)), pf.Refuse, pf.Refuse, "guard record"),
                  ("hot and a duty", good, lambda: self.guard(**dict(hot, owes={"heat": 1.0})), pf.Refuse, pf.Refuse, "guard record"),
+                 ("hot, no word on cool", good, lambda: self.guard(**dict(hot, cool=None)), pf.Refuse, pf.Refuse, "guard record"),  # review 67, 457
+                 ("well, and pending", good, lambda: self.guard(pending=True), pf.Refuse, pf.Refuse, "guard record"), ("well, and a duty", good, lambda: self.guard(owes={"heat": 1.0}), pf.Refuse, pf.Refuse, "guard record"),
+                 ("well, no word on cool", good, lambda: self.guard(cool=None), pf.Refuse, pf.Refuse, "guard record"), ("well, and not cool", good, lambda: self.guard(cool=False), pf.Refuse, None, None),
+                 ("pending under control", good, lambda: self.guard(pending=True, owes={"heat": 1.0}), pf.Fault, None, None),
                  ("hot and other limits", good, lambda: (self.guard(**hot), self.beat(stock=False)), pf.Refuse, pf.Refuse, "permanent watcher"),  # review 50, 413
                  ("hot and no reserve", good, lambda: (self.guard(**hot), self.beat(reserve=False)), pf.Refuse, pf.Refuse, "permanent watcher"),
                  ("hot and old readings", good, lambda: (self.clock.sleep(3.1), self.beat(), self.guard(**hot)), pf.Refuse, pf.Refuse, "stale"),
@@ -3270,15 +3277,19 @@ class TestBoost(FakeTime):
                 self.assertNotIn(self.hw.events[did[0]:][:1], ([("set_state", 1)], [("set_state", 2)]))
 
     def test_a_guard_that_contradicts_itself_admits_nothing(self):
-        """Review 66, 454: healthy at 92 C, at any moment of a start or a return."""
-        def begin(when, gen=1):
+        """Review 66, 454: healthy at 92 C, at any moment of a start or a return; and review 67, 457: healthy, and something is owed or not told, in permanent use."""
+        def begin(when, gen=1, bad=None):
             self.tearDown()
             self.setUp()
+            if bad:
+                os.makedirs(pf.WATCH_RUN)
+                self.c0 = dict(self.c0, always=True)
+                watch_beat(self.clock.t)
             self.hw.ovr, self.hw.temp_c, self.hw.fan = True, 50, lambda: 5600 if self.hw.ovr else 4000
             self.guard()
             if gen == 1:
                 self.authorise()
-            real, off, seen, torn = pf.Controller._start_readings, self.hw.set_ovr, [], lambda: self.guard(temp_c=92.0, cool=False)
+            real, off, seen, torn = pf.Controller._start_readings, self.hw.set_ovr, [], lambda: self.guard(**bad or {"temp_c": 92.0, "cool": False})
 
             def readings(ctl, back=False):
                 seen.append(1)
@@ -3302,9 +3313,11 @@ class TestBoost(FakeTime):
             with mock.patch.object(pf.Controller, "_start_readings", readings), mock.patch.object(pf, "record_run", record), self.assertRaises((pf.Refuse, pf.Fault)) as cm:
                 c.start(**({"again": lambda: when == "reserved" and torn() or "n", "guard": "GUARDINV"} if gen > 1 else {}))
             return cm.exception
-        for when, gen in (("before", 1), ("lock", 1), ("published", 1), ("off", 1), ("before", 2), ("lock", 2), ("reserved", 2), ("published", 2), ("off", 2)):
-            with self.subTest(when=when, gen=gen):
-                e = begin(when, gen)
+        moments = [("before", 1), ("lock", 1), ("published", 1), ("off", 1), ("before", 2), ("lock", 2), ("reserved", 2), ("published", 2), ("off", 2)]
+        owing = [{"temp_c": 70.0, "pending": True, "owes": {"heat": 1.0}}, {"owes": {"heat": 1.0}}, {"pending": True}, {"cool": None}]
+        for when, gen, bad in [(*m, None) for m in moments] + [(*m, b) for m in moments if m[0] != "off" for b in owing]:
+            with self.subTest(when=when, gen=gen, bad=bad):
+                e = begin(when, gen, bad)
                 self.assertIs(type(e), pf.Fault if when == "off" else pf.Refuse, e)
                 self.assertEqual([x for x in self.hw.events if x[0] in ("set_manual", "set_state")], [])
                 self.assertIs(self.hw.ovr, when != "off")
