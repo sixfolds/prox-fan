@@ -199,7 +199,10 @@ for u in UNITS + SESSION_UNITS:
     os.makedirs(f"/etc/systemd/system/{u}.service.d", exist_ok=True)
     with open(f"/etc/systemd/system/{u}.service.d/fake.conf", "w") as f:
         f.write(f"[Service]\nEnvironment=PATH={ROOT}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n" + "".join(f"BindPaths={ROOT}/{a}:{b}\n" for a, b in BOUND.items()))
+with open("/etc/systemd/system/keep-loaded.service", "w") as f:  # named by a running unit, they stay loaded; else systemd forgets when they ended
+    f.write(f"[Unit]\nAfter={' '.join(u + '.service' for u in UNITS)}\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n")
 subprocess.run(["systemctl", "daemon-reload"], check=True)
+subprocess.run(["systemctl", "start", "keep-loaded.service"], check=True)
 r = sh("systemd-analyze", "verify", "--man=no", *(f"/etc/systemd/system/{u}.service" for u in UNITS))
 ok(f"the units are valid {r.stderr[-300:]}", r.returncode == 0)
 LIB = "/usr/local/lib/prox-fan"
@@ -320,7 +323,7 @@ def record():
     t0 = time.monotonic()
     rc = shutdown()
     ends = {u: int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS}
-    ok(f"shutdown: clean, the recorder last, {time.monotonic() - t0:.0f} s: {rc} {ends}", rc == 0 and max(ends, key=ends.get) == "prox-fan-record" and show("prox-fan-record", "Result") == "success" and not inhibited() and full())
+    ok(f"shutdown: clean, the recorder last, {time.monotonic() - t0:.0f} s: {rc} {ends}", rc == 0 and min(ends.values()) > 0 and max(ends, key=ends.get) == "prox-fan-record" and show("prox-fan-record", "Result") == "success" and not inhibited() and full())
     one = folders()
     ok(f"one folder {one}", len(one) == 1)
     files, notes = lines(one[0], "files"), lines(one[0], "notes")
@@ -370,7 +373,7 @@ for n in (1, 2):
     at = [int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS]
     ok("the reserve has gone with it", wait(lambda: not pf.pid_alive(rj("/run/prox-fan-watch/reserve.json")["pid"]), 5))
     ok(f"shutdown {n}: clean, the controller first, then the guard, then the watcher: {rc} {at} {[show(u, 'Result') for u in UNITS]} {inhibited()}",
-       rc == 0 and at[1] <= at[2] <= at[3] and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
+       rc == 0 and 0 < at[1] <= at[2] <= at[3] and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
 
 pf.write_json_atomic(OWNER, {"state": "held"})  # the power went while the curve ran
 pf.write_json_atomic(OPEN, {"invocation": "X"})
