@@ -2435,7 +2435,7 @@ class MonitorTest(Base):
         with mock.patch.object(pr, "duties", lambda: setattr(self.clock, "t", self.clock.t + 6) or []):
             self.assertFalse(w.may_go(t, self.clock()))  # the disk took so long that they are old
         self.run_all(3, watch)
-        with mock.patch.object(pr.os, "listdir", side_effect=OSError(5, "I/O")):
+        with mock.patch.object(pr, "duties", side_effect=OSError(5, "I/O")):
             self.assertFalse(w.may_go(t, self.clock()))  # what is owed is not known
         self.assertTrue(w.may_go(t, self.clock()))
         with mock.patch.object(pr, "attend_age", lambda: setattr(self.clock, "t", self.clock.t + 0.5) or 1.0):
