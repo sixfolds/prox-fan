@@ -1367,17 +1367,18 @@ def watcher_ready(g=None):
 
 def guard_matches(g, cfg):
     """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration; and it does not contradict itself: no guard is healthy at guard_abort_c, and none
-    calls the machine cool without the times at full speed that this is about. That is judged by the record alone, wherever a guard is asked for (448, 454, 463)."""
+    calls the machine cool without all that this means. That is judged by the record alone, wherever a guard is asked for (448, 454, 463, 465)."""
     t = g.get("temp_c")
     return (g.get("everyday", False) is cfg["heat_yields"] and (not cfg["heat_yields"] or g.get("policy") == policy(cfg))
             and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"])
-            and not (g.get("cool") is True and not timed(g)))
+            and not (g.get("cool") is True and not cool_shown(g, cfg)))
 
 
-def timed(g):
-    """The guard record `g` says since when and until when it saw full speed, in that order and before it was written."""
-    since, at, mono = g.get("full_since"), g.get("full_at"), g.get("mono")
-    return is_num(since) and is_num(at) and is_num(mono) and 0 <= since <= at <= mono
+def cool_shown(g, cfg):
+    """The guard record `g` shows what Cooling.done() asks for: RETURN_DWELL_S at full speed, in order and before it was written, and temperatures that fit."""
+    since, at, mono, rpm, t, mean = (g.get(k) for k in ("full_since", "full_at", "mono", "rpm", "temp_c", "mean_c"))
+    return (all(map(is_num, (since, at, mono, rpm, t, mean))) and 0 <= since <= at <= mono and at - since >= RETURN_DWELL_S
+            and rpm >= FULL_RPM_MIN and t < cfg["start_max_c"] and mean <= RETURN_MEAN_C)
 
 
 def whole(g):
@@ -2336,7 +2337,7 @@ def guard_for_start(cfg):
 
 def proven(g, cfg, now=None):
     """Did the guard see full speed less than rpm_timeout_s ago, in the time at full speed that its `cool` is about? Its record may be younger than that observation (463)."""
-    return timed(g) and (clock() if now is None else now) - g["full_at"] < cfg["rpm_timeout_s"]
+    return cool_shown(g, cfg) and (clock() if now is None else now) - g["full_at"] < cfg["rpm_timeout_s"]
 
 
 def guard_calm(ginv, cfg):
@@ -2347,7 +2348,7 @@ def guard_calm(ginv, cfg):
         at, judged = watcher_rests() if always else (None, None)
         g = read_guard()
         no_emergency(g, ginv)
-        return (good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
+        return (good_guard(g, ginv) and guard_matches(g, cfg) and g.get("pending") is False and g.get("cool") is True
                 and (not always or judged_since_well(judged, g)) and timely(g, at) and proven(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return False

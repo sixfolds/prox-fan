@@ -278,6 +278,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 72:** a record in which the guard calls the machine cool must give the times at full speed that this is about, wherever a guard is asked for: a warm machine hides that no more,
      and after the return is published only a null says that the guard has seen the start, not a missing word (463). The guard's word on heat and full speed counts only while its record is still
      fresh after the lookup of its process: one that grew too old meanwhile is a refusal, not worth another try (464). The smoother curve was accepted for an attended run.
+   - **Changes of review 73:** such a record must show all that the rule itself asks for: 5 minutes between its two times of full speed, the fan at full speed, the temperature under 75 C and the mean of the
+     minute at or under 78 C. Otherwise it is no record of this guard, for the boost too (465).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
