@@ -285,6 +285,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 75:** before a start or a return is published, a healthy guard must also count full speed at that moment: it sees no control, so it has nothing else to be healthy by. Otherwise
      that is a refusal, also when the machine is warm (467). The attended run was approved with the commit of review 75.
    - **Changes of review 76:** a temperature, a mean or a fan speed that the reading of the sensors would refuse makes the guard's record none of this guard; both ask the same limits (468).
+   - **Changes of review 77:** the guard also tells since when every single observation of it fitted a cool machine at full speed (`rest`), and goes on with that when it sees the start. The last look of a
+     return, before the override goes off, wants that row of observations to be the one that allowed the return; a reading that was missed or slow in between ends it (469). Records that only a damaged
+     memory or a forger could write are out of scope from here on, by the word of the reviewer.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

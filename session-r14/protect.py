@@ -1375,7 +1375,7 @@ class Monitor:
         log(json.dumps(dict(state, units={u: [d["ActiveState"], d["Result"], d["MainPID"], d["Job"]] for u, d in (j.units or {}).items() if d["ActiveState"] != "inactive" or d["Job"] not in ("", "0")},
                             owner=rj(pf.OWNER), handback_failed=os.path.exists(pf.HB_FAILED), errors={k: v.err for k, v in self.src.items() if v.err},
                             ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "gen", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
-                            grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy", "temp_c", "rpm", "mean_c", "cool", "full_since", "steady", "owes")})))
+                            grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy", "temp_c", "rpm", "mean_c", "cool", "full_since", "rest", "steady", "owes")})))
         return state
 
     def may_go(self, asked, issued, known=None):

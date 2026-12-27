@@ -2338,7 +2338,7 @@ class TestAlways(FakeTime):
     begun, sec, ends = TestEveryday.begun, TestEveryday.sec, TestEveryday.ends
 
     def guard(self, **kw):
-        TestEveryday.guard(self, **dict({"pending": False, "owes": {}, "temp_c": 50.0, "cool": is_cool(kw), "rpm": 5600, "mean_c": 50.0, "full_since": 0.0, "full_at": kw.get("mono", time.monotonic())}, **kw))
+        TestEveryday.guard(self, **dict({"pending": False, "owes": {}, "temp_c": 50.0, "cool": is_cool(kw), "rpm": 5600, "mean_c": 50.0, "full_since": 0.0, "full_at": kw.get("mono", time.monotonic()), "rest": [0.0, kw.get("mono", time.monotonic())]}, **kw))
 
     def setUp(self):
         super().setUp()
@@ -2707,7 +2707,7 @@ class TestBoost(FakeTime):
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "everyday": True,
              "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": is_cool(kw), "rpm": 5600, "mean_c": 50.0, "temp_c": 50.0, "full_since": 0.0, "healthy_since": 0.0,
-             "full_at": kw.get("mono", time.monotonic())}
+             "full_at": kw.get("mono", time.monotonic()), "rest": [0.0, kw.get("mono", time.monotonic())]}
         pf.write_json_atomic(pf.GUARD_STATUS, {k: v for k, v in dict(g, **kw).items() if v is not ...})  # `...`: not there
 
     def go(self, temp, until=3000, each=lambda t: None, fan=None, guard=lambda t: {}, returns=True):
@@ -3308,6 +3308,7 @@ class TestBoost(FakeTime):
         """Review 56, 433: a guard that has seen this start counts no rest any more, and that is no refusal. Review 72, 463: only a null says so."""
         real = pf.Controller._still_full
         for kw, rc_, offs in (({"rpm": 65535}, pf.EXIT_YIELD, 1), ({"temp_c": 0}, pf.EXIT_YIELD, 1), ({"mean_c": 0}, pf.EXIT_YIELD, 1), ({"full_at": 900.0}, pf.EXIT_YIELD, 1), ({"full_since": 1200.0}, pf.EXIT_YIELD, 1), ({"temp_c": 84.0, "cool": True}, pf.EXIT_YIELD, 1), ({"full_at": None}, pf.EXIT_YIELD, 1), ({"cool": False}, pf.EXIT_YIELD, 1), ({"temp_c": 84.0}, pf.EXIT_YIELD, 1), ({"temp_c": None}, pf.EXIT_YIELD, 1), ({"cool": False, "full_since": None}, pf.EXIT_STOPPED, 2),
+                              *[({"cool": False, "full_since": None, "rest": x}, pf.EXIT_YIELD, 1) for x in (None, ..., [0.0], [0.0, None], [0.0, 900.0], [1200.0, 1201.0], 0.0)],  # review 77, 469
                               ({"full_since": ..., "full_at": 1.0}, pf.EXIT_YIELD, 1), ({"full_since": ..., "cool": False}, pf.EXIT_YIELD, 1), ({"full_since": None}, pf.EXIT_YIELD, 1)):
             with self.subTest(kw):
                 self.tearDown()
@@ -3323,6 +3324,49 @@ class TestBoost(FakeTime):
                     rc, rec = self.go(self.heat, until=900)
                 self.assertEqual((rc, len(self.offs), len(did), os.path.exists(pf.INHIBIT)), (rc_, offs, 2, False), rec["reason"])
                 self.assertEqual(len(pf.read_json(pf.RETURNED)["returns"]), 1)  # it stays used
+
+    def test_a_break_that_the_real_guard_saw_is_not_hidden_by_the_start(self):
+        """Review 77, 469: between its word that allows the return and the last look before the override goes off, the guard misses a reading of the fan or reads it slow; by the control that it sees
+        then it is healthy again."""
+        self.addCleanup(self.__dict__.pop, "guard", None)
+        real_record, real_still = pf.record_run, pf.Controller._still_full
+        for name, first, last in (("no break", None, None), ("missed", {"side_effect": OSError("x")}, None), ("slow", {"return_value": 3000}, None), ("slow when it saw the start", None, {"return_value": 3000})):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                g, told, did = pf.Guard(dict(self.c0), self.hw, lambda why: self.fail(why)), [], []
+
+                def look(rpm=None, **kw):
+                    with mock.patch.object(self.hw, "rpm", **rpm) if rpm else contextlib.nullcontext():
+                        told[:] = [pf.guard_record(g, "GUARDINV", *g.tick())]
+                    pf.write_json_atomic(pf.GUARD_STATUS, told[0])
+                self.guard = look
+                self.hw.ovr, self.hw.temp_c, self.hw.fan = True, 50, 5600
+                for _ in range(4):
+                    self.clock.t += 1
+                    look()
+
+                def record(**kw):
+                    real_record(**kw)
+                    if kw.get("gen") == 2 and "end" in kw and "rests" not in kw and not did:  # allowed, and about to be published
+                        did.append((told[0]["healthy"], told[0]["cool"]))
+                        if first:
+                            self.clock.t += 0.05
+                            look(first)
+
+                def still(ctl):
+                    real_still(ctl)
+                    if len(did) == 1:  # published; the last one before the override goes off
+                        self.clock.t += 1.05
+                        look(last)
+                        did.append((told[0]["healthy"], told[0]["cool"], told[0]["full_since"], told[0]["emergency"]))
+                with mock.patch.object(pf, "record_run", record), mock.patch.object(pf.Controller, "_still_full", still):
+                    rc, rec = self.go(self.heat, until=900)
+                self.assertEqual(did, [(True, True), (True, False, None, None)])
+                self.assertEqual((rc, len(self.offs), len(pf.read_json(pf.RETURNED)["returns"]), os.path.exists(pf.INHIBIT)),
+                                 (pf.EXIT_YIELD, 1, 1, False) if first or last else (pf.EXIT_STOPPED, 2, 1, False), rec["reason"])
+                if first or last:
+                    self.assertIn("the rest was interrupted for the guard", rec["reason"])
 
     def test_a_guard_that_counts_no_full_speed_is_no_matter_of_heat(self):
         """Review 75, 467: healthy, the fan slow, and the first reading of a return is too warm. With full speed in the record the return only waits."""
@@ -3776,6 +3820,27 @@ class TestEverydayGuard(FakeTime):
         self.assertIsNone(self.g.emergency)
         self.run_g(1)
         self.assertIn("full speed not verified", self.g.emergency)
+
+    def test_its_rest_goes_on_until_an_observation_does_not_fit(self):
+        """Review 77, 469."""
+        for name, what, value in (("no fan speed", "rpm", OSError("x")), ("slow", "rpm", 4499), ("no override", "get_ovr", OSError("x")), ("override off", "get_ovr", False), ("warm", "temp", 75), ("no temperature", "temp", OSError("x"))):
+            with self.subTest(name):
+                self.hw.temp_c = 70
+                self.run_g(100)
+                since = self.g.rest[0]
+                self.run_g(3)
+                self.assertEqual(self.g.rest, [since, self.clock.t])
+                self.g.emergency = None
+                with mock.patch.object(self.hw, what, **({"side_effect": value} if isinstance(value, OSError) else {"return_value": value})):
+                    self.run_g(1)
+                self.assertIsNone(self.g.rest)
+                self.g.emergency = None
+                self.run_g(100)
+                self.assertGreater(self.g.rest[0], since)
+                since = self.g.rest[0]
+                self.clock.t += 5
+                self.run_g(1)
+                self.assertIsNone(self.g.rest)  # nor does it bridge a gap
 
     def test_it_says_when_the_machine_is_cool_enough(self):
         """Review 45, 382: by its own readings since full speed was verified; from anew after every control."""
