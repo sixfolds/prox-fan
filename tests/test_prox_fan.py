@@ -5839,6 +5839,17 @@ class TestGuard(Base):
         self.assertEqual((pf.load_ok(), pf.load_ok(True)), (1, 0))
         os.utime(pf.GUARD_STATUS)
         self.assertEqual(pf.load_ok(), 0)
+        with mock.patch.object(pf, "blocked", lambda: os.utime(pf.GUARD_STATUS, (0, 0))):  # nothing blocks, but meanwhile it is taken back (review 80, 473)
+            self.assertEqual((pf.load_ok(), pf.load_ok(True)), (1, 0))
+        os.utime(pf.GUARD_STATUS)
+        with mock.patch.object(pf, "blocked", lambda: put(mono=time.monotonic() - 3)):  # or it is too old by then
+            self.assertEqual(pf.load_ok(), 1)
+        put(mono=time.monotonic() - 2.7)
+        real = pf.pid_alive
+        with mock.patch.object(pf, "pid_alive", lambda pid: time.sleep(0.25) or real(pid)):
+            self.assertEqual(pf.load_ok(), 1)
+        put()
+        self.assertEqual(pf.load_ok(), 0)
         pf.set_inhibit("x")
         self.assertEqual(pf.load_ok(), 1)
         pf.remove(pf.INHIBIT)
@@ -6459,6 +6470,39 @@ class TestExperiments(Base):
                 self.assertEqual(("set_manual",) in self.hw.events[before:], not lost)
                 pf.remove(pf.HB_FAILED)
                 pf.remove(pf.OWNER)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_the_guard_is_judged_after_the_look_for_the_file_of_the_command(self):
+        """Review 80, 472."""
+        for name, change in (("withdrawn", None), ("unhealthy", {"healthy": False}), ("old", {"mono": time.monotonic() - 10}), ("nothing", {})):
+            with self.subTest(name):
+                before = len(self.hw.events)
+
+                def tell(**kw):
+                    pf.renew(pf.GUARD_STATUS, dict({"pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "invocation": "G"}, **kw))
+                tell()
+
+                def looks(what):
+                    if what == "manual" and change is None:
+                        with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                            tell()
+                    elif what == "manual":
+                        tell(**change)
+                self.hw.looks = looks
+                with mock.patch.multiple(pf, unit_invocation=lambda u: "G", other_guard=lambda c: False):
+                    rc = self.probe(require_guard=True)
+                if name != "nothing":
+                    self.assertEqual(rc, 2)
+                    self.assertIn("no longer healthy", self.result(pf.PROBE)["reason"])
+                self.assertEqual(("set_manual",) in self.hw.events[before:], name == "nothing")
+                pf.remove(pf.HB_FAILED)
+                pf.remove(pf.OWNER)
+        real = pf.pid_alive
+        tell(mono=time.monotonic() - 2.7)
+        with mock.patch.object(pf, "pid_alive", lambda pid: time.sleep(0.5) or real(pid)):  # the look for its process takes long too
+            self.assertFalse(pf.guard_fits("G", cfg()))
+        tell()
+        self.assertTrue(pf.guard_fits("G", cfg()))
 
     def test_probe_passes_without_state_1(self):
         self.assertEqual(self.probe(), 0)

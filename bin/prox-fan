@@ -2809,7 +2809,7 @@ def _experiment_pre(hw, cfg, ident):
 def guard_fits(ginv, cfg):
     """By one record, its last word: the guard `ginv` is healthy, fresh and of this configuration's mode."""
     g = healthy_guard(ginv) if ginv else None
-    return g is not None and not g.get("withdrawn") and guard_matches(g, cfg)
+    return g is not None and not g.get("withdrawn") and guard_matches(g, cfg) and 0 <= time.monotonic() - g["mono"] < FRESH_S  # after the look for its process
 
 
 def _experiment(name, out, body, hw, cfg, ident, pre=None):
@@ -2823,6 +2823,12 @@ def _experiment(name, out, body, hw, cfg, ident, pre=None):
         pre(result)
     st = {"temps": [], "state": None, "since": clock(), "name": name}
     acquired = proven = False
+
+    def admit():
+        if blocked():
+            raise ExperimentAbort("inhibit file present")
+        if cfg["require_guard"] and not guard_fits(ginv, cfg):
+            raise ExperimentAbort("prox-fan-guard is no longer healthy")
     try:
         with hw_lock(2, required=True):
             if blocked():
@@ -2837,11 +2843,8 @@ def _experiment(name, out, body, hw, cfg, ident, pre=None):
             result["handback_pending"] = True
             set_owner("held", name)
             acquired = True  # from here manual control may have been requested
-            if blocked():  # both writes may have stalled
-                raise ExperimentAbort("inhibit file present")
-            if cfg["require_guard"] and not guard_fits(ginv, cfg):
-                raise ExperimentAbort("prox-fan-guard is no longer healthy")
-            hw.set_manual()
+            admit()  # both writes may have stalled
+            hw.set_manual(admit)  # and so may the look for the file of the command (472)
             hw.set_state(2)
         st["state"], st["since"] = 2, clock()
         body(st, result)
@@ -3649,8 +3652,10 @@ def load_ok(running=False):
         ginv, cinv = unit_invocation("prox-fan-guard.service"), unit_invocation("prox-fan.service")
         if ginv is None or cinv is None:
             return 1
-        s, g = read_json(STATUS), read_guard()  # every record judged after the blocking manager calls
-        return 0 if load_records_ok(s, g, cinv, ginv, running) and not blocked() else 1
+        if blocked():
+            return 1
+        s, g = read_json(STATUS), read_guard()  # every record judged after the manager calls and the look at the disk, which may take long (473)
+        return 0 if load_records_ok(s, g, cinv, ginv, running) and (running or all(0 <= time.monotonic() - x["mono"] < FRESH_S for x in (s, g))) else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
 

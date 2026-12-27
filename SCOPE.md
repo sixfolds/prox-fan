@@ -292,6 +292,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      and nothing returns, until the next one is there (470). A record that could not be written leaves no file behind.
    - **Changes of review 79:** a guard that can neither renew its record nor take it back ends, for a record counts only while its writer lives (470); the permanent watcher then trips, which asks for full
      speed. The limit of that is accepted: a `/run` that turns read-only between the publication of a start and the next second. A record that was taken back starts no experiment and no load either (471).
+   - **Changes of review 80:** an experiment asks for the inhibit and the guard once more after the look for the file of its first command (472), and a load that is about to start looks for the inhibit before it
+     reads the records, not after, and judges their age last (473). U4 is met since this review; both points are of test commands that everyday use refuses.
    - **Found in the attended run of 2026-12-27:** the watcher and the keeper each used most of a CPU core, to look twice a second for the answer to every deadline that was ever answered in a session, one
      look at the whole folder for each. Now it is one look for all of them. In permanent use there was no such cost: there an answered deadline leaves no file.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
