@@ -1,14 +1,14 @@
 #!/usr/bin/python3
-"""Keeps on the disk what a restart would lose: every version of the records of prox-fan, its cycles, who wrote to the fan or the power limits and when, and
+"""Keeps on the disk what a restart would lose: the versions of the records of prox-fan, its cycles, when somebody wrote to the fan or the power limits, and
 readings of its own, from before the watcher starts until after it has ended. It only reads; its unit gives it no way to write to /sys or anywhere else.
 
 A folder per start in OUT:
-  files.jsonl    each new version of a file in TREES with its text; also when one was renamed or deleted
+  files.jsonl    each version of a file in TREES that was still there when it was read, with its text; also when one was renamed or deleted
   *.tail         what was appended to each .jsonl file in TREES, byte for byte
-  writes.jsonl   writes to the fan's mode, state and override and to the power limits
+  writes.jsonl   that somebody wrote to the fan's mode, state or override or to a power limit: not who or what, and several at once may be one line
   cpu.jsonl, fan.jsonl   readings every 2 s, apart, for a driver that hangs may hold up only its own
   facts.jsonl    the machine, the programs and the units: at the start, two minutes later, at the end
-  notes.jsonl    everything that is missing from the above
+  notes.jsonl    what is missing from the above, as far as it is known; the watcher's reserve and when it ended; at the very end what was lost, if all else is on the disk
 "at" is the monotonic clock of the machine, as in the records themselves."""
 import ctypes
 import glob
@@ -27,11 +27,12 @@ import sys
 import threading
 import time
 
-OUT = os.environ.get("STATE_DIRECTORY", "/var/lib/prox-fan-record")
+OUT = os.environ.get("STATE_DIRECTORY", "/var/lib/fan-boot-record")
 TREES = ("/run/prox-fan", "/run/prox-fan-watch", "/run/s14", "/var/lib/prox-fan")
-UNITS = [f"prox-fan{u}.service" for u in ("-record", "-watch", "-guard", "", "-boot")]
-PROGRAMS = ("/usr/local/sbin/fan", "/usr/local/sbin/prox-fan", "/usr/local/lib/prox-fan/**", "/usr/local/lib/prox-fan-record/*", "/etc/systemd/system/prox-fan*", "/etc/prox-fan.json")
-MODIFY, CLOSED, MOVED_FROM, MOVED_TO, CREATE, DELETE, OVERFLOW, IGNORED, ISDIR = 0x2, 0x8, 0x40, 0x80, 0x100, 0x200, 0x4000, 0x8000, 0x40000000
+UNITS = ["fan-boot-record.service", *(f"prox-fan{u}.service" for u in ("-watch", "-guard", "", "-boot"))]
+NEEDED = ("/pwm1_enable", "/cur_state", "/FanCtrlOvrd/current_value", "/intel-rapl:0/constraint_0_power_limit_uw", "/intel-rapl:0/constraint_1_power_limit_uw")
+PROGRAMS = ("/usr/local/sbin/fan", "/usr/local/sbin/prox-fan", "/usr/local/lib/prox-fan/**", "/usr/local/lib/fan-boot-record/*", "/etc/systemd/system/prox-fan*", "/etc/systemd/system/fan-boot-record.service", "/etc/prox-fan.json")
+MODIFY, ATTRIB, CLOSED, MOVED_FROM, MOVED_TO, CREATE, DELETE, OVERFLOW, IGNORED, ISDIR = 0x2, 0x4, 0x8, 0x40, 0x80, 0x100, 0x200, 0x4000, 0x8000, 0x40000000
 MIN_FREE, LARGE, EVERY_S = 2_000_000_000, 1 << 20, 2
 clock = time.monotonic
 stop = threading.Event()
@@ -54,7 +55,7 @@ class Keeper(threading.Thread):
 
     def __init__(self, folder):
         super().__init__(daemon=True)
-        self.folder, self.q, self.files, self.full = folder, queue.SimpleQueue(), {}, False
+        self.folder, self.q, self.files, self.full, self.lost, self.whole = folder, queue.SimpleQueue(), {}, False, 0, False
 
     def line(self, name, **kw):
         self.q.put((name + ".jsonl", (json.dumps(dict({"at": clock(), "wall": time.time()}, **kw)) + "\n").encode()))
@@ -69,31 +70,42 @@ class Keeper(threading.Thread):
             self.full = full
             print("the disk is nearly full: nothing is kept" if full else "there is room again", flush=True)
         if full:
+            self.lost += len(batch)
             return
         new = False
         for name, data in batch:
             if name not in self.files:
-                self.files[name], new = open(f"{self.folder}/{name}", "ab"), True
-            self.files[name].write(data)
+                self.files[name], new = open(f"{self.folder}/{name}", "ab", buffering=0), True
+            if isinstance(data, bytes):
+                while data:
+                    data = data[self.files[name].write(data):]
+            else:  # a large file that was open already
+                with data:
+                    shutil.copyfileobj(data, self.files[name], 1 << 20)
         for name in {n for n, _ in batch}:
-            self.files[name].flush()
             os.fsync(self.files[name].fileno())
         if new:
             sync_folder(self.folder)
 
     def run(self):
+        """Any entry that is not surely on the disk counts as lost for good; `whole` only if there was none and the last line says so on the disk."""
         last = False
         while not last:
             batch = [self.q.get()]
             while not self.q.empty():
                 batch.append(self.q.get())
             last = None in batch
+            batch = [b for b in batch if b]
             try:
-                self.write([b for b in batch if b])
-            except OSError as e:
+                self.write(batch)
+                if last:
+                    self.write([("notes.jsonl", (json.dumps({"at": clock(), "wall": time.time(), "end": True, "lost": self.lost}) + "\n").encode())])
+            except Exception as e:
+                self.lost += max(1, len(batch))
                 print(f"{len(batch)} entries are not kept, or not surely: {e!r}", flush=True)
             if not last:
                 stop.wait(1)
+        self.whole = self.lost == 0
 
 
 def sync_folder(path):
@@ -113,7 +125,7 @@ class Watch:
     """inotify on TREES and on the commands. Several writes of one file at once may be one line."""
 
     def __init__(self, keep):
-        self.keep, self.libc, self.names, self.last, self.tails = keep, ctypes.CDLL(None, use_errno=True), {}, {}, {}
+        self.keep, self.libc, self.names, self.last, self.tails, self.reserves = keep, ctypes.CDLL(None, use_errno=True), {}, {}, {}, {}
         self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "no inotify")
@@ -127,16 +139,28 @@ class Watch:
     def look(self):
         """Watches what has appeared since."""
         known = set(self.names.values())
+        if "/run" not in known:  # for the first record in a folder that is made there
+            self.add("/run", CREATE | MOVED_TO)
         for d in TREES:
             if d not in known and os.path.isdir(d):
                 self.tree(d)
         for f in commands():
             if f not in known and os.path.exists(f):
-                self.keep.line("writes", file=f, watched=self.add(f, MODIFY))
+                if not self.add(f, MODIFY):
+                    self.keep.lack(f"writes to {f} are not seen")
+                    continue
+                st = os.stat(f)
+                self.keep.line("writes", file=f, watched=True, dev=st.st_dev, ino=st.st_ino)
+
+    def needed(self):
+        """By now each of these should be watched."""
+        for end in NEEDED:
+            if not any(p.endswith(end) for p in self.names.values()):
+                self.keep.lack(f"no {end} is watched")
 
     def tree(self, d):
-        """Watched first, read after: a file that comes meanwhile is there twice, never missing."""
-        if not self.add(d, CLOSED | MOVED_FROM | MOVED_TO | CREATE | DELETE):
+        """Watched first, read after: a file that comes meanwhile may be there twice."""
+        if not self.add(d, CLOSED | ATTRIB | MOVED_FROM | MOVED_TO | CREATE | DELETE):
             return self.keep.lack(f"{d} is not watched")
         try:
             found = sorted(os.listdir(d))
@@ -151,26 +175,56 @@ class Watch:
             return
         rec = {"file": path, "what": what}
         try:
-            st = os.stat(path)
-            if not stat.S_ISREG(st.st_mode):
+            if not stat.S_ISREG(os.stat(path).st_mode):
                 return
             if path.endswith(".jsonl"):
                 self.tails.setdefault(path, None)
                 return
-            rec["changed"] = st.st_mtime
-            if st.st_size > LARGE:
+            f = open(path, "rb")
+            st = os.fstat(f.fileno())  # of what is read, not of what is there by then
+            rec["changed"] = st.st_mtime  # 0: its writer took it back
+            if st.st_size > LARGE and what == "there":  # later ones are the rotated cycles, which are in the tail
                 rec["size"] = st.st_size
-                if what == "there":  # later ones are the rotated cycles, which are in the tail
-                    shutil.copy2(path, f"{self.keep.folder}/{path.strip('/').replace('/', '-')}")
+                self.keep.q.put((path.strip("/").replace("/", "-"), f))
             else:
-                text = rd(path)
-                rec.update({"same": True} if self.last.get(path) == text else {"text": text})
-                self.last[path] = text
+                with f:
+                    if st.st_size > LARGE:
+                        rec["size"] = st.st_size
+                    else:
+                        text = f.read().decode(errors="replace").strip()
+                        rec.update({"same": True} if self.last.get(path) == text else {"text": text})
+                        self.last[path] = text
+                        if path.endswith("/reserve.json"):
+                            self.reserve(text)
         except FileNotFoundError:
             rec["gone"] = True  # before it could be read
         except OSError as e:
             rec["error"] = repr(e)
         self.keep.line("files", **rec)
+
+    def reserve(self, text):
+        """The watcher's reserve outlives the end of its unit: its own end is looked for."""
+        try:
+            pid = json.loads(text)["pid"]
+            if pid not in self.reserves:
+                self.reserves[pid] = os.pidfd_open(pid)
+                self.keep.line("notes", reserve=pid, started=rd(f"/proc/{pid}/stat").rpartition(")")[2].split()[19])
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+            self.keep.line("notes", reserve=text, error=repr(e))
+
+    def ended(self, most=0):
+        """Each reserve that has ended, once; waits up to `most` s for the others."""
+        end = clock() + most
+        while True:
+            for pid, fd in list(self.reserves.items()):
+                if fd is not None and select.select([fd], [], [], 0)[0]:
+                    os.close(fd)
+                    self.reserves[pid] = None
+                    self.keep.line("notes", reserve=pid, ended=True)
+            left = [pid for pid, fd in self.reserves.items() if fd is not None]
+            if not left or clock() >= end:
+                return left
+            time.sleep(0.1)
 
     def events(self):
         while True:
@@ -192,8 +246,14 @@ class Watch:
         path = self.names.get(wd)
         if path is None:
             return
+        if path == "/run":
+            if f"/run/{name}" in TREES and f"/run/{name}" not in self.names.values():
+                self.tree(f"/run/{name}")
+            return
         if mask & IGNORED:  # it is gone; look() finds the next one of the same name
             del self.names[wd]
+            if not path.startswith(TREES):
+                self.keep.lack(f"{path} is gone, or another one: writes in between are not seen")
         elif mask & MODIFY:
             self.keep.line("writes", file=path)
         elif mask & ISDIR:
@@ -204,7 +264,7 @@ class Watch:
                 self.last.pop(f"{path}/{name}", None)
                 self.keep.line("files", file=f"{path}/{name}", what="deleted" if mask & DELETE else "renamed")
         elif name:
-            self.file(f"{path}/{name}", "written" if mask & CLOSED else "came")
+            self.file(f"{path}/{name}", "written" if mask & CLOSED else "touched" if mask & ATTRIB else "came")
 
     def appended(self):
         """What was added to the .jsonl files; a rotated one is read to its end first."""
@@ -230,7 +290,7 @@ def hwmon(name, item):
 
 def cpu():
     label = next((f for f in glob.glob(hwmon("coretemp", "temp*_label")) if attempt(lambda: rd(f)) == "Package id 0"), "/no package_label")
-    throttle = {w: attempt(lambda: max([int(rd(f)) for f in glob.glob(f"/sys/devices/system/cpu/cpu[0-9]*/thermal_throttle/{w}_throttle_total_time_ms")])) for w in ("core", "package")}
+    throttle = {f.split("/")[5] + " " + f.rsplit("/", 1)[1].split("_")[0]: attempt(lambda: int(rd(f))) for f in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/thermal_throttle/*_throttle_total_time_ms")}
     return {"temp_c": attempt(lambda: int(rd(label[:-5] + "input")) / 1000), "energy_uj": attempt(lambda: int(rd("/sys/class/powercap/intel-rapl:0/energy_uj"))), "throttled_ms": throttle,
             "limits_uw": {f[len("/sys/class/powercap/"):]: attempt(lambda: int(rd(f))) for f in sorted(glob.glob("/sys/class/powercap/intel-rapl*/constraint_*_power_limit_uw"))},
             "guests": sorted(os.path.basename(f)[:-4] for f in glob.glob("/run/qemu-server/[0-9]*.pid") if f.count(".") == 1 and os.path.exists("/proc/" + attempt(lambda: rd(f))))}
@@ -250,11 +310,12 @@ def readings(keep, name, read):
         stop.wait(max(0.1, began + EVERY_S - clock()))
 
 
-def facts(keep, when):
-    def out(*argv):
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL)
-        return (r.stdout + r.stderr).strip()
+def out(*argv):
+    r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=5, stdin=subprocess.DEVNULL)
+    return (r.stdout + r.stderr).strip()
 
+
+def facts(keep, when):
     def digest(path):
         with open(path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
@@ -288,24 +349,32 @@ def main():
         if not stop.wait(120):
             facts(keep, "after two minutes")
     threading.Thread(target=twice, daemon=True).start()
-    ready, looked = select.poll(), 0
+    ready, looked, began, checked = select.poll(), 0, clock(), False
     ready.register(watch.fd, select.POLLIN)
-    while not stop.is_set():
+    while not stop.is_set() and keep.is_alive():
         ready.poll(200)
         watch.events()
         watch.appended()
         if clock() - looked >= 1:
             looked = clock()
             watch.look()
+            watch.ended()
+        if not checked and clock() - began >= 120:
+            checked = True
+            watch.needed()
+    stop.set()
     facts(keep, "end")
+    running = attempt(lambda: out("systemctl", "show", "-p", "ActiveState", "--value", "prox-fan-watch.service"))
+    for pid in watch.ended(5 if running in ("inactive", "failed") else 0):  # with its watcher it goes on when only this one is stopped
+        keep.line("notes", reserve=pid, ended=False, watcher=running)
     watch.look()
     watch.events()
     watch.appended()
-    keep.line("notes", end=True)
+    watch.needed()
     keep.q.put(None)
     keep.join(20)
-    print("all is on the disk" if not keep.is_alive() else "the disk does not answer: the end may be missing", flush=True)
-    return 0 if not keep.is_alive() else 1
+    print("all is on the disk" if keep.whole else f"NOT all is on the disk: {keep.lost} entries lost" + (", and it does not answer" if keep.is_alive() else ""), flush=True)
+    return 0 if keep.whole else 1
 
 
 if __name__ == "__main__":

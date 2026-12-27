@@ -1,10 +1,11 @@
 # For the restarts of the qualification, and as long after them as the records are wanted; the fan software neither needs it nor waits for its success.
+# Its name does not begin with prox-fan: `fan` changes no setting while a unit of that name runs.
 # As root, from the folder of the package:
-#   install -D -m0644 boot/record.py /usr/local/lib/prox-fan-record/record.py
-#   install -m0644 boot/prox-fan-record.service /etc/systemd/system/
+#   install -D -m0644 boot/record.py /usr/local/lib/fan-boot-record/record.py
+#   install -m0644 boot/fan-boot-record.service /etc/systemd/system/
 #   systemctl daemon-reload
-#   systemctl enable --now prox-fan-record.service
-# Away again: systemctl disable --now prox-fan-record.service, then these two files. The records stay in /var/lib/prox-fan-record.
+#   systemctl enable --now fan-boot-record.service
+# Away again: systemctl disable --now fan-boot-record.service, then these two files. The records stay in /var/lib/fan-boot-record.
 [Unit]
 Description=prox-fan: keeps the records of this boot on the disk (only reads)
 # Up before them, and at a shutdown down after them.
@@ -12,11 +13,12 @@ Before=prox-fan-watch.service prox-fan-guard.service prox-fan.service prox-fan-b
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/python3 -B /usr/local/lib/prox-fan-record/record.py
-StateDirectory=prox-fan-record
+ExecStart=/usr/bin/python3 -B /usr/local/lib/fan-boot-record/record.py
+StateDirectory=fan-boot-record
 StateDirectoryMode=0700
 # At a boot the watcher waits for this one, so not for long.
 TimeoutStartSec=10
+TimeoutStartFailureMode=kill
 TimeoutStopSec=40
 Restart=on-failure
 RestartSec=2
@@ -24,10 +26,14 @@ RestartSec=2
 ProtectSystem=strict
 ProtectKernelTunables=yes
 ProtectHome=yes
-PrivateNetwork=yes
+# Not PrivateNetwork=: that has a /sys of its own, in which the writes to the fan would not be seen.
+RestrictAddressFamilies=AF_UNIX
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 MemoryMax=300M
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 OOMScoreAdjust=500
 
 [Install]

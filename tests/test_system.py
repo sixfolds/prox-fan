@@ -34,7 +34,7 @@ import fixture  # noqa: E402
 
 SESSION = sys.argv[1:] == ["session"]
 RECORD = sys.argv[1:] == ["record"]
-UNITS = ("prox-fan-boot", "prox-fan", "prox-fan-guard", "prox-fan-watch") + (("prox-fan-record",) if RECORD else ())
+UNITS = ("prox-fan-boot", "prox-fan", "prox-fan-guard", "prox-fan-watch") + (("fan-boot-record",) if RECORD else ())
 SESSION_UNITS = ("s14-watch", "s14-keeper") if SESSION else ()
 BOUND = {"sys/class": "/sys/class", "sys/module": "/sys/module", "sys/devices/system/cpu": "/sys/devices/system/cpu", "dev/cpu": "/dev/cpu", "boot_id": "/proc/sys/kernel/random/boot_id"}
 if SESSION:
@@ -82,7 +82,10 @@ def sh(*a, **k):
 
 
 def show(unit, prop):
-    return sh("systemctl", "show", "-p", prop, "--value", unit).stdout.strip()
+    r = sh("systemctl", "show", "-p", prop, "--value", unit)
+    if r.returncode != 0 or prop == "ActiveState" and not r.stdout.strip():  # no answer is not "not running"
+        raise RuntimeError(f"systemd says nothing of {unit}: {r.stderr}")
+    return r.stdout.strip()
 
 
 def active(unit):
@@ -107,7 +110,8 @@ def rj(path):
 
 
 def inhibited():
-    return "\n".join(open(f).read() for f in sorted(glob.glob(INHIBIT + "*")))
+    """The reasons; one without any inhibits too."""
+    return "\n".join(open(f).read().strip() or f"{f} is empty" for f in sorted(glob.glob(INHIBIT + "*")))
 
 
 def ok(what, cond):
@@ -131,6 +135,14 @@ sys.excepthook = crash
 curve = lambda: rj("/run/prox-fan/status.json").get("mode") == "curve" and rj("/run/prox-fan/status.json").get("valid") is True and active("prox-fan")
 full = lambda: get(OVR) == "Enabled" and int(get(FAN)) >= 4500
 gone = lambda: all(show(u, "ActiveState") in ("inactive", "failed") for u in UNITS)
+started = lambda: show("prox-fan", "InvocationID")  # of the last start of the controller, tried ones too
+FIRST = ""  # the same before this boot
+
+
+def no_start(most, since=None):
+    """The controller was not even tried, from the boot (or `since`) until `most` s from now."""
+    since = FIRST if since is None else since
+    return not wait(lambda: started() != since, most) and started() == since
 
 
 def shutdown():
@@ -143,14 +155,14 @@ def shutdown():
 
 def power_on(ovr="Enabled", meanwhile=lambda: None):
     """The next boot: /run is empty, the BIOS setting is `ovr`, the two enabled units start. `meanwhile`: what happened to the machine while it was off."""
-    before = inhibited()
+    global FIRST
+    before = set(glob.glob(INHIBIT + "*"))
     for u in UNITS:
         sh("systemctl", "kill", "--signal=KILL", u + ".service")
     sh("systemctl", "stop", "--no-block", *(u + ".service" for u in UNITS))  # else the watcher comes back by itself
     ok("all units are gone", wait(gone, 200))
-    if not before:
-        for f in glob.glob(INHIBIT + "*"):  # what their stop hooks left: without power there are none
-            os.remove(f)
+    for f in set(glob.glob(INHIBIT + "*")) - before:  # what their stop hooks left: without power there are none
+        os.remove(f)
     sh("systemctl", "reset-failed")
     for d in ("/run/prox-fan", "/run/prox-fan-watch"):
         shutil.rmtree(d, ignore_errors=True)
@@ -160,7 +172,8 @@ def power_on(ovr="Enabled", meanwhile=lambda: None):
     for i, w in ((0, 65), (1, 175)):
         swap(os.path.relpath(fixture.limit_file(ROOT, i), ROOT), w * fixture.W)
     time.sleep(2)
-    sh("systemctl", "start", "--no-block", *(["prox-fan-record.service"] if RECORD else []), "prox-fan-watch.service", "prox-fan-boot.service")
+    FIRST = started()
+    sh("systemctl", "start", "--no-block", *(["fan-boot-record.service"] if RECORD else []), "prox-fan-watch.service", "prox-fan-boot.service")
 
 
 def clear():
@@ -189,7 +202,7 @@ part = text[text.index("# Recovery helper and units first."):text.index("# Verif
 units = next(line for line in text.splitlines() if line.startswith("UNITS="))
 subprocess.run(["bash", "-euc", f"die() {{ echo \"$*\" >&2; exit 1; }}\n{units}\n{part}"], cwd=REPO, check=True)
 if RECORD:  # by the lines at the top of its unit
-    with open(REPO + "/boot/prox-fan-record.service") as f:
+    with open(REPO + "/boot/fan-boot-record.service") as f:
         subprocess.run(["bash", "-euc", "\n".join(line[4:] for line in f if line.startswith("#   install "))], cwd=REPO, check=True)
 os.makedirs(ROOT + "/bin")
 with open(ROOT + "/bin/systemctl", "w") as f:
@@ -310,28 +323,46 @@ def record():
     """Two boots with the recorder, a shutdown, and its loss in the middle."""
     sys.path.insert(0, REPO + "/boot")
     import record as rec
-    out = "/var/lib/prox-fan-record"
+    out, unit = "/var/lib/fan-boot-record", "fan-boot-record"
     folders = lambda: sorted(glob.glob(out + "/*"))
     lines = lambda folder, name: [json.loads(x) for x in open(f"{folder}/{name}.jsonl")] if os.path.exists(f"{folder}/{name}.jsonl") else []
     power_on()
-    ok("the curve runs by itself with the recorder there", wait(curve, 150) and active("prox-fan-record"))
-    ok("the recorder was ready before the watcher began", 0 < int(show("prox-fan-record", "ActiveEnterTimestampMonotonic")) <= int(show("prox-fan-watch", "InactiveExitTimestampMonotonic")))
-    pid = show("prox-fan-record", "MainPID")
-    tries = [sh("nsenter", "-t", pid, "-m", "sh", "-c", f"echo madvise > {f}").returncode for f in ("/sys/kernel/mm/transparent_hugepage/enabled", pf.OWNER, "/etc/prox-fan.json")]  # the stand-ins for the fan and the limits are bound to be written; on the machine they are in /sys itself
-    ok(f"in its place nobody can write to /sys, the records or the settings, outside of it to /sys {tries}", all(tries) and sh("sh", "-c", "echo madvise > /sys/kernel/mm/transparent_hugepage/enabled").returncode == 0)
+    ok("the curve runs by itself with the recorder there", wait(curve, 150) and active(unit))
+    ok("the recorder was ready before the watcher began", 0 < int(show(unit, "ActiveEnterTimestampMonotonic")) <= int(show("prox-fan-watch", "InactiveExitTimestampMonotonic")))
+    real = "/sys/kernel/mm/transparent_hugepage/enabled"  # the stand-ins for the fan and the limits are bound to be written; on the machine they are in /sys itself
+    look = """
+import os, sys
+for f in sys.argv[1:]:
+    try:
+        os.close(os.open(f, os.O_WRONLY))
+        print("open")
+    except OSError as e:
+        print(e.errno)
+st = os.stat(sys.argv[1])
+print(st.st_dev, st.st_ino)
+"""
+    args = ("python3", "-c", look, real, pf.OWNER, "/etc/prox-fan.json", folders()[0] + "/files.jsonl")
+    inside, outside = sh("nsenter", "-t", show(unit, "MainPID"), "-m", *args).stdout.splitlines(), sh(*args).stdout.splitlines()
+    ok(f"where it runs /sys, the records and the settings are read-only, its own folder is not, and /sys is the same one {inside} {outside}", inside[:4] == ["30", "30", "30", "open"] and outside[:4] == ["open"] * 4 and inside[4] == outside[4])
     time.sleep(15)
+    reserve = rj("/run/prox-fan-watch/reserve.json")["pid"]
     t0 = time.monotonic()
     rc = shutdown()
     ends = {u: int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS}
-    ok(f"shutdown: clean, the recorder last, {time.monotonic() - t0:.0f} s: {rc} {ends}", rc == 0 and min(ends.values()) > 0 and max(ends, key=ends.get) == "prox-fan-record" and show("prox-fan-record", "Result") == "success" and not inhibited() and full())
+    ok(f"shutdown: clean, the recorder last, {time.monotonic() - t0:.0f} s: {rc} {ends}", rc == 0 and min(ends.values()) > 0 and t0 * 1e6 < ends["prox-fan"] and max(ends, key=ends.get) == unit and show(unit, "Result") == "success" and not inhibited() and full())
     one = folders()
     ok(f"one folder {one}", len(one) == 1)
     files, notes = lines(one[0], "files"), lines(one[0], "notes")
-    ok(f"nothing is missing, and it ended whole {notes}", [n for n in notes if "lack" in n] == [] and notes[-1].get("end") is True)
+    ok(f"nothing is missing, and it ended whole {notes}", [n for n in notes if "lack" in n] == [] and notes[-1].get("end") is True and notes[-1]["lost"] == 0)
+    ok("the end of the reserve too", [n["ended"] for n in notes if n.get("reserve") == reserve and "ended" in n] == [True] and not pf.pid_alive(reserve))
     seen, bad = {}, []
     for f in files:
         if "text" in f:
             seen[f["file"]] = f["text"]
+    gone_by = {f["file"] for f in files if f["what"] == "deleted"}
+    ended = json.loads(seen.get("/run/prox-fan/everyday-run.json", "{}"))
+    ok(f"the records of the handback: the run and its end, its open run taken away, the guard's word, the watcher's {ended.get('end')} {sorted(seen)}",
+       ended.get("end") == 0 and ended.get("confirmed") is not None and OPEN in seen and OPEN in gone_by and "/run/prox-fan/guard-disarm-ack" in seen and "/run/prox-fan-watch/watch.retired" in seen)
     for tree in rec.TREES:
         for d, _, names in os.walk(tree):
             bad += [f"{d}/{n}" for n in names if not n.endswith((".jsonl", ".tmp", ".new")) and os.path.getsize(f"{d}/{n}") < rec.LARGE and seen.get(f"{d}/{n}") != rec.rd(f"{d}/{n}")]
@@ -343,19 +374,53 @@ def record():
     duties = {f["file"] for f in files if "/duty/" in f["file"] and "text" in f}
     ok(f"duties that are long answered and deleted {duties}", duties and any(not os.path.exists(f) for f in duties))
     wrote = {os.path.basename(f["file"]) for f in lines(one[0], "writes") if "watched" not in f}
-    ok(f"the writes to the fan {wrote}", {"pwm1_enable", "cur_state"} <= wrote)
+    ok(f"the writes to the fan {wrote}", {"pwm1_enable", "cur_state", "current_value"} <= wrote)
     cpu, fan = lines(one[0], "cpu"), lines(one[0], "fan")
-    ok(f"its own readings until the end {cpu[-1:]} {fan[-1:]}", len(cpu) > 15 and len(fan) > 15 and isinstance(cpu[-1]["temp_c"], float) and fan[-1]["rpm"] > 1000 and fan[-1]["override"] == "Enabled" and fan[-1]["at"] * 1e6 > ends["prox-fan-watch"] - 4e6)
+    ok(f"its own readings until the end {cpu[-1:]} {fan[-1:]}", len(cpu) > 15 and len(fan) > 15 and isinstance(cpu[-1]["temp_c"], float) and fan[-1]["rpm"] >= 4500 and fan[-1]["override"] == "Enabled" and min(cpu[-1]["at"], fan[-1]["at"]) * 1e6 > ends["prox-fan-watch"] - 4e6)
     facts = lines(one[0], "facts")
     ok(f"the machine at the start and at the end {[f['when'] for f in facts]}", [facts[0]["when"], facts[-1]["when"]] == ["start", "end"] and "/usr/local/sbin/prox-fan" in facts[0]["programs"] and facts[0]["files"]["/proc/sys/kernel/random/boot_id"] == get("boot_id"))
     power_on()
     ok("the next boot: a folder of its own, the first one stays", wait(curve, 150) and len(folders()) == 2 and folders()[0] == one[0])
-    sh("systemctl", "kill", "--signal=KILL", "prox-fan-record.service")
-    ok("its loss does not touch the curve, and it is back", wait(lambda: len(folders()) == 3 and active("prox-fan-record"), 20) and not wait(lambda: not curve(), 10) and not inhibited())
-    keep, rec.MIN_FREE = rec.Keeper(tempfile.mkdtemp()), 1 << 62
+    same = started()
+    sh("systemctl", "kill", "--signal=KILL", unit + ".service")
+    ok("its loss does not touch the curve, and it is back", not wait(lambda: not curve(), 15) and started() == same and len(folders()) == 3 and active(unit) and not inhibited())
+    ok("a clean end of the curve while it goes on", sh("fan", "off").returncode == 0 and active(unit))
+    ok("and `fan` changes its settings beside it", all(sh("fan", "always", x).returncode == 0 for x in ("off", "on")))
+    ok("the shutdown after that is clean", shutdown() == 0 and not inhibited() and full())
+
+    # the parts of it that no such boot shows
+    d, folder = tempfile.mkdtemp(), tempfile.mkdtemp()
+    rec.TREES, keep = (d,), rec.Keeper(folder)
+    watch, f, line = rec.Watch(keep), d + "/x.jsonl", d + "/guard.json"
+    for path, text in ((f, "1\n"), (line, "healthy")):
+        with open(path, "w") as h:
+            h.write(text)
+    watch.look()
+    watch.appended()
+    with open(f, "a") as h:  # added after the last look, then rotated, and the new one is written at once
+        h.write("2\n")
+        h.flush()
+        os.replace(f, f + ".1")
+    with open(f, "w") as h:
+        h.write("3\n")
+    os.utime(line, (0, 0))
+    watch.events()
+    watch.appended()
+    keep.start()
+    keep.q.put(None)
+    keep.join(10)
+    with open(f"{folder}/{f.strip('/').replace('/', '-')}.tail") as h:
+        ok("nothing is missing over a rotation", h.read() == "1\n2\n3\n" and keep.whole)
+    ok("a record that its writer took back is one", any(x["file"] == line and x["changed"] == 0 and x["what"] == "touched" for x in lines(folder, "files")))
+    free, rec.MIN_FREE = rec.MIN_FREE, 1 << 62
+    keep = rec.Keeper(tempfile.mkdtemp())
     keep.write([("x.jsonl", b"x")])
     ok("a disk that is nearly full gets nothing more", keep.full and not os.listdir(keep.folder))
-    ok("and the shutdown after that is clean", shutdown() == 0 and not inhibited() and full())
+    rec.MIN_FREE = free
+    keep.start()
+    keep.q.put(None)
+    keep.join(10)
+    ok("and that counts to the end, with room again", not keep.is_alive() and not keep.whole and lines(keep.folder, "notes")[-1]["lost"] == 1)
 
 
 if RECORD:
@@ -369,11 +434,11 @@ for n in (1, 2):
     ok("and holds", not wait(lambda: not curve(), 25))
     ok("the watcher has its reserve", rj("/run/prox-fan-watch/watch.hb").get("reserve") is True and pf.pid_alive(rj("/run/prox-fan-watch/reserve.json")["pid"]))
     ok("fan says so", "Watcher      on" in sh("fan").stdout)
-    rc = shutdown()
-    at = [int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS]
+    began, rc = time.monotonic() * 1e6, shutdown()
+    at, finished = [int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS], time.monotonic() * 1e6
     ok("the reserve has gone with it", wait(lambda: not pf.pid_alive(rj("/run/prox-fan-watch/reserve.json")["pid"]), 5))
     ok(f"shutdown {n}: clean, the controller first, then the guard, then the watcher: {rc} {at} {[show(u, 'Result') for u in UNITS]} {inhibited()}",
-       rc == 0 and 0 < at[1] <= at[2] <= at[3] and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
+       rc == 0 and began < at[1] < at[2] < at[3] < finished and not inhibited() and not os.path.exists(OPEN) and full() and rj(OWNER)["state"] == "released" and all(show(u, "Result") == "success" for u in UNITS[1:]))
 
 pf.write_json_atomic(OWNER, {"state": "held"})  # the power went while the curve ran
 pf.write_json_atomic(OPEN, {"invocation": "X"})
@@ -387,7 +452,7 @@ for rel, mode in ((ENABLE, 0o200), (STATE, 0o644), (PARAM, 0o444)):  # and on th
 power_on("Disabled")
 ok("after an abrupt end: the BIOS has the fan again although the driver hangs", wait(lambda: get(OVR) == "Enabled", 20) and wait(lambda: active("prox-fan-watch"), 60) and wait(full, 30))
 ok("reviewed first", "manual control was never released" in inhibited() and "no confirmed end" in inhibited())
-ok("no curve, full speed, stock power", not wait(curve, 40) and not active("prox-fan-boot") and not active("prox-fan") and active("prox-fan-watch") and full() and fixture.limits(ROOT) == [65, 175])
+ok("no start, full speed, stock power", no_start(40) and not active("prox-fan-boot") and not active("prox-fan") and active("prox-fan-watch") and full() and fixture.limits(ROOT) == [65, 175])
 for rel in (ENABLE, STATE, PARAM):
     os.rename(f"{ROOT}/{rel}.real", f"{ROOT}/{rel}")
 jammed.clear()
@@ -404,11 +469,18 @@ ok("`fan on` refuses", sh("fan", "on").returncode == 1)
 clear()
 
 
-def refused(what):
+def refused(what, why):
+    was = show("prox-fan-boot", "InvocationID")
     power_on()
-    ok(f"{what}: the start at boot gives up", wait(lambda: show("prox-fan-boot", "ActiveState") == "failed", 90))
-    ok("at full speed, without control, watched", full() and not active("prox-fan") and active("prox-fan-watch") and rj(OWNER)["state"] == "released")
+    ok(f"{what}: the start at boot gives up", wait(lambda: show("prox-fan-boot", "ActiveState") == "failed" and show("prox-fan-boot", "InvocationID") != was, 90))
+    ok(f"for that reason: {why}", why in said())
+    ok("at full speed, no start of the controller, watched", full() and no_start(5) and active("prox-fan-watch") and rj(OWNER)["state"] == "released")
     clear()
+
+
+def said():
+    """By the start at boot, this one only."""
+    return sh("journalctl", "--no-pager", "-o", "cat", "_SYSTEMD_INVOCATION_ID=" + show("prox-fan-boot", "InvocationID")).stdout
 
 
 TEMP, AUTH, RUN_REC = "sys/class/hwmon/hwmon0/temp1_input", "/run/prox-fan/resume-auth", "/run/prox-fan/everyday-run.json"
@@ -430,23 +502,24 @@ ok("cool again: its next try starts the curve", wait(curve, 150) and not inhibit
 ok("which stops cleanly", shutdown() == 0 and full() and not inhibited() and not os.path.exists(OPEN))
 
 swap("sys/class/hwmon/hwmon0/temp1_input", "80000")
+was = show("prox-fan-boot", "InvocationID")
 power_on()
-said = lambda: sh("journalctl", "--no-pager", "-o", "cat", "-n", "40", "-u", "prox-fan-boot").stdout.rpartition("Starting ")[2]
-ok("too warm at boot: it waits", wait(lambda: "not yet" in said(), 150) and not curve())
+ok("too warm at boot: this start waits", wait(lambda: show("prox-fan-boot", "InvocationID") not in ("", was) and "not yet" in said(), 150) and active("prox-fan-boot") and not curve())
+last = started()
 r = sh("fan", "off")
 ok(f"`fan off` ends that as well: {r.stdout} {r.stderr}", r.returncode == 0 and show("prox-fan-boot", "ActiveState") in ("inactive", "failed"))
 swap("sys/class/hwmon/hwmon0/temp1_input", "50000")
-ok("and nothing starts any more", not wait(curve, 70) and full() and not inhibited())
+ok("and nothing starts any more", no_start(70, last) and full() and not inhibited())
 
 swap("sys/class/dmi/id/bios_version", "2.0")
-refused("another BIOS")
+refused("another BIOS", "calibration.json is not a passing calibration")
 swap("sys/class/dmi/id/bios_version", "1.0")
 swap("sys/module/dell_smm_hwmon/srcversion", "OTHER")
-refused("another driver")
+refused("another driver", "srcversion OTHER is not the qualified")
 swap("sys/module/dell_smm_hwmon/srcversion", ident["srcversion"])
 os.chmod(f"{ROOT}/{ENABLE}", 0o644)
 os.remove(ROOT + "/sys/module/dell_smm_hwmon/parameters/fan_control")
-refused("the stock driver")
+refused("the stock driver", "driver capability is stock")
 swap("sys/module/dell_smm_hwmon/parameters/fan_control", "2")
 os.chmod(f"{ROOT}/{ENABLE}", 0o200)
 
@@ -479,7 +552,7 @@ ok("a review is wanted, by the watcher itself", wait(lambda: "watcher: cooling n
 stuck.clear()
 ok("cooling again: nothing is owed any more", wait(lambda: full() and rj("/run/prox-fan-watch/watch.hb").get("owed") == 0, 60) and show("prox-fan-watch", "MainPID") == pid)
 power_on()
-ok("the next boot has stock power and full speed, and no curve before the review", wait(lambda: active("prox-fan-watch") and full(), 60) and not wait(curve, 40) and "full start" in inhibited() and fixture.limits(ROOT) == [65, 175])
+ok("the next boot has stock power and full speed, and no start before the review", wait(lambda: active("prox-fan-watch") and full(), 60) and no_start(40) and "full start" in inhibited() and fixture.limits(ROOT) == [65, 175])
 clear()
 
 power_on(meanwhile=lambda: (shutil.move(os.path.dirname(f"{ROOT}/{OVR}"), ROOT + "/ovr"), stuck.set()))  # nor does the BIOS hold it
