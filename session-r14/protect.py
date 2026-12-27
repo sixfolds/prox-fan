@@ -423,8 +423,9 @@ def duties():
         names = os.listdir(f"{RUN}/duty")
     except FileNotFoundError:  # nobody ever left any
         names = []
-    for f in sorted(f"{RUN}/duty/{n}" for n in names if n.endswith(".json")):
-        if not glob.glob(f[:-5] + ".*.met"):
+    answered = {n[:-4].rpartition(".")[0] for n in names if n.endswith(".met")}  # one look for them all: they pile up in a session, and this comes twice a second
+    for f in sorted(f"{RUN}/duty/{n}" for n in names if n.endswith(".json") and n[:-5] not in answered):
+        if not glob.glob(f[:-5] + ".*.met"):  # meanwhile
             try:
                 d = pf.read_json(f)
             except FileNotFoundError:
