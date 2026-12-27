@@ -314,6 +314,15 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def a_temp(v):
+    """A temperature in Celsius that this sensor can have read."""
+    return is_num(v) and 5 <= v <= 125
+
+
+def an_rpm(v):
+    return is_num(v) and 0 <= v <= 20000
+
+
 def is_num(v):
     try:
         return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -477,13 +486,13 @@ class Hw:
         except (OSError, ValueError, RuntimeError):
             self._temp = None
             raise
-        if not 5 <= t <= 125:
+        if not a_temp(t):
             raise ValueError(f"implausible temperature {t}")
         return t
 
     def rpm(self):
         r = int(read(os.path.join(self.hwmon("dell_smm"), "fan1_input")))
-        if not 0 <= r <= 20000:
+        if not an_rpm(r):
             raise ValueError(f"implausible fan speed {r}")
         return r
 
@@ -1377,6 +1386,8 @@ def guard_matches(g, cfg):
 def consistent(g, cfg):
     """What an everyday guard's record concludes fits what the same record says it saw: a time at full speed (Guard._count_full), its health (Guard.tick) and a cool machine (Cooling.done)."""
     since, at, mono, rpm, t, mean = (g.get(k) for k in ("full_since", "full_at", "mono", "rpm", "temp_c", "mean_c"))
+    if not all(v is None or ok(v) for v, ok in ((t, a_temp), (mean, a_temp), (rpm, an_rpm))):  # what Hw never returns, a guard never saw (468)
+        return False
     if since is not None and not (all(map(is_num, (since, at, mono, rpm))) and 0 <= since <= at <= mono and rpm >= FULL_RPM_MIN):
         return False
     if g.get("healthy") is True and not (is_num(t) and t < cfg["guard_abort_c"] and is_num(rpm) and rpm >= cfg["guard_min_rpm"]):
