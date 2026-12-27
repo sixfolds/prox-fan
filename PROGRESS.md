@@ -198,6 +198,7 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
   The test caps go back only when full fan speed (or the power state itself) cannot be verified.
 - 2026-12-26, operator: ignore short spikes; the curve is the operator's to set and aims at about 80 C under load to begin with; it comes back by itself after heat;
   the software should always run and always log.
+- 2026-12-27, operator: a smoother curve that gives up less often: 55:1500 65:2000 77:3650 80:4017, a return that begins warm, and no sudden drop after thermal priority. It needs a watched run of its own.
 - Unattended operation stays out of scope until the review has approved it (its closed list U1-U11 in review 44).
 
 ## Next

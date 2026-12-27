@@ -152,8 +152,10 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, by default), thermal priority 85/81 C (two readings),
    `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 for 5 s (`crit_hold_s`; a test configuration allows one reading only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
-   The curve is the operator's (`fan curve`), by default 55 C 1,500, 70 C 2,000, 80 C 3,200 and 86 C 4,017 RPM: about 80 C under load is its aim, not a promise, since
+   The curve is the operator's (`fan curve`), by default 55 C 1,500, 65 C 2,000, 77 C 3,650 and 80 C 4,017 RPM (operator, 2026-12-27; 70 C 2,000, 80 C 3,200 and 86 C 4,017 before): about 80 C under load is its aim, not a promise, since
    at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
+   **Smoother** (operator, 2026-12-27; no limit is changed by it): while thermal priority holds the top state the target is the top speed too, so afterwards the speed comes down from there at `slew_down_rpm_s` instead of in one drop. A return
+   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, both times of full speed and the guard's own record.
 2. **Yield** (`Controller._heat`): `crit_c` for 5 s by readings that follow each other (at most 2.5 s apart, none lower or missing; review 48), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).

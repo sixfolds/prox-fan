@@ -5,7 +5,7 @@
   fan on                   quiet fan curve on, with its guard (the CPU at or under 65 C, or at or under 78 C on average
                            after five minutes at full speed with the guard on)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
-  fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 70:2000 80:3200 86:4017
+  fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 65:2000 77:3650 80:4017
   fan always on|off        start at boot and run with nobody watching? Needs its permanent watcher (used from the next `fan on`)
   fan return on|off        after heat, does the curve come back by itself? (used from the next `fan on`)
   fan settings             the settings you can change, with their allowed range

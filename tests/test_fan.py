@@ -278,7 +278,7 @@ class FanTest(unittest.TestCase):
         saved = pf.load_config(pf.CONF)
         self.assertEqual(saved, pf.everyday(saved))
         self.assertEqual((saved["heat_yields"], saved["guard_max_w"], saved["curve"], saved["levels"]),
-                         (True, None, [[55, 1500], [70, 2000], [80, 3200], [86, 4017]], CONFIG["levels"]))
+                         (True, None, [[55, 1500], [65, 2000], [77, 3650], [80, 4017]], CONFIG["levels"]))
         self.assertIs(saved["auto_return"], True)
         rc, out = self.run_fan("set", "ema_tau_s", "15")  # refused while the guard runs, and afterwards as not qualified
         self.assertIn("running", out)

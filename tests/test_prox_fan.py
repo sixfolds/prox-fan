@@ -1450,7 +1450,7 @@ class TestEveryday(FakeTime):
 
     def test_the_curve_is_the_operators_but_never_slower_than_the_floor(self):
         floor = [[60, 1000], [75, 2000], [86, 4000]]
-        self.assertEqual((self.c0["curve"], pf.everyday_floor(LEVELS)), ([[55, 1500], [70, 2000], [80, 3200], [86, 4000]], floor))
+        self.assertEqual((self.c0["curve"], pf.everyday_floor(LEVELS)), ([[55, 1500], [65, 2000], [77, 3650], [80, 4000]], floor))
         for curve in (floor, [[60, 1000], [86, 4000]], [[30, 4000], [40, 4000]], [[50, 1000], [74, 2000], [85, 4000]], [[60, 1000], [75, 2000.5], [86, 4000]]):
             c = pf.validate(dict(self.c0, curve=curve))
             self.assertEqual((c["curve"], pf.everyday(c)), (curve, c))
@@ -1574,6 +1574,24 @@ class TestEveryday(FakeTime):
                 self.sec(c, 300)
                 self.assertFalse(c.th_high)
                 self.assertLessEqual(abs(self.hw.rpm() - pf.interp(curve, 74)), 400)
+
+    def test_after_thermal_priority_the_target_comes_down_from_the_top_at_its_usual_rate(self):
+        """2026-12-27: it had gone on falling under the top state that was held, and the speed then dropped by up to 1,900 RPM in one go."""
+        c = self.begun()
+        self.hw.temp_c = 50
+        self.sec(c, 200)
+        self.assertEqual(c.target, 1500)
+        self.hw.temp_c, seen = 86, []
+        for t in range(60):
+            if t == 3:
+                self.hw.temp_c = 50
+            self.sec(c)
+            seen.append((c.th_high, c.target))
+        held = [x for high, x in seen if high]
+        after = [x for high, x in seen[2:] if not high]
+        self.assertTrue(len(held) >= 5 and set(held) == {4000}, seen)
+        self.assertEqual(after[:3], [3950, 3900, 3850])
+        self.assertLessEqual(max(a - b for a, b in zip(after, after[1:])), 50)
 
     def test_temperatures_around_the_limits_of_thermal_priority(self):
         for every in (1, 3, 5, 8, 20):
@@ -2737,6 +2755,37 @@ class TestBoost(FakeTime):
         self.assertEqual((said.count("READY=1"), said.count("STOPPING=1")), (1, 1))
         self.assertGreater(said.count("WATCHDOG=1"), 800)
         self.assertNotIn(("cap_power",), self.hw.events)
+
+    def test_it_comes_back_warm(self):
+        """2026-12-27: the first start by the temperature it finds; a return from the top speed, although the CPU is cool then. And what it was admitted by is on record."""
+        first, last = {}, []
+
+        def each(t):
+            st = pf.read_json(pf.STATUS)
+            if st["mode"] == "curve" and st["ema_c"] is not None:
+                first.setdefault(st["gen"], (st["ema_c"], st["target_rpm"]))
+                last[:] = [st["gen"], st["target_rpm"]]
+        rc, rec = self.go(self.heat, until=900, each=each)
+        self.assertEqual((rc, sorted(first)), (pf.EXIT_STOPPED, [1, 2]))
+        self.assertLessEqual(first[1][0], 51)
+        self.assertGreater(first[2][0], 60)
+        self.assertGreater(first[2][1], first[1][1])
+        self.assertEqual(last, [2, 1500])
+        a = rec["rests"][0]["admitted"]
+        self.assertEqual((a["temp_c"], a["rpm"], a["guard"]["cool"], a["guard"]["invocation"]), (50, 5600, True, "GUARDINV"))
+        self.assertTrue(0 <= a["full_at"] - a["held"] < 5 and 0 <= self.offs[1] - a["read_at"] < 3, a)
+
+    def test_a_return_to_work_that_goes_on_keeps_the_top_speed(self):
+        """The dips to 2,300-2,600 RPM after each return of the run of 2026-12-26: 65 W go on, 74 C at full speed, and 83 C by the curve."""
+        low = []
+
+        def each(t):
+            st = pf.read_json(pf.STATUS)
+            if st["mode"] == "curve" and st["gen"] == 2:
+                low.append(st["target_rpm"])
+        self.go(lambda t: 96 if 20 <= t < 40 else 74 if self.hw.ovr else 83, until=900, each=each)
+        self.assertGreater(len(low), 100)
+        self.assertGreaterEqual(min(low), 3650)
 
     def test_the_end_says_which_start_it_was(self):
         """Review 47, 294 and 403."""

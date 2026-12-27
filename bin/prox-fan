@@ -57,6 +57,7 @@ ANSWER_S = 30          # everyday guard: heat, or the end of curve control, must
 YIELD_AFTER_S = 30     # everyday controller: this long at or above thermal_high_c in the top state is heat it cannot answer
 RETURN_DWELL_S = 300   # boost: at least this long at verified full speed before the curve returns
 RETURN_MEAN_C = 78     # and the mean temperature of the last minute at or under this (review 49: a steady 65 W holds 73-78 C at full speed)
+WARM_C = 86            # smoothed temperature that a return begins with: every everyday curve is at the top speed there
 RETURN_AGAIN_S = 60    # a return refused for heat is tried again after this
 RETURNS = ((3600, 4), (86400, 24))  # at most so many returns in so many seconds, over every restart: each writes the BIOS setting twice
 GUARD_LOST_S = 5       # everyday controller: longest time without a good record of its guard
@@ -180,7 +181,7 @@ def everyday(cfg):
     under load (review 44). Only its curve, never slower than everyday_floor() (validate), auto_return and always are the operator's."""
     own, (lo, hi) = cfg["heat_yields"], sorted(l[1] for l in cfg["levels"])
     return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, always=cfg["always"], ema_tau_s=30,
-                curve=cfg["curve"] if own else [[55, max(lo, 1500)], [70, max(lo, 2000)], [80, 3200], [86, hi]], shortfall_ratio=0.75,
+                curve=cfg["curve"] if own else [[55, max(lo, 1500)], [65, max(lo, 2000)], [77, min(hi, 3650)], [80, hi]], shortfall_ratio=0.75,
                 start_max_c=75, hot_c=90, hot_hold_s=10, crit_c=95, crit_hold_s=5, guard_abort_c=90,
                 thermal_high_c=85, thermal_release_c=81)
 
@@ -1493,6 +1494,7 @@ class Controller:
         self.valid_at = now
         self.policy, self.ginv, self.guard_mono = policy(cfg), None, None
         self.held = self.full_at = None  # a return: when the boost last saw full speed, and when this did
+        self.admitted = {}  # what the last look before the override goes off saw, for the record
         self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = self.hot_at = self.hot_obs = None
 
     def start(self, auth_max_age_s=60, again=None, guard=None):
@@ -1624,6 +1626,8 @@ class Controller:
                 g = read_guard()
             except (OSError, ValueError):
                 pass
+            if exc is Refuse:
+                self.admitted["guard"] = g
             if self.gen > 1 and g is not None:  # a return
                 no_emergency(g, ginv)
             try:
@@ -1669,7 +1673,9 @@ class Controller:
     def _start_readings(self, back=False):
         """Refuses for the fan. Returns why the temperature does not allow the start yet, if it does not: _acquire_check() says so once nothing else refuses."""
         c = self.cfg
+        at = clock()
         t, r = self.hw.temp(), self.hw.rpm()
+        self.admitted.update(read_at=at, temp_c=t, rpm=r)
         if (back or c["always"]) and r < FULL_RPM_MIN:  # before any word on the temperature (451)
             raise Fault(f"full speed lost ({r} RPM) when the curve was to begin")
         if r < c["min_safe_rpm"]:
@@ -1774,7 +1780,10 @@ class Controller:
             self.temp = self.hw.temp()
             self.temp_ok_at = clock()  # each at its read's completion
             k = 1 - math.exp(-dt / c["ema_tau_s"])
-            self.ema = self.temp if self.ema is None else self.ema + (self.temp - self.ema) * k
+            if self.ema is None:  # a return begins warm: the heat it comes from is minutes old, and work that goes on would find the fan slowed down
+                self.ema = max(WARM_C, self.temp) if self.gen > 1 else self.temp
+            else:
+                self.ema += (self.temp - self.ema) * k
         except (OSError, ValueError, RuntimeError):
             self.temp, valid = None, False
         try:
@@ -1905,6 +1914,8 @@ class Controller:
             want = min(max(interp(c["curve"], self.ema), lo[1]), hi[1])
             self.target = max(self.target - c["slew_down_rpm_s"] * dt,
                               min(self.target + c["slew_up_rpm_s"] * dt, want))
+        if self.th_high and c["heat_yields"]:  # what the fan does then: after it the speed comes down from there at its usual rate, not in one drop
+            self.target = hi[1]
         tgt = self.target
         self.high_band = c["modulation"] == "ramp" and tgt >= c["ramp_high_rpm"] - (100 if self.high_band else 0)
         if self.th_high or self.high_band:  # thermal priority, or a target near the top: the top state
@@ -2509,9 +2520,9 @@ class Run:
             self.ctl = new or self.ctl
             if new is not None and new.nonce is not None:  # it was published, whatever became of it
                 self.gen = new.gen
-        self.rests[-1]["returned"] = now_utc()
+        self.rests[-1].update(returned=now_utc(), admitted=dict(new.admitted, held=held, full_at=new.full_at))
         self.record(end=None)
-        log(f"boost: the curve is back (start {self.gen} of this run)")
+        log(f"boost: the curve is back (start {self.gen} of this run), by {json.dumps(self.rests[-1]['admitted'])}")
 
     def go(self):
         self.open_log()
