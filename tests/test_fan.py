@@ -502,8 +502,8 @@ class FanTest(unittest.TestCase):
         real = pf.load_config
         self.addCleanup(setattr, pf, "load_config", real)
         pf.load_config = lambda path=None: real(pf.CONF)
-        good = {"everyday": True, "policy": pf.policy(pf.everyday(real(pf.CONF))), "invocation": "INV", "pid": 1, "healthy": False, "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0}
-        for bad in ({}, {"emergency": "x"}, {"pending": True}, {"owes": {"heat": 1.0}}, {"owes": None}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}, {"policy": "x"}, {"everyday": False}):
+        good = {"everyday": True, "policy": pf.policy(pf.everyday(real(pf.CONF))), "invocation": "INV", "pid": 1, "healthy": False, "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "full_at": 1.0, "rpm": 5600, "temp_c": 99.0}
+        for bad in ({}, {"rpm": 3000}, {"emergency": "x"}, {"pending": True}, {"owes": {"heat": 1.0}}, {"owes": None}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}, {"policy": "x"}, {"everyday": False}):
             with self.subTest(bad):
                 self.units, calls = [], self.switch(hw=Hot, healthy=False)
                 pf.write_json_atomic(pf.GUARD_STATUS, dict({"mono": time.monotonic()}, **good, **{}) | bad)
@@ -520,7 +520,7 @@ class FanTest(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.units, calls, wait = [], self.switch(healthy=False), pf.sleep
                 pf.write_json_atomic(pf.GUARD_STATUS, {"everyday": True, "policy": pf.policy(pf.load_config(pf.CONF)), "invocation": "INV", "pid": 1, "mono": 1.0, "healthy": False, "healthy_since": None, "cool": False,
-                                                       "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0})
+                                                       "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "full_at": 1.0, "rpm": 5600, "temp_c": 99.0})
 
                 def nap(s):
                     wait(s)

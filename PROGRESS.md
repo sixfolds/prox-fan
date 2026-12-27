@@ -183,6 +183,15 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 69 | CHANGES REQUIRED | unattended use: no P0 to P2; 456, 458 met, the rest of 459, new 460 and 461, all made |
 | 70 | CHANGES REQUIRED | unattended use: no P0 to P2; 459 to 461 met, only U4 open: new 462, made |
 | 71 | CHANGES REQUIRED | unattended use: no P0 to P2; only U4 open: the rest of 462 and new 463, both made |
+| 72 | CHANGES REQUIRED | the smoother curve is approved for an attended run; unattended use: no P0 to P2, 462 met; the rest of 463 and new 464, both made |
+| 73 | CHANGES REQUIRED | unattended use: no P0 to P2; 463 and 464 met; only U4 open: new 465, made |
+| 74 | CHANGES REQUIRED | the next attended run approved with conditions; unattended use: no P0 to P2, 465 met; only U4 open: new 466, made |
+| 75 | CHANGES REQUIRED | the next attended run approved with conditions; unattended use: no P0 to P2, 466 met; only U4 open: new 467, made |
+| 76 | CHANGES REQUIRED | unattended use: no P0 to P2, 467 met; only U4 open: new 468, made |
+| 77 | CHANGES REQUIRED | unattended use: no P0 to P2, 468 met, damaged records out of scope; only U4 open: new 469, made |
+| 78 | CHANGES REQUIRED | unattended use: no P0 to P2, 469 met; only U4 open: new 470, made |
+| 79 | CHANGES REQUIRED | unattended use: no P0 to P2; a rest of 470 and new 471 (experiments), both made |
+| 80 | CHANGES REQUIRED; a second, shorter attended run APPROVED WITH CONDITIONS | unattended use: no P0 to P2, 470 and 471 met; new 472 and 473 (experiments and loads only), both made |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -191,6 +200,15 @@ The everyday curve ran for 40 s at stock power with ordinary work on the machine
 itself, by its own rules and with full speed verified 7 s later: the guard asked for it after two readings at or above 85 C (90, then 84 to 85).
 Such spikes of one or two seconds also come at full fan speed (31 times in an hour, 25 of them a single reading 5 s apart), so they say nothing about the
 curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in a row, and the curve is faster and can be set by the operator.
+
+## Second watched run of revision 14 (2026-12-27)
+
+Two hours at a constant 65 W, begun and ended with full speed verified. The curve ran five times (66 min, 19 min, then 14 to 62 s), gave up five times after 10 s of heat without an answer, and came back
+four times by itself after 5 to 9 minutes at full speed. The fourth return was the last that is allowed in an hour, so the run ended itself. Both independent answers to every end came within 7.1 s of 30; no cycle was lost;
+in 30 s the fan mostly moved 11 RPM. The review accepted the handback and all four returns. Not shown: thirty minutes at lower speeds, everyday work that varies, and the sound.
+
+Much of the heat came from the session's own watcher and keeper, which read a growing folder over and over: at full fan speed the processor fell from 87 C to 49 C and from 66 W to 29 W within 18 s, in which they ended.
+The newer revision lists that folder once; the next run measures it. A stuck program on a guest had been closed during the run.
 
 ## Decisions
 
@@ -207,4 +225,4 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 2. The attended run of up to eight hours approved by review 47, begun 2026-12-26: temperatures at the new low speeds, returns after heat, sound.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
 4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
-   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 71 are made on branch `unattended`; next is review 72.
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 80 are made on branch `unattended`; review 81 left none open and approved unattended use after a clean attended run, with a separate qualification over a real restart.

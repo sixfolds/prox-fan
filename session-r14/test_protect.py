@@ -1068,6 +1068,17 @@ class EnforcerTest(Base):
             self.run_for(3)
             self.assertEqual((self.e.scanned, len(self.capper.calls) > 0), (True, True))
 
+    def test_answered_duties_cost_no_look_of_their_own(self):
+        """They pile up in a session, and the folder is read twice a second: 720 of them took a whole CPU core in the attended run of 2026-12-27."""
+        for i in range(50):
+            pr.owe("heat", "hot", 900.0 + i, 30, "why")
+            pr.pf.write_json_atomic(pr.duty_file("heat", "hot", 900.0 + i)[:-5] + ".keeper.met", {"how": "x", "at": 901.0 + i, "late": False})
+        pr.owe("full", "x", 990.0, 30, "why")
+        real, asked = pr.glob.glob, []
+        with mock.patch.object(pr.glob, "glob", lambda f: asked.append(f) or real(f)):
+            self.assertEqual([d["name"] for d in pr.duties()], ["x"])
+        self.assertEqual(asked, [pr.duty_file("full", "x", 990.0)[:-5] + ".*.met"])
+
     def test_a_damaged_duty_holds_up_no_other(self):
         """Review 56, 430: it parses, but is none."""
         t = self.clock()

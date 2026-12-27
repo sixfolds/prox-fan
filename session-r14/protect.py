@@ -85,10 +85,9 @@ def rd(path):
 
 
 def rj(path):
-    """A JSON record, or None."""
+    """A JSON record, or None; `withdrawn` if its writer took it back."""
     try:
-        with open(path) as f:
-            v = json.load(f)
+        v = pf.read_json(path)
         return v if isinstance(v, dict) else None
     except ERR:
         return None
@@ -424,8 +423,9 @@ def duties():
         names = os.listdir(f"{RUN}/duty")
     except FileNotFoundError:  # nobody ever left any
         names = []
-    for f in sorted(f"{RUN}/duty/{n}" for n in names if n.endswith(".json")):
-        if not glob.glob(f[:-5] + ".*.met"):
+    answered = {n[:-4].rpartition(".")[0] for n in names if n.endswith(".met")}  # one look for them all: they pile up in a session, and this comes twice a second
+    for f in sorted(f"{RUN}/duty/{n}" for n in names if n.endswith(".json") and n[:-5] not in answered):
+        if not glob.glob(f[:-5] + ".*.met"):  # meanwhile
             try:
                 d = pf.read_json(f)
             except FileNotFoundError:
@@ -1212,7 +1212,7 @@ def pulse(enf):
 # ---- the two processes
 
 def beat(name, **more):
-    pf.write_json_atomic(f"{RUN}/{name}.hb", dict(more, invocation=os.environ["INVOCATION_ID"], mono=clock(), pid=os.getpid()))
+    pf.renew(f"{RUN}/{name}.hb", dict(more, invocation=os.environ["INVOCATION_ID"], mono=clock(), pid=os.getpid()))
 
 
 def beat_age(name):
@@ -1375,7 +1375,7 @@ class Monitor:
         log(json.dumps(dict(state, units={u: [d["ActiveState"], d["Result"], d["MainPID"], d["Job"]] for u, d in (j.units or {}).items() if d["ActiveState"] != "inactive" or d["Job"] not in ("", "0")},
                             owner=rj(pf.OWNER), handback_failed=os.path.exists(pf.HB_FAILED), errors={k: v.err for k, v in self.src.items() if v.err},
                             ctl={k: s.get(k) for k in ("mode", "invocation", "nonce", "gen", "valid", "obs_mono", "mono", "cycle_seq", "policy", "target_rpm", "exp_rpm", "thermal_high")},
-                            grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy", "temp_c", "rpm", "mean_c", "cool", "full_since", "steady", "owes")})))
+                            grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy", "temp_c", "rpm", "mean_c", "cool", "full_since", "rest", "steady", "owes")})))
         return state
 
     def may_go(self, asked, issued, known=None):

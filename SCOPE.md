@@ -155,7 +155,7 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    The curve is the operator's (`fan curve`), by default 55 C 1,500, 65 C 2,000, 77 C 3,650 and 80 C 4,017 RPM (operator, 2026-12-27; 70 C 2,000, 80 C 3,200 and 86 C 4,017 before): about 80 C under load is its aim, not a promise, since
    at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
    **Smoother** (operator, 2026-12-27; no limit is changed by it): while thermal priority holds the top state the target is the top speed too, so afterwards the speed comes down from there at `slew_down_rpm_s` instead of in one drop. A return
-   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, both times of full speed and the guard's own record.
+   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, the times of full speed, the record of the guard that allowed it and the last one before the override went off.
 2. **Yield** (`Controller._heat`): `crit_c` for 5 s by readings that follow each other (at most 2.5 s apart, none lower or missing; review 48), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
@@ -275,6 +275,27 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      the check under the lock (462).
    - **Changes of review 71:** the 5 minutes begin with the first reading of the boost itself (462). The guard's word that the machine is cool counts only while it saw full speed less than `rpm_timeout_s` ago, however new its
      record is: too long ago is worth another try, as heat is; a record that does not say so is a refusal, and after the return is published either is (463).
+   - **Changes of review 72:** a record in which the guard calls the machine cool must give the times at full speed that this is about, wherever a guard is asked for: a warm machine hides that no more,
+     and after the return is published only a null says that the guard has seen the start, not a missing word (463). The guard's word on heat and full speed counts only while its record is still
+     fresh after the lookup of its process: one that grew too old meanwhile is a refusal, not worth another try (464). The smoother curve was accepted for an attended run.
+   - **Changes of review 73:** such a record must show all that the rule itself asks for: 5 minutes between its two times of full speed, the fan at full speed, the temperature under 75 C and the mean of the
+     minute at or under 78 C. Otherwise it is no record of this guard, for the boost too (465).
+   - **Changes of review 74:** the same for all that a record of an everyday guard concludes: a time at full speed needs both its times and a fan at full speed, health needs a temperature under 90 C and a
+     fan speed that a guard accepts. So heat is worth another try only by a record that shows the full speed it speaks of (466). The attended run was approved, with conditions.
+   - **Changes of review 75:** before a start or a return is published, a healthy guard must also count full speed at that moment: it sees no control, so it has nothing else to be healthy by. Otherwise
+     that is a refusal, also when the machine is warm (467). The attended run was approved with the commit of review 75.
+   - **Changes of review 76:** a temperature, a mean or a fan speed that the reading of the sensors would refuse makes the guard's record none of this guard; both ask the same limits (468).
+   - **Changes of review 77:** the guard also tells since when every single observation of it fitted a cool machine at full speed (`rest`), and goes on with that when it sees the start. The last look of a
+     return, before the override goes off, wants that row of observations to be the one that allowed the return; a reading that was missed or slow in between ends it (469). Records that only a damaged
+     memory or a forger could write are out of scope from here on, by the word of the reviewer.
+   - **Changes of review 78:** a guard or a permanent watcher that cannot publish what it saw takes back its record before that: the file stays, for all that protects, but its time becomes 0, and by such a record nothing starts
+     and nothing returns, until the next one is there (470). A record that could not be written leaves no file behind.
+   - **Changes of review 79:** a guard that can neither renew its record nor take it back ends, for a record counts only while its writer lives (470); the permanent watcher then trips, which asks for full
+     speed. The limit of that is accepted: a `/run` that turns read-only between the publication of a start and the next second. A record that was taken back starts no experiment and no load either (471).
+   - **Changes of review 80:** an experiment asks for the inhibit and the guard once more after the look for the file of its first command (472), and a load that is about to start looks for the inhibit before it
+     reads the records, not after, and judges their age last (473). U4 is met since this review; both points are of test commands that everyday use refuses.
+   - **Found in the attended run of 2026-12-27:** the watcher and the keeper each used most of a CPU core, to look twice a second for the answer to every deadline that was ever answered in a session, one
+     look at the whole folder for each. Now it is one look for all of them. In permanent use there was no such cost: there an answered deadline leaves no file.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
