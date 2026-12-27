@@ -26,7 +26,7 @@ OVR = "/sys/class/firmware-attributes/dell-wmi-sysman/attributes/FanCtrlOvrd/cur
 RAPL = "/sys/class/powercap/intel-rapl:0"
 UNITS = ["prox-fan.service", "prox-fan-guard.service", "prox-fan-probe.service", "prox-fan-calibrate.service"]
 LOGS = "/var/log/fan-log"
-LOG_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c"]
+LOG_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c", "demand_rpm"]
 RECORDS = [RUN + "/cycles.jsonl*", "/root/prox-fan-evidence/**/*.jsonl"]
 KEEP_DAYS, MIN_FREE = 400, 2_000_000_000  # about 3 MB a day
 APPEND = 1 << 20  # more than one line, a header, a new file and the blocks for them can take
@@ -162,9 +162,18 @@ def has_on(text):
     return bool(text and re.search(r"^\s*fan on\b", text, re.M) and re.search(r"^\s*fan off\b", text, re.M))
 
 
+def last_run():
+    """How the last run of the curve ended, and its rests after heat, by its own record."""
+    r = json.loads(read(RUN + "/everyday-run.json"))
+    return {"time": r["time"], "end": r.get("end"), "reason": r.get("reason"),
+            "rests": [{k: x.get(k) for k in ("time", "reason", "returned", "full_after_s")} for x in r.get("rests") or []]}
+
+
 def slow(help_text):
     return {
         "type": "slow", "running": running(), "units": unit_states(), "software_switch": has_on(help_text), "fan_command": help_text is not None,
+        "can_return": bool(help_text and re.search(r"^\s*fan return on\|off\b", help_text, re.M)), "last_run": attempt(last_run),
+        "unfinished": [name for name in ("everyday-open.json", "inhibit.s14-reviewed", "handback-failed") if find(f"{STATE}/{name}")],
         "limits": [attempt(lambda i=i: int(read(f"{RAPL}/constraint_{i}_power_limit_uw")) / 1e6) for i in (0, 1)],
         "inhibit": [line for p in find(STATE + "/inhibit") + find(STATE + "/inhibit.late-*") + find(STATE + "/inhibit.raw-*")
                     for line in (attempt(lambda: read(p)) or "a reason that cannot be read").splitlines()],
@@ -202,17 +211,23 @@ def prune(path):
     return not short()
 
 
+def highest(paths):
+    """A reading a second until the next line: the highest of them. A spike is shorter than the time between two lines."""
+    top = []
+    for _ in range(EVERY_S):
+        sleep(1)
+        top.append(attempt(lambda: package_temp(paths)))
+    return max((t for t in top if t is not None), default=None)
+
+
 def log(rounds=None):
-    """`cpu_max_c` is the highest of the readings, one a second, since the line before: a spike is shorter than the time between two lines."""
+    """`cpu_max_c` is the highest temperature since the line before."""
     prev, paths, room = counters(), {}, True
     while rounds is None or rounds > 0:
-        rounds, top = None if rounds is None else rounds - 1, []
-        for _ in range(EVERY_S):
-            sleep(1)
-            top.append(attempt(lambda: package_temp(paths)))
+        rounds, top = None if rounds is None else rounds - 1, highest(paths)
         prev, d = reading(prev, paths)
         s, out = d["status"] or {}, io.StringIO()
-        d.update({k: s.get(k) for k in ("target_rpm", "ema_c", "thermal_high")}, cpu_max_c=max((t for t in (*top, d["cpu_c"]) if t is not None), default=None))
+        d.update({k: s.get(k) for k in ("target_rpm", "ema_c", "thermal_high", "demand_rpm")}, cpu_max_c=max((t for t in (top, d["cpu_c"]) if t is not None), default=None))
         path = f"{LOGS}/fan-{d['utc'][:10]}.csv"
         if prune(path) != room:  # the page shows a log that stopped, the journal why
             room = not room
@@ -246,9 +261,9 @@ def stream():
             if rows != last:
                 last = rows
                 yield {"type": "journal", "rows": rows}
-        sleep(EVERY_S)
+        top = highest(paths)
         prev, sample = reading(prev, paths)
-        yield sample
+        yield dict(sample, cpu_max_c=top)
 
 
 # recorded sessions

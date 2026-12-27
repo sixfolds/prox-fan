@@ -31,7 +31,9 @@ use another folder than the real one.
 - The page records only while it is open. For a log that never stops, install the logger on the machine: `host.py` as `/usr/local/lib/fan-log/host.py`,
   `fan-log.service` in `/etc/systemd/system`, then `systemctl enable --now fan-log`. It only reads, and writes `/var/log/fan-log/fan-YYYY-MM-DD.csv`.
   When the page connects it fills its own holes of the last day from there.
-- `curves.json` holds the draft and the presets, `changes.jsonl` every change that was sent to the machine and its answer.
+- The line at the top says who has the fan, why, and what happens next. "Full speed" is said only while the fan itself runs at 4,500 RPM or more.
+- `curves.json` holds the presets, `changes.jsonl` every change that was sent to the machine and its answer. The draft is kept in each browser.
+- Quiet is the slowest curve the software allows, Balanced its default, Cool speeds up about 6 C earlier.
 
 ## What it can change on the machine
 
@@ -39,9 +41,11 @@ use another folder than the real one.
 |---|---|
 | Full speed, Dell automatic | writes `Enabled` or `Disabled` to `FanCtrlOvrd` and reads it back; refused while any prox-fan unit is active, or if systemd does not answer |
 | Save curve | `fan curve T:RPM ...`; used from the next start of the software |
-| Software on, off | `fan on`, `fan off`, only if the machine's `fan` has them (revision 14) |
+| After too much heat | `fan return on` or `fan return off`; used from the next start of the software |
+| Stop curve: full speed | `fan off`, only if the machine's `fan` has it (revision 14) |
 
-`fan on` runs the curve saved here, or the everyday default if none was. It is never slower than 45 C 2,200 RPM to 70 C the fastest level.
+Start curve and Start at boot are locked until use without anybody watching is approved; the server refuses a start too. `fan on` would run the curve saved here, or the
+everyday default if none was. It is never slower than the preset Quiet.
 
 There is nothing here for safety limits, calibration, power limits or the inhibit file, and nothing that starts a unit directly.
 

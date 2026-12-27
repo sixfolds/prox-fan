@@ -12,6 +12,7 @@ import bisect
 import calendar
 import contextlib
 import csv
+import datetime
 import hmac
 import importlib.machinery
 import importlib.util
@@ -47,9 +48,10 @@ STALE_S = 10         # a reading older than this is not live (they come every 3 
 SILENT_S = 30        # a connection without any line for this long is closed and opened again
 KEEP_S = 24 * 3600 + 300
 GAP_S = 20           # no reading for this long: the replay starts again after it
-CSV_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high"]
+CSV_HEAD = ["utc", "cpu_c", "fan_rpm", "power_w", "cpu_busy_pct", "override", "control", "target_rpm", "ema_c", "thermal_high", "cpu_max_c", "demand_rpm"]
 CONTROLS = ("bios", "dell", "software", "unknown")
 MODES = {"full": "Enabled", "dell": "Disabled"}
+FAN_SETS = {"curve": "The curve is", "return": "The choice is"}  # what the machine's own `fan` saves
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; " \
       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 PAGE = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
@@ -77,10 +79,11 @@ class Ssh:
         ok = {"stream": not args, "sessions": not args,
               "session": len(args) == 1 and re.fullmatch(r"\d{1,3}", args[0]),
               "mode": args in (("Enabled",), ("Disabled",)), "software": args in (("on",), ("off",)),
+              "return": args in (("on",), ("off",)),
               "curve": len(args) >= 2 and all(re.fullmatch(r"\d+(\.\d+)?:\d+(\.\d+)?", a) for a in args)}
         if not ok.get(verb):
             raise ValueError("not a known command")
-        return " ".join(["/usr/local/sbin/fan curve" if verb == "curve" else f"python3 -u - {verb}", *args])
+        return " ".join([f"/usr/local/sbin/fan {verb}" if verb in FAN_SETS else f"python3 -u - {verb}", *args])
 
     def argv(self, command):
         return ["ssh", "-T", "-i", self.key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
@@ -112,7 +115,7 @@ class Ssh:
     def run(self, verb, *args):
         """(exit status, output, error text) of one command; status None if it is not known how it ended."""
         try:
-            r = subprocess.run(self.argv(self.command(verb, *args)), input="" if verb == "curve" else self.source,
+            r = subprocess.run(self.argv(self.command(verb, *args)), input="" if verb in FAN_SETS else self.source,
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=200)
         except subprocess.TimeoutExpired:
             return None, "", "no answer in time"
@@ -139,7 +142,8 @@ def number(v, lo, hi):
 
 
 def row(d):
-    """One reading as [time, C, RPM, W, busy %, controller, target RPM], from a stream sample or a CSV line. ValueError if it has no time."""
+    """One reading as [time, C, RPM, W, busy %, controller, RPM asked for, highest C since the one before], from a stream sample or a CSV line. ValueError if it has no time.
+    What the software asks for can be more than the target of its curve, while it is hot."""
     control = d.get("control")
     if control not in CONTROLS:  # a log without that column: made while no fan software ran
         control = {"Enabled": "bios", "Disabled": "dell"}.get(d.get("override"), "unknown")
@@ -148,7 +152,7 @@ def row(d):
     except (KeyError, TypeError) as e:
         raise ValueError("no time") from e
     return [t, number(d.get("cpu_c"), 5, 125), number(d.get("fan_rpm"), 0, 20000), number(d.get("power_w"), 0, 1000),
-            number(d.get("cpu_busy_pct"), 0, 100), control, number(d.get("target_rpm"), 0, 20000)]
+            number(d.get("cpu_busy_pct"), 0, 100), control, number(d.get("demand_rpm") or d.get("target_rpm"), 0, 20000), number(d.get("cpu_max_c"), 5, 125)]
 
 
 def csv_rows(lines, since):
@@ -207,7 +211,7 @@ class Live:
         # shortcut: daily files (about 2 MB each) are never deleted; add a limit when the folder grows too large
         s, line = d.get("status") or {}, io.StringIO()
         out = csv.writer(line, lineterminator="\n")
-        extra = [d.get("control"), s.get("target_rpm"), s.get("ema_c"), s.get("thermal_high")]
+        extra = [d.get("control"), s.get("target_rpm"), s.get("ema_c"), s.get("thermal_high"), d.get("cpu_max_c"), s.get("demand_rpm")]
         with open(self.day_file(d["utc"][:10]), "ab+") as f:
             end = f.seek(0, os.SEEK_END)
             if not end:
@@ -225,7 +229,7 @@ class Live:
             d = json.loads(line)
             kind = d["type"]
             if kind == "sample":
-                r = row(dict(d, target_rpm=(d.get("status") or {}).get("target_rpm")))
+                r = row(dict(d, **{k: (d.get("status") or {}).get(k) for k in ("target_rpm", "demand_rpm")}))
             elif kind == "past":
                 rows = csv_rows(d["csv"].splitlines(), time.time() - KEEP_S)
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -276,9 +280,31 @@ class Live:
         with self.lock:
             clock = time.monotonic()
             age = None if self.at is None else round(clock - self.at, 1)
-            return {"now": time.time(), "age": age, "live": age is not None and age <= STALE_S, "stale_s": STALE_S, "error": self.error,
+            return {"now": time.time(), "age": age, "live": age is not None and age <= STALE_S, "stale_s": STALE_S, "full_rpm": pf.FULL_RPM_MIN, "error": self.error,
                     "slow_age": None if self.slow_at is None else round(clock - self.slow_at, 1), "sample": self.sample, "slow": self.slow,
                     "rows": self.rows[bisect.bisect_right(self.rows, since, key=lambda x: x[0]):]}
+
+
+def events(rows, run, changes):
+    """What happened, newest first, as {t, kind, ...}: rests after heat and the end of the last run, changes of control in the readings, and what was changed from this page."""
+    out, near = [], []
+    for r in (run or {}).get("rests") or []:
+        out.append({"t": stamp(r["time"]), "kind": "hot", "reason": r.get("reason"), "after": r.get("full_after_s")})
+        if r.get("returned"):
+            out.append({"t": stamp(r["returned"]), "kind": "back"})
+    if run and run.get("end") is not None:
+        out.append({"t": stamp(run["time"]), "kind": "end", "reason": run.get("reason")})
+    near = [e["t"] for e in out]
+    for a, b in zip(rows, rows[1:]):
+        if a[5] != b[5] and not any(abs(b[0] - t) < 30 for t in near):  # those have a better reason already
+            out.append({"t": b[0], "kind": b[5], "was": a[5]})
+    for c in changes:
+        out.append({"t": epoch(c["utc"]), "kind": "change", "what": c["what"], "message": c["message"], "output": c.get("output")})
+    return sorted(out, key=lambda e: -e["t"])[:300]
+
+
+def stamp(text):
+    return datetime.datetime.fromisoformat(text).timestamp()
 
 
 # the curve
@@ -367,19 +393,13 @@ def replay(cfg, rows):
 
 
 class Curves:
-    """Drafts and presets, in the data folder."""
+    """Presets, in the data folder. The draft belongs to each browser; one from before that is still given to it once."""
     def __init__(self, data):
         self.path, self.lock = os.path.join(data, "curves.json"), threading.Lock()
         self.saved = {"draft": None, "presets": {}}
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
                 self.saved.update(json.load(f))
-
-    def draft(self, curve):
-        with self.lock:
-            if curve != self.saved["draft"]:
-                self.saved["draft"] = curve
-                write_atomic(self.path, self.saved)
 
     def preset(self, name, curve):
         if not (isinstance(name, str) and 1 <= len(name.strip()) <= 40 and name.isprintable()):
@@ -395,11 +415,19 @@ class Curves:
         cfg = config(slow)
         out = {} if cfg["levels"] else {"Project default": pf.DEFAULTS["curve"]}  # slower than everyday use allows
         if slow and slow.get("config") is not None:
-            out["On the machine now"] = cfg["curve"]
+            out["On the machine now"] = pf.everyday(cfg)["curve"] if cfg["levels"] else cfg["curve"]  # what `fan on` would use
         if cfg["levels"]:
-            out["Everyday default"] = pf.everyday(dict(cfg, heat_yields=False))["curve"]
-            out["Slowest allowed"] = pf.everyday_floor(cfg["levels"])
+            lo, hi = sorted(l[1] for l in cfg["levels"])
+            out["Quiet"] = pf.everyday_floor(cfg["levels"])  # the slowest that is allowed
+            out["Balanced"] = pf.everyday(dict(cfg, heat_yields=False))["curve"]
+            out["Cool"] = [[50, max(lo, 1500)], [58, max(lo, 2000)], [70, min(hi, 3650)], [74, hi]]
         return out
+
+    @staticmethod
+    def returns(slow):
+        """Would the curve come back by itself after heat, by the machine's settings? None: not known."""
+        cfg = config(slow)
+        return pf.everyday(cfg)["auto_return"] if cfg["levels"] else None
 
 
 # changes
@@ -436,13 +464,13 @@ class Changes:
     @staticmethod
     def judge(verb, args, rc, out, err):
         """{ok, message, output}: what is known after the command."""
-        lost = {"ok": False, "message": "It is not known whether this changed anything: the machine did not answer. Look at the live state.", "output": err}
+        lost = {"ok": False, "message": "It is not known whether this changed anything: the machine did not answer. Look at the live state.", "output": err, "unknown": True}
         if rc is None:
             return lost
-        if verb == "curve":
+        if verb in FAN_SETS:
             return {"ok": rc == 0, "output": (out + ("\n" if out and err else "") + err).strip(),
-                    "message": "The curve is saved on the machine. It is used the next time the fan software starts."
-                    if rc == 0 else "The `fan` command on the machine is older and has no `fan curve` yet. Nothing was changed." if rc == 2 else "The machine refused the curve. Nothing was changed."}
+                    "message": f"{FAN_SETS[verb]} saved on the machine. It is used the next time the curve starts."
+                    if rc == 0 else f"The `fan` command on the machine is older and has no `fan {verb}` yet. Nothing was changed." if rc == 2 else "The machine refused it. Nothing was changed."}
         try:
             r = json.loads(out)
         except ValueError:
@@ -488,11 +516,13 @@ class App:
             m = re.fullmatch(r"since=(\d{1,12})", query)
             return self.live.now(int(m[1]) if m else 0)
         if path == "/api/curves":
-            return dict(self.curves.saved, builtin=self.curves.builtin(self.live.slow))
+            return dict(self.curves.saved, builtin=self.curves.builtin(self.live.slow), returns=self.curves.returns(self.live.slow))
         if path == "/api/journal":
             return {"rows": self.live.journal}
-        if path == "/api/changes":
-            return {"rows": self.changes.recent()}
+        if path == "/api/events":
+            with self.live.lock:
+                rows, slow = list(self.live.rows), self.live.slow or {}
+            return {"events": events(rows, slow.get("last_run"), self.changes.recent())}
         if path == "/api/days":
             return {"days": self.live.days()}
         if path == "/api/sessions":
@@ -509,7 +539,6 @@ class App:
     def post(self, path, body):
         if path == "/api/draft":
             curve, cfg, why = self.judged(body.get("curve"))
-            self.curves.draft(curve)
             answer, seconds = {"ok": why is None, "reason": why}, body.get("seconds")
             if why is None and pf.is_num(seconds):
                 if cfg["levels"] is None:
@@ -539,13 +568,18 @@ class App:
                 raise Refused(f"Not sent to the machine: {why}.")
             points = [f"{t}:{r}" for t, r in curve]
             return self.changes.do("Save curve: " + " ".join(points), "curve", *points)
+        if path == "/api/return":
+            state = body.get("state")
+            if state not in ("on", "off"):
+                raise Refused("Not on or off.")
+            return self.changes.do("After heat: " + {"on": "the curve comes back by itself", "off": "stay at full speed"}[state], "return", state)
         if path == "/api/software":
             state = body.get("state")
             if state not in ("on", "off"):
                 raise Refused("Not on or off.")
             if state == "on":  # shortcut: refused outright, until revision 14 is approved to run without somebody watching it
-                raise Refused("The fan software may only be started in a watched run until it is approved.")
-            return self.changes.do(f"Software {state}", "software", state)
+                raise Refused("The curve may only be started in a watched run until it is approved.")
+            return self.changes.do("Stop the curve: full speed", "software", state)
         return None
 
 

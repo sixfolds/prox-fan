@@ -59,7 +59,8 @@ class Log(Base):
             text = f.read()
         lines = text.splitlines()
         self.assertEqual((lines[0], len(lines)), (",".join(h.LOG_HEAD), 5))
-        self.assertGreaterEqual(float(lines[1].split(",")[-1]), float(lines[1].split(",")[1]))
+        first = dict(zip(h.LOG_HEAD, lines[1].split(",")))
+        self.assertGreaterEqual(float(first["cpu_max_c"]), float(first["cpu_c"]))
         self.fake.files[f"{logs.name}/{name}"] = text
         self.assertEqual(self.app.live.rows, [])
         self.app.live.take(json.dumps(h.past()))
@@ -119,7 +120,8 @@ class Readings(Base):
         live.take(json.dumps(sample(t)))
         now = live.now(0)
         self.assertTrue(now["live"])
-        self.assertEqual(now["rows"], [[t, 61, 1800, 24.1, 3, "dell", None]])
+        self.assertEqual(now["rows"], [[t, 61, 1800, 24.1, 3, "dell", None, None]])
+        self.assertEqual(now["full_rpm"], ui.pf.FULL_RPM_MIN)
         live.at -= ui.STALE_S + 1
         self.assertFalse(live.now(0)["live"])
 
@@ -129,7 +131,11 @@ class Readings(Base):
             live.take(line)
         self.assertEqual((live.bad_lines, live.rows, live.now(0)["live"]), (7, [], False))
         live.take(json.dumps(sample(t, cpu_c=None, fan_rpm=65535, power_w="x", override="?", control="?")))
-        self.assertEqual(live.rows, [[t, None, None, None, 3, "unknown", None]])
+        self.assertEqual(live.rows, [[t, None, None, None, 3, "unknown", None, None]])
+        live.take(json.dumps(sample(t + 3, control="software", cpu_max_c=88, status={"target_rpm": 3000, "demand_rpm": 4017})))  # hot: more than the curve
+        self.assertEqual(live.rows[-1][5:], ["software", 4017, 88])
+        again = ui.App(self.fake, self.data).live
+        self.assertEqual(again.rows[-1][5:], ["software", 4017, 88])
 
     def test_history_survives_a_restart(self):
         t = int(time.time()) // 6 * 6 - 60
@@ -243,15 +249,46 @@ class Machine(Base):
         for verb, arg in (("mode", "Enabled"), ("curve", "45:1200"), ("software", "off")):
             r = self.app.changes.do("t", verb, arg)
             self.assertFalse(r["ok"])
+            self.assertTrue(r["unknown"])
             self.assertIn("not known", r["message"])
+
+    def test_the_return_after_heat(self):
+        self.slow()
+        returns = lambda: self.app.get("/api/curves", "")["returns"]
+        self.assertIs(returns(), True)  # what the next start would use
+        self.assertFalse(self.app.live.slow["can_return"])
+        self.fake.help = fake.HELP_14
+        for state in ("off", "on"):
+            self.assertTrue(self.app.post("/api/return", {"state": state})["ok"])
+            self.assertEqual(self.fake.calls[-1], (self.fake.host.FAN, "return", state))
+            self.slow()
+            self.assertIs(returns(), state == "on")
+        self.assertTrue(self.app.live.slow["can_return"])
+        with self.assertRaises(ui.Refused):
+            self.app.post("/api/return", {"state": "maybe"})
+
+    def test_what_happened(self):
+        h, t = self.fake.host, int(time.time()) // 60 * 60 - 3600
+        iso = lambda x: ui.datetime.datetime.fromtimestamp(x, ui.datetime.timezone.utc).isoformat(timespec="seconds")
+        self.fake.files[h.RUN + "/everyday-run.json"] = json.dumps({"time": iso(t + 1200), "end": 0, "reason": "stopped", "nonce": "secret", "rests": [
+            {"time": iso(t + 306), "reason": "critical 96C", "full_after_s": 6.1, "returned": iso(t + 650), "last": {"temp_c": 96}}]})
+        self.fake.files[h.STATE + "/everyday-open.json"] = "{}"
+        self.slow()
+        self.assertEqual((self.app.live.slow["unfinished"], "secret" in json.dumps(self.app.live.slow["last_run"])), (["everyday-open.json"], False))
+        for at, who in ((0, "dell"), (3, "software"), (300, "software"), (303, "bios"), (651, "bios"), (654, "software"), (1197, "software"), (1200, "bios"), (1500, "bios"), (1503, "dell")):
+            self.app.live.take(json.dumps(sample(t + at, control=who)))
+        self.app.changes.do("Fan mode: Full speed", "mode", "Enabled")
+        self.assertEqual([(e["kind"], e["t"] - t) for e in self.app.get("/api/events", "")["events"]][1:], [("dell", 1503), ("end", 1200), ("back", 650), ("hot", 306), ("software", 3)])
+        self.assertEqual(self.app.get("/api/events", "")["events"][0]["kind"], "change")
 
 
 class Commands(unittest.TestCase):
     def test_fixed_list(self):
         c = ui.Ssh.command
         self.assertEqual(c("mode", "Enabled"), "python3 -u - mode Enabled")
+        self.assertEqual(c("return", "off"), "/usr/local/sbin/fan return off")
         self.assertEqual(c("curve", "45:1200", "60.5:2000"), "/usr/local/sbin/fan curve 45:1200 60.5:2000")
-        for bad in (("mode",), ("mode", "Enabled; reboot"), ("mode", "enabled"), ("software", "restart"), ("session", "1 2"), ("session", "../x"),
+        for bad in (("mode",), ("mode", "Enabled; reboot"), ("mode", "enabled"), ("software", "restart"), ("return", "maybe"), ("return",), ("session", "1 2"), ("session", "../x"),
                     ("curve", "45:1200"), ("curve", "45:1200", "$(x):1"), ("curve", "45:1200", "60:2000\n"), ("stream", "x"), ("reboot",), ("", "")):
             with self.assertRaises(ValueError, msg=bad):
                 c(*bad)
@@ -292,11 +329,21 @@ class Curve(Base):
         self.assertIn([1006, None], ui.replay(cfg, [[1000, 50], [1005, 50], [2000, 50]]))  # a hole is not bridged
         self.assertIs(ui.pf.clock, time.monotonic)
 
-    def test_drafts_and_presets_are_kept(self):
-        self.app.post("/api/draft", {"curve": GOOD})
+    def test_the_ready_curves_are_allowed(self):
+        self.slow()
+        ready = self.app.get("/api/curves", "")["builtin"]
+        self.assertEqual(sorted(ready), ["Balanced", "Cool", "On the machine now", "Quiet"])
+        for name, curve in ready.items():
+            self.assertIsNone(self.app.judged(curve)[2], name)
+        at = lambda name, t: ui.pf.interp(ready[name], t)
+        for t in range(40, 95, 5):
+            self.assertTrue(at("Quiet", t) <= at("Balanced", t) <= at("Cool", t), t)
+
+    def test_presets_are_kept_and_a_draft_is_not(self):
+        self.app.post("/api/draft", {"curve": GOOD})  # it belongs to the browser that sent it
         self.app.post("/api/preset", {"name": "Quiet", "curve": GOOD})
         again = ui.App(self.fake, self.data)
-        self.assertEqual(again.curves.saved, {"draft": GOOD, "presets": {"Quiet": GOOD}})
+        self.assertEqual(again.curves.saved, {"draft": None, "presets": {"Quiet": GOOD}})
         with self.assertRaises(ui.Refused):
             self.app.post("/api/preset", {"name": "Bad", "curve": [[60, 2000], [45, 1200]]})
 
@@ -331,7 +378,7 @@ class Web(Base):
         self.assertEqual(status, 200)
         self.assertIn(self.app.token.encode(), page)
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-        for path in ("/app.js", "/style.css", "/api/now?since=0", "/api/changes", "/api/journal", "/api/days", "/api/sessions", "/api/curves"):
+        for path in ("/app.js", "/style.css", "/api/now?since=0", "/api/events", "/api/journal", "/api/days", "/api/sessions", "/api/curves"):
             self.assertEqual(self.ask("GET", path)[0], 200, path)
         for path in ("/fanui.py", "/../fanui.py", "/api/x", "/csv/../ui.json", "/csv/2020-01-01", "/api/sessions/x"):
             self.assertEqual(self.ask("GET", path)[0], 404, path)

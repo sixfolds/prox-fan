@@ -1,7 +1,7 @@
 :root {
   color-scheme: light dark;
   --page: #f4f5f5; --card: #ffffff; --ink: #191919; --soft: #5c5c5c; --line: #dedede; --grid: #e7e7e7;
-  --temp: #f47230; --fan: #257de0; --power: #00b894; --bios: #8a8a8a; --dell: #6a4ce2; --prox: #008a17;
+  --temp: #c2410c; --fan: #1f6fcb; --power: #00795c; --bios: #707070; --dell: #6a4ce2; --prox: #008a17;
   --accent: #1b64be; --on-accent: #ffffff; --good: #006c10; --bad: #b3261e; --bad-bg: #fdecea;
 }
 @media (prefers-color-scheme: dark) {
@@ -24,10 +24,15 @@ h3 { font-size: 16px; margin: 14px 0 6px; }
 #banner { margin: 0 20px 12px; padding: 12px 16px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 19px; font-weight: 600; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 14px; padding: 0 20px 24px; }
 main > * { min-width: 0; }
-#now, #curve, #logs { grid-column: 1 / -1; }
+#state, #now, #curve, #logs { grid-column: 1 / -1; }
 #graph { grid-row: span 2; }
 .card, .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-#now { display: grid; grid-template-columns: 1.1fr 1.1fr 1.3fr .8fr .8fr; gap: 14px; }
+#now { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr 1fr; gap: 14px; }
+#state p { margin: 0; }
+#state p:empty { display: none; }
+#s-text { font-size: 28px; line-height: 1.25; font-weight: 650; }
+#state.bad { background: var(--bad-bg); border-color: var(--bad); }
+#state.bad #s-text { color: var(--bad); }
 .tile h2 { font-size: 15px; font-weight: 500; color: var(--soft); }
 .tile p { margin: 2px 0; font-size: 30px; line-height: 1.2; font-weight: 650; }
 .tile.big p { font-size: 46px; line-height: 1.1; }
@@ -55,7 +60,6 @@ button[aria-pressed=true] { border: 2px solid var(--accent); font-weight: 650; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .buttons input { flex: 1 1 140px; min-width: 0; }
 #tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-.state { font-size: 19px; font-weight: 600; margin: 6px 0; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 8px 0 0; }
 dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .chart { position: relative; }
@@ -70,13 +74,14 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .key.dot { width: 9px; height: 9px; border: 0; border-radius: 50%; }
 .k-temp { color: var(--temp); } .k-fan { color: var(--fan); } .k-power { color: var(--power); } .k-ink { color: var(--ink); } .k-soft { color: var(--soft); }
 .k-bios { color: var(--bios); } .k-dell { color: var(--dell); } .k-prox { color: var(--prox); }
-.key.dot { background: currentColor; }
+.key.dot, .key.square, .key.tick { background: currentColor; }
+.key.square { width: 9px; height: 9px; border: 0; } .key.tick { width: 3px; height: 13px; border: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); gap: 20px; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th { text-align: left; font-weight: 500; font-size: 15px; color: var(--soft); }
 th, td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
 #points td { vertical-align: middle; }
-#points input { width: 92px; }
+#points input { width: 100%; max-width: 110px; min-width: 56px; }
 .ok { color: var(--good); font-weight: 600; } .no { color: var(--bad); font-weight: 600; }
 #log { max-height: 420px; overflow: auto; }
 #log td { overflow-wrap: anywhere; }
@@ -93,14 +98,14 @@ svg text { fill: var(--soft); font-size: 14px; }
   main { grid-template-columns: minmax(0, 1fr); }
   #graph { grid-row: auto; }
   #now { grid-template-columns: repeat(6, 1fr); }
-  .tile { grid-column: span 2; } .tile.big { grid-column: span 3; }
+  .tile { grid-column: span 3; }
   .split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   header { padding: 10px 12px; } main { padding: 0 10px 20px; gap: 10px; } #banner { margin: 0 10px 10px; }
   .card, .tile { padding: 11px 12px; }
-  #now { gap: 10px; } .tile { grid-column: span 3; } .tile:nth-child(3) { grid-column: span 6; }
+  #now { gap: 10px; } #s-text { font-size: 22px; }
   .tile.big p { font-size: 36px; } .tile p { font-size: 25px; }
-  #points input { width: 78px; padding: 7px 6px; }
+  #points input { padding: 7px 6px; }
   #log table { font-size: 14px; min-width: 620px; }
 }

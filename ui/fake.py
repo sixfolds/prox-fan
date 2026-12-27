@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 HWMON = "/sys/class/hwmon"
 HELP_13 = "fan: see what the fan is doing\n\n  fan                      current status\n  fan curve T:RPM ...      set your own everyday curve\n"
-HELP_14 = HELP_13 + "  fan on                   quiet fan curve on\n  fan off                  curve and guard off\n"
+HELP_14 = HELP_13 + "  fan on                   quiet fan curve on\n  fan off                  curve and guard off\n  fan return on|off        after heat, does the curve come back by itself?\n"
 
 
 class Fake:
@@ -64,6 +64,9 @@ class Fake:
             out = self.help
         elif argv[1] in ("on", "off"):
             out = f"pretend: the fan curve is {argv[1]}\n"
+        elif argv[1] == "return":
+            out = f"auto_return: {argv[2]}\n"
+            self.files[self.host.CONF] = json.dumps(dict(json.loads(self.files[self.host.CONF]), heat_yields=True, auto_return=argv[2] == "on"))
         elif argv[1] == "curve":
             out = f"curve: pretend -> {' '.join(argv[2:])}\nSaved. Used from the next start of the controller.\n"
             self.files[self.host.CONF] = json.dumps(dict(json.loads(self.files[self.host.CONF]),
@@ -83,7 +86,7 @@ class Fake:
         self.dropped = True
 
     def run(self, verb, *args):
-        if verb == "curve":
-            r = self.command(self.host.FAN, "curve", *args)
+        if verb in ("curve", "return"):
+            r = self.command(self.host.FAN, verb, *args)
             return r.returncode, r.stdout, r.stderr
         return 0, json.dumps(self.host.VERBS[verb](*args)), ""

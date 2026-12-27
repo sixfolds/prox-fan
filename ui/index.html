@@ -19,10 +19,15 @@
 <p id="banner" role="alert" hidden></p>
 
 <main>
+<section id="state" class="card" aria-label="What the fan is doing">
+  <p id="s-text" role="status">Waiting for the first reading</p>
+  <p id="s-why"></p>
+  <p id="s-next"></p>
+</section>
+
 <section id="now" aria-label="Now">
   <div class="tile big"><h2>CPU temperature</h2><p id="v-temp">-</p><small id="n-temp"></small></div>
   <div class="tile big"><h2>Fan speed</h2><p id="v-rpm">-</p><small id="n-rpm"></small></div>
-  <div class="tile"><h2>Who controls the fan</h2><p id="v-control">-</p><small id="n-control"></small></div>
   <div class="tile"><h2>CPU power</h2><p id="v-power">-</p><small id="n-power"></small></div>
   <div class="tile"><h2>CPU busy</h2><p id="v-busy">-</p><small></small></div>
 </section>
@@ -40,6 +45,7 @@
     <label class="check"><input type="checkbox" id="show-replay" checked> Draft curve</label>
   </div>
   <div id="live-chart" class="chart"></div>
+  <p id="said" class="hide" aria-live="polite"></p>
   <div id="live-legend" class="legend"></div>
   <p id="replay-text"></p>
   <p class="note">The draft line shows only the speed the draft curve would have <b>asked for</b> at the temperatures that were recorded.
@@ -51,29 +57,39 @@
   <h3>Fan mode</h3>
   <div class="buttons"><button id="b-full">Full speed</button><button id="b-dell">Dell automatic</button></div>
   <p id="mode-why" class="note"></p>
-  <h3>Fan software</h3>
-  <div class="buttons"><button id="b-on">Software on</button><button id="b-off">Software off</button></div>
+  <h3>Fan curve</h3>
+  <div class="buttons"><button id="b-on">Start curve</button><button id="b-off">Stop curve: full speed</button></div>
   <p id="soft-why" class="note"></p>
+  <h3>After too much heat</h3>
+  <div class="buttons"><button id="b-back">Curve comes back by itself</button><button id="b-stay">Stay at full speed</button></div>
+  <p id="back-why" class="note"></p>
+  <label class="check"><input type="checkbox" disabled> Start at boot</label>
+  <p class="note">Locked until use without anybody watching is approved.</p>
   <div id="result" role="status"></div>
 </section>
 
 <section id="software" class="card">
-  <h2>Fan software (prox-fan)</h2>
-  <p id="soft-state" class="state">-</p>
+  <h2>Details</h2>
   <dl id="soft-list"></dl>
 </section>
 
 <section id="curve" class="card">
   <div class="bar"><h2>Fan curve</h2>
-    <label class="check">Preset <select id="presets"></select></label>
-    <button id="b-load">Load</button><button id="b-del">Delete preset</button>
+    <fieldset id="styles"><legend class="hide">Curve</legend>
+      <label><input type="radio" name="style" value="Quiet"><span>Quiet</span></label>
+      <label><input type="radio" name="style" value="Balanced"><span>Balanced</span></label>
+      <label><input type="radio" name="style" value="Cool"><span>Cool</span></label>
+      <label><input type="radio" name="style" value=""><span>By hand</span></label>
+    </fieldset>
+    <label class="check">Saved <select id="presets"></select></label>
+    <button id="b-load">Load</button><button id="b-del">Delete</button>
   </div>
   <div class="split">
     <div>
       <div id="curve-chart" class="chart"></div>
       <div id="curve-legend" class="legend"></div>
-      <p class="note">Drag a point, or select it and use the arrow keys. The small dots are real readings of the last 24 hours. If they lie
-        above your curve, the curve asks for less than the fan did. Dots also show the fan while it was still changing speed.</p>
+      <p class="note">Drag a point, or select it and use the arrow keys. The small marks are real readings of the last 24 hours. If they lie
+        above your curve, the curve asks for less than the fan did. They also show the fan while it was still changing speed.</p>
     </div>
     <div>
       <table id="points"><thead><tr><th>Temperature, &deg;C</th><th>Fan, RPM</th><th>Measured on Dell, RPM</th><th></th></tr></thead><tbody></tbody></table>
@@ -81,7 +97,8 @@
       <p id="check" role="status"></p>
       <div class="buttons"><input id="name" maxlength="40" placeholder="Preset name" aria-label="Preset name"><button id="b-preset">Save preset</button></div>
       <div class="buttons"><button id="b-save" class="main">Save curve to the machine</button></div>
-      <p class="note">A saved curve is used only when the fan software next starts. It does not change the fan now.</p>
+      <p class="note">A saved curve is used only when the curve next starts. It does not change the fan now.</p>
+      <p id="save-why" class="note"></p>
       <p id="fixed" class="note"></p>
       <div id="save-result" role="status"></div>
     </div>
@@ -91,7 +108,7 @@
 <section id="logs" class="card">
   <div class="bar"><h2>Logs</h2>
     <div id="tabs" role="tablist" aria-label="Logs">
-      <button role="tab" data-tab="changes">Changes</button>
+      <button role="tab" data-tab="events">What happened</button>
       <button role="tab" data-tab="readings">Readings</button>
       <button role="tab" data-tab="journal">Software log</button>
       <button role="tab" data-tab="sessions">Earlier tests</button>
