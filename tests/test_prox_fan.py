@@ -11,6 +11,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -2693,6 +2694,189 @@ class TestLetGo(Base):
             t0 = self.clock.t
             pf.let_go()
             self.assertTrue(10 <= self.clock.t - t0 < 11)
+
+
+class Fan7(RecordedFan):
+    """The response fitted to watched run 7 (session-r14/quiet-1hz.txt, its second start: temperature, state and speed of every second, the 15 s or so of its verification first).
+    `resid`: what the fit leaves over is played back, from there; `wob` and `jit`: a slow wandering and a second's noise instead, RPM/s."""
+    FIR = (69, 199, 64, 11)
+    with open(os.path.join(HERE, "../session-r14/quiet-1hz.txt")) as f:
+        ROWS = [tuple(map(int, x.split())) for x in f]
+    VERIFIED = len(ROWS) - 1027
+
+    def __init__(self, *a, resid=None, wob=0, jit=0, **kw):
+        super().__init__(*a, **kw)
+        self.i, self.wob, self.jit, self.w, self.rng = resid, wob, jit, 0.0, random.Random(7)
+        rows = self.ROWS[self.VERIFIED:]
+        u = [1 if s == 2 else -1 for _, s, _ in rows]
+        self.left = [rows[i + 1][2] - rows[i][2] - sum(a * u[i - k] for k, a in enumerate(self.FIR)) for i in range(60, len(rows) - 1)]
+
+    def run(self, dt, state):
+        super().run(dt, state)
+        if dt > 0:
+            self.w += self.rng.gauss(0, self.wob * math.sqrt(2 / 30)) - self.w / 30
+            more = self.w + self.rng.gauss(0, self.jit)
+            if self.i is not None:
+                self.i += 1
+                more += self.left[self.i % len(self.left)]
+            self.r = max(self.lo, min(self.hi, self.r + more))
+        return int(self.r)
+
+
+class TestHoldBand(FakeTime):
+    """Watched run 7: the median swing in 30 s was 368 RPM of 300 allowed. The everyday controller with the calibrated levels, over 30 minutes of each pattern."""
+    guard, sec = TestEveryday.guard, TestEveryday.sec
+    ROWS = [t for t, _, _ in Fan7.ROWS[Fan7.VERIFIED:]]
+    REPLAYS = {"replay": lambda n, g, R=ROWS: R[n % len(R)], "from the middle": lambda n, g, R=ROWS: R[(n + 500) % len(R)], "+2": lambda n, g, R=ROWS: R[n % len(R)] + 2 * (R[n % len(R)] < 80),
+               "-4": lambda n, g, R=ROWS: R[n % len(R)] - 4, "+5": lambda n, g, R=ROWS: R[n % len(R)] + 5 * (R[n % len(R)] < 78)}
+
+    @staticmethod
+    def noise(mid, amp=0):
+        return lambda n, g: round(mid + amp * math.sin(math.tau * n / 120) + g.gauss(0, 1.5))
+
+    @staticmethod
+    def bursts(mid, top, every, secs):
+        return lambda n, g: round(top + g.gauss(0, 2)) if n % every < secs else round(mid + g.gauss(0, 1.5))
+
+    def begun(self, cls, fan, gen=1, temp=55.0):
+        self.tearDown()
+        self.setUp()
+        levels = [[1, 1188], [2, 4017]]
+        pf.write_json_atomic(pf.CALIB, dict(pf.read_json(pf.CALIB), levels=levels, ec_auto_rpm=1910))
+        pf.write_json_atomic(pf.PROBE, dict(pf.read_json(pf.PROBE), ec_auto_rpm=1910))
+        self.c0 = pf.validate(pf.everyday(dict(cfg(), levels=levels, ec_auto_rpm=1910)))
+        self.guard()
+        self.hw.state_rpm, self.hw.temp_c = {1: 1188, 2: 4017}, temp
+        self.hw.fan = cls(self.hw, self.clock, **dict(dict(lo=1070.0, hi=4017.0, start=4017.0), **fan))
+        c = pf.Controller(self.hw, dict(self.c0), IDENT)
+        self.authorise()
+        c.start()
+        c.gen = gen  # 2: its first reading begins as that of a return does
+        return c
+
+    def drive(self, temps, cls, fan, secs=1801, **kw):
+        """`temps(n, rng)`: by the seconds since the top state was verified. Thermal priority is checked at every second by the readings alone. Returns the controller and [(rpm, target)]."""
+        c, g, rec, hot, low, high, before = self.begun(cls, fan, **kw), random.Random(5), [], 0, 0, False, None
+        while len(rec) < secs:
+            t = self.hw.temp_c = float(min(100, temps(len(rec), g)))
+            self.sec(c)
+            hot = hot + 1 if t >= 85 else 0
+            low = low + 1 if high and t <= 81 else 0
+            high = (high or hot >= 2) and low < 6  # six readings: five seconds
+            self.assertEqual(c.th_high, high, (len(rec), t))
+            if c.verified:
+                rec.append((self.hw.firmware_rpm(), c.target))
+                if high:
+                    self.assertEqual((c.target, c.demand, c.cur_state), (4017, 4017, 2))
+                elif before is not None:
+                    self.assertGreaterEqual(c.target, before - 50.001)
+                before = c.target
+        self.assertIsNone(c.heat)
+        return c, rec
+
+    def test_quiet_work_meets_the_three_limits(self):
+        for name, temps in {"replay": self.REPLAYS["replay"], "steady 55": lambda n, g: 55, **{f"noise at {m}": self.noise(m) for m in (64, 66, 72, 76)}, "66+-3": self.noise(66, 3), "72+-3": self.noise(72, 3)}.items():
+            for cls, fan in ((Fan7, {}), (Fan7, {"scale": 0.85}), (Fan7, {"scale": 1.15}), (RecordedFan, {}), (RampFan, {}), (RampFan, {"lag": 5.0})):
+                with self.subTest(name, cls=cls.__name__, fan=fan):
+                    worst, med, p95 = TestRevision12.judge(self.drive(temps, cls, fan)[1])
+                    self.assertTrue(worst <= 0.15 and med <= 300 and p95 <= 600, (worst, med, p95))
+
+    def test_the_recorded_leftovers_meet_tracking_and_median(self):
+        """The ten cases of the trial that the limits were chosen on, its single readings over 94 C cut as they were there. The same not cut: tracking, and the swing as characterisation (the first is 302 RPM)."""
+        for cut in (94, 100):
+            got = {(name, at): TestRevision12.judge(self.drive(lambda n, g, f=temps: min(cut, f(n, g)), Fan7, {"resid": at})[1]) for name, temps in self.REPLAYS.items() for at in (1, 400)}
+            for k, (worst, med, p95) in got.items():
+                print(f"hold band, recorded leftovers up to {cut} C {k}: {worst:.1%} / {med:.1f} / {p95}{'' if med <= 300 and p95 <= 600 else ' over'}")
+            for k, (worst, med, _) in got.items():
+                with self.subTest(k, cut=cut):
+                    self.assertLessEqual(worst, 0.15)
+                    if cut == 94:
+                        self.assertLessEqual(med, 300)
+            if cut == 94:
+                self.assertGreaterEqual(sum(p95 <= 600 for _, _, p95 in got.values()), 6, got)
+
+    def test_harder_fans_and_bursts_still_track(self):
+        """Characterisation, not a pass of the swing limits: a fan that wanders all the time, one that drifts up at low speed, and bursts, where thermal priority surges it on purpose."""
+        burst = {f"{m} to {t}, {s} of {e} s": self.bursts(m, t, e, s) for m, t, e, s in ((62, 84, 20, 2), (62, 84, 45, 4), (65, 83, 30, 3), (60, 80, 60, 8))}
+        for name, temps, cls, fan, limit in [("replay", self.REPLAYS["replay"], Fan7, f, 0.15) for f in ({"wob": 8}, {"wob": 15}, {"jit": 20})] + [
+                (f"noise at {m}", self.noise(m), RecordedFan, {"drift": 30.0}, 0.15) for m in (56, 60)] + [
+                (n, t, cls, f, None) for n, t in burst.items() for cls, f in ((Fan7, {}), (Fan7, {"scale": 1.15}), (RecordedFan, {"drift": 30.0}))]:
+            with self.subTest(name, fan=fan):
+                worst, med, p95 = TestRevision12.judge(self.drive(temps, cls, fan)[1])
+                print(f"hold band, characterised {name} {cls.__name__} {fan}: {worst:.1%} / {med:.0f} / {p95}")
+                if limit:
+                    self.assertLessEqual(worst, limit)
+
+    def test_the_recorded_return_begins_warm(self):
+        """As it was, the readings of its verification included and its single readings up to 100 C not cut."""
+        rows = [t for t, _, _ in Fan7.ROWS]
+        c = self.begun(Fan7, {}, gen=2, temp=float(rows[0]))
+        self.sec(c)
+        self.assertEqual(c.ema, 86)
+        each = iter(rows)
+        c, rec = self.drive(lambda n, g: next(each, rows[-1]), Fan7, {}, secs=1027, gen=2, temp=float(rows[0]))
+        self.assertGreaterEqual(rec[0][0], 3900)
+        self.assertLessEqual(max(a[1] - b[1] for a, b in zip(rec, rec[1:])), 50.001)
+        self.assertLess(rec[-1][1], 3000)
+
+    def test_a_correction_is_made_only_outside_the_band_of_its_target(self):
+        c = self.begun(Fan7, {})
+        while not c.verified:
+            self.sec(c)
+        c.cfg.update(slew_up_rpm_s=0, slew_down_rpm_s=0)
+        for everyday, bands in ((True, {1999: 220, 2000: 275, 2500: 275, 2999: 275, 3000: 220}), (False, {1999: 220, 2500: 220, 3000: 220})):
+            c.cfg["heat_yields"] = everyday
+            for tgt, band in bands.items():
+                for off in (-band - 1, -band, -band + 1, 0, band - 1, band, band + 1):  # the held speed less the target
+                    for state in (1, 2):
+                        with self.subTest(everyday=everyday, target=tgt, off=off, state=state):
+                            c.writes = [(-math.inf, 1)]  # the last write is long ago
+                            c.target, c.cur_state, c.high_band, c.th_high = tgt, state, False, False
+                            c.pos = tgt + off + (172.5 if state == 2 else -172.5)
+                            c._modulate(1.0)
+                            kept = state == 2 and off < -band or state == 1 and off > band  # a second more of the state that corrects it
+                            self.assertEqual(c.cur_state, state if kept else 3 - state)
+
+    def test_crossing_the_ends_of_the_band_leaves_no_swing(self):
+        """Targets around 2,000 and 3,000 RPM, again and again, from both ends of the speed, a write late now and then; afterwards the fan is still."""
+        for mid in (65.0, 72.27):
+            for start in (1100.0, 4017.0):
+                for late in (0, 0.3):
+                    with self.subTest(mid=mid, start=start, late=late):
+                        c, real, n = self.begun(RampFan if late else Fan7, {"start": start}), self.hw.set_state, [0]
+
+                        def set_state(*a):
+                            n[0] += 1
+                            self.clock.t += late * (n[0] % 7 == 0)
+                            real(*a)
+                        self.hw.set_state, rec = set_state, []
+                        while len(rec) < 1200:
+                            self.hw.temp_c = mid + (3 if len(rec) % 80 < 40 else -3) * (len(rec) < 800)
+                            self.sec(c)
+                            if c.verified:
+                                rec.append((self.hw.firmware_rpm(), c.target))
+                        self.assertLessEqual(TestRevision12.judge(rec)[0], 0.15)
+                        y = [r for r, _ in rec[1000:]]
+                        if not late:
+                            self.assertLessEqual(max(y) - min(y), 100)
+
+    def test_the_answer_to_heat(self):
+        c = self.begun(Fan7, {})
+        self.hw.temp_c = 65
+        self.sec(c, 900)
+        self.assertAlmostEqual(c.target, 2000, delta=1)
+        self.hw.temp_c, n = 80, 0
+        while not c.high_band and n < 200:
+            self.sec(c)
+            n += 1
+        self.assertTrue(72 <= n <= 74, n)  # 45 s of smoothing: 77 C of 65 to 80 after 72.4 s
+        self.hw.temp_c = 65
+        self.sec(c, 400)
+        self.hw.temp_c = 85
+        self.sec(c)
+        self.assertFalse(c.th_high)
+        self.sec(c)
+        self.assertEqual((c.th_high, c.target, c.cur_state), (True, 4017, 2))
 
 
 class TestBoost(FakeTime):

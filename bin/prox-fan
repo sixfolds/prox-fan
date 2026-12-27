@@ -180,7 +180,7 @@ def everyday(cfg):
     """The one everyday configuration: this calibration, the settings that passed T6 in revision 13, and the everyday heat limits, for about 80 C
     under load (review 44). Only its curve, never slower than everyday_floor() (validate), auto_return and always are the operator's."""
     own, (lo, hi) = cfg["heat_yields"], sorted(l[1] for l in cfg["levels"])
-    return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, always=cfg["always"], ema_tau_s=30,
+    return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, always=cfg["always"], ema_tau_s=45,
                 curve=cfg["curve"] if own else [[55, max(lo, 1500)], [65, max(lo, 2000)], [77, min(hi, 3650)], [80, hi]], shortfall_ratio=0.75,
                 start_max_c=75, hot_c=90, hot_hold_s=10, crit_c=95, crit_hold_s=5, guard_abort_c=90,
                 thermal_high_c=85, thermal_release_c=81)
@@ -1993,7 +1993,9 @@ class Controller:
             self.demand = tgt
             top = self.cur_state == hi[0]
             held = self.pos + (-0.5 if top else 0.5) * c["ramp_rpm_s"]  # the mean speed if the states now alternate
-            if lo[1] < tgt < hi[1] and abs(held - tgt) <= c["ramp_hold_rpm"]:
+            # everyday use, 2,000 to 3,000 RPM: one correction is a whole second of a state, 345 RPM, and 220 made too many of them (watched run 7)
+            hold = 275 if c["heat_yields"] and 2000 <= tgt < 3000 else c["ramp_hold_rpm"]
+            if lo[1] < tgt < hi[1] and abs(held - tgt) <= hold:
                 state = lo[0] if top else hi[0]
             else:
                 state = hi[0] if tgt >= hi[1] or (tgt > lo[1] and self.pos < tgt) else lo[0]
