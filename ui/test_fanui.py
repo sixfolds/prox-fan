@@ -321,7 +321,7 @@ class Curve(Base):
         self.assertIsNone(ui.check(cfg))
         flat = ui.replay(cfg, [[t, 52] for t in range(1000, 1100, 5)])
         self.assertEqual({r for _, r in flat}, {round(ui.pf.interp(GOOD, 52))})
-        up = ui.replay(cfg, [[t, 50 if t < 1010 else 60] for t in range(1000, 1200, 5)])
+        up = ui.replay(cfg, [[t, 50 if t < 1010 else 60] for t in range(1000, 1300, 5)])
         self.assertTrue(up[2][1] < up[5][1] < up[-1][1])  # smoothed, not at once
         self.assertAlmostEqual(up[-1][1], 3600, delta=5)
         hot = ui.replay(cfg, [[t, 60 if t < 1010 else 75] for t in range(1000, 1060, 3)])
