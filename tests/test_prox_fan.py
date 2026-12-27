@@ -2398,7 +2398,7 @@ class TestAlways(FakeTime):
     def test_only_the_heat_is_worth_another_try(self):
         """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest.
         Review 64 as well: the record says itself whether the machine is cool, contradicts itself nowhere, and is not too old when everything was read."""
-        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0, full_at=self.clock.t - 4, cool=False), dict(pending=False, owes={}, cool=False)
+        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0, full_at=self.clock.t - 4, cool=False), dict(pending=False, owes={}, cool=False, full_since=1.0, full_at=self.clock.t - 4)
         t = self.clock.t
         for name, guard, beat, temp, kind in (
                 ("hot", hot, {}, 92, pf.NotYet), ("warm", warm, {}, 70, pf.NotYet), ("hot, no reserve", hot, {"reserve": False}, 92, pf.Refuse), ("warm, no reserve", warm, {"reserve": False}, 70, pf.Refuse),
@@ -2415,6 +2415,8 @@ class TestAlways(FakeTime):
                 ("hot and healthy, not at full speed", dict(hot, healthy=True, healthy_since=0.0, full_since=None), {}, 70, pf.Refuse),
                 ("hot, and says cool without a word on full speed", dict(hot, cool=True, full_at=None), {}, 92, pf.Refuse), ("hot, the fan slow", dict(hot, rpm=3000), {}, 92, pf.Refuse),  # review 74, 466
                 ("hot, just at full speed", dict(hot, rpm=4500), {}, 92, pf.NotYet), ("hot, no fan speed", dict(hot, rpm=None), {}, 92, pf.Refuse), ("hot, full speed at another time", dict(hot, full_at=0.5), {}, 92, pf.Refuse),
+                ("warm, healthy by no full speed", dict(warm, full_since=None, rpm=3000), {}, 70, pf.Refuse), ("warm, no word on full speed", dict(pending=False, owes={}, cool=False), {}, 70, pf.Refuse),  # review 75, 467
+                ("cold, healthy by no full speed", dict(warm, full_since=None, rpm=3000), {}, 50, pf.Refuse),
                 ("warm, healthy without a temperature", dict(warm, temp_c=None), {}, 70, pf.Refuse), ("warm, healthy without a fan speed", dict(warm, rpm=None), {}, 70, pf.Refuse), ("warm, the same", dict(warm, cool=True, full_since=1.0), {}, 76, pf.Refuse),  # review 72, 463
                 ("warm, too long ago", dict(warm, cool=True, full_since=1.0, full_at=t - 5, temp_c=70.0, rpm=5600, mean_c=70.0), {}, 76, pf.NotYet),
                 ("warm, not for long enough", dict(warm, cool=True, full_since=t - 299.9, full_at=t, temp_c=70.0, rpm=5600, mean_c=70.0), {}, 74, pf.Refuse),  # review 73, 465
@@ -3317,6 +3319,26 @@ class TestBoost(FakeTime):
                     rc, rec = self.go(self.heat, until=900)
                 self.assertEqual((rc, len(self.offs), len(did), os.path.exists(pf.INHIBIT)), (rc_, offs, 2, False), rec["reason"])
                 self.assertEqual(len(pf.read_json(pf.RETURNED)["returns"]), 1)  # it stays used
+
+    def test_a_guard_that_counts_no_full_speed_is_no_matter_of_heat(self):
+        """Review 75, 467: healthy, the fan slow, and the first reading of a return is too warm. With full speed in the record the return only waits."""
+        real = pf.Controller._start_readings
+        for kw, rc_, offs in (({"full_since": None, "rpm": 3000}, pf.EXIT_YIELD, 1), ({}, pf.EXIT_STOPPED, 2)):
+            with self.subTest(kw):
+                self.tearDown()
+                self.setUp()
+                did = []
+
+                def readings(ctl, back=False):
+                    warm = real(ctl, back)
+                    if back and not did:
+                        did.append(1)
+                        self.guard(cool=False, temp_c=70.0, **kw)
+                        warm = "CPU at 76C, not under start_max_c"
+                    return warm
+                with mock.patch.object(pf.Controller, "_start_readings", readings):
+                    rc, rec = self.go(self.heat, until=900)
+                self.assertEqual((rc, len(self.offs), did, len(pf.read_json(pf.RETURNED)["returns"]), os.path.exists(pf.INHIBIT)), (rc_, offs, [1], offs - 1, False), rec["reason"])
 
     def test_a_guard_that_says_cool_without_showing_it_is_a_refusal(self):
         """Review 73, 465: 5 minutes that are none, or heat, in the record itself, before the reservation and after it. Review 74, 466: so is heat at a full speed that is none."""
