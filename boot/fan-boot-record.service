@@ -24,7 +24,8 @@ Restart=on-failure
 RestartSec=2
 # It can write nowhere but in its own folder, not to the fan or the power limits either.
 ProtectSystem=strict
-ProtectKernelTunables=yes
+# Named here, for ProtectKernelTunables= alone left /sys open to be written on systemd 255.
+ReadOnlyPaths=/sys /proc/sys
 ProtectHome=yes
 # Not PrivateNetwork=: that has a /sys of its own, in which the writes to the fan would not be seen.
 RestrictAddressFamilies=AF_UNIX
