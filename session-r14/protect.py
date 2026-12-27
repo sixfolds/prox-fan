@@ -85,10 +85,9 @@ def rd(path):
 
 
 def rj(path):
-    """A JSON record, or None."""
+    """A JSON record, or None; `withdrawn` if its writer took it back."""
     try:
-        with open(path) as f:
-            v = json.load(f)
+        v = pf.read_json(path)
         return v if isinstance(v, dict) else None
     except ERR:
         return None

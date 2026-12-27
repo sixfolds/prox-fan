@@ -4391,6 +4391,42 @@ class TestEverydayGuard(FakeTime):
             self.assertEqual(pf.guard(), pf.EXIT_ERROR)
         self.assertEqual(len(n), 3)
 
+    def test_the_guard_ends_when_its_record_can_be_neither_renewed_nor_taken_back(self):
+        """Review 79, 470: its record counts only while it lives. Not when it could be taken back, and never in an emergency."""
+        full, stuck = OSError(errno.ENOSPC, "full"), OSError(errno.EROFS, "read-only")
+        for name, taken_back, emergency, looks in (("stuck", stuck, None, 3), ("taken back", None, None, 6), ("emergency", stuck, "x", 6)):
+            with self.subTest(name):
+                pf.remove(pf.GUARD_STATUS)
+                n, real, utime = [], pf.Guard.tick, os.utime
+
+                def tick(g):
+                    n.append(1)
+                    g.emergency = None
+                    r = real(g)
+                    g.emergency = emergency
+                    return r
+
+                def sync(fd):
+                    if len(n) >= 3:
+                        raise full
+
+                def back(*a):
+                    if taken_back:
+                        raise taken_back
+                    utime(*a)
+
+                def nap(s):
+                    if len(n) == 6:
+                        raise KeyboardInterrupt
+                with mock.patch.multiple(pf, in_unit=lambda u: True, load_config=lambda: self.c0, Hw=lambda: self.hw), mock.patch.multiple(pf.Guard, tick=tick, watched=lambda g, fb: fb), \
+                        mock.patch.multiple(pf.os, fsync=sync, utime=back), mock.patch.object(pf.time, "sleep", nap):
+                    if looks == 3:
+                        self.assertEqual(pf.guard(), pf.EXIT_ERROR)
+                    else:
+                        with self.assertRaises(KeyboardInterrupt):
+                            pf.guard()
+                self.assertEqual((len(n), pf.read_guard().get("withdrawn", False)), (looks, taken_back is None))
+
     def test_the_guard_does_not_start_without_its_thread(self):
         """Review 35, 291: before the first reading, which may hang; its stop hook then protects."""
         self.hw.fail["temp"], before = AssertionError("read before that was known"), list(self.hw.events)
@@ -5799,6 +5835,10 @@ class TestGuard(Base):
                                                   "mono": time.monotonic(), "invocation": "CTLINV"}, **kw))
         put()
         self.assertEqual(pf.load_ok(), 0)
+        os.utime(pf.GUARD_STATUS, (0, 0))  # its writer took it back: that starts none, and ends none (review 79, 471)
+        self.assertEqual((pf.load_ok(), pf.load_ok(True)), (1, 0))
+        os.utime(pf.GUARD_STATUS)
+        self.assertEqual(pf.load_ok(), 0)
         pf.set_inhibit("x")
         self.assertEqual(pf.load_ok(), 1)
         pf.remove(pf.INHIBIT)
@@ -6393,6 +6433,30 @@ class TestExperiments(Base):
                     self.assertEqual(self.probe(require_guard=True), 2)
                 self.assertIn(why, self.result(pf.PROBE)["reason"])
                 self.assertEqual(manual, [])
+                pf.remove(pf.HB_FAILED)
+                pf.remove(pf.OWNER)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_a_guard_that_took_its_record_back_gives_no_manual_control(self):
+        """Review 79, 471: healthy at the first look under the lock; what it sees while the ownership is written it cannot publish."""
+        real = pf.set_owner
+        for lost in (True, False):
+            with self.subTest(lost):
+                before = len(self.hw.events)
+                tell = lambda: pf.renew(pf.GUARD_STATUS, {"pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "invocation": "G"})
+                tell()
+
+                def owner(state, who):
+                    real(state, who)
+                    if state == "held" and lost:
+                        with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                            tell()
+                with mock.patch.multiple(pf, unit_invocation=lambda u: "G", other_guard=lambda c: False, set_owner=owner):
+                    rc = self.probe(require_guard=True)
+                if lost:
+                    self.assertEqual(rc, 2)
+                    self.assertIn("no longer healthy", self.result(pf.PROBE)["reason"])
+                self.assertEqual(("set_manual",) in self.hw.events[before:], not lost)
                 pf.remove(pf.HB_FAILED)
                 pf.remove(pf.OWNER)
 

@@ -284,14 +284,22 @@ def write_json_atomic(path, obj):
         raise
 
 
+class StillThere(OSError):
+    """A record that could be neither renewed nor taken back."""
+
+
 def renew(path, rec):
     """write_json_atomic() for a record that a start is allowed by. If it fails, the one before is no word for a start any more, for its writer has seen more since: its time becomes 0, which needs
     no space (470). It stays for all that protects: what is due, when full speed was seen, and control that goes on until its writer was silent for too long."""
     try:
         write_json_atomic(path, rec)
-    except OSError:
-        with contextlib.suppress(OSError):  # there may be none
+    except OSError as e:
+        try:
             os.utime(path, (0, 0))
+        except FileNotFoundError:
+            pass
+        except OSError as e2:
+            raise StillThere(e2.errno, f"{path}: neither renewed ({e}) nor taken back ({e2})") from e
         raise
 
 
@@ -2799,9 +2807,9 @@ def _experiment_pre(hw, cfg, ident):
 
 
 def guard_fits(ginv, cfg):
-    """By one record: the guard `ginv` is healthy, fresh and of this configuration's mode."""
+    """By one record, its last word: the guard `ginv` is healthy, fresh and of this configuration's mode."""
     g = healthy_guard(ginv) if ginv else None
-    return g is not None and guard_matches(g, cfg)
+    return g is not None and not g.get("withdrawn") and guard_matches(g, cfg)
 
 
 def _experiment(name, out, body, hw, cfg, ident, pre=None):
@@ -3457,6 +3465,8 @@ def guard():
             g.said_at = now
         except OSError as e:
             log(f"guard: status: {e}")
+            return not isinstance(e, StillThere)
+        return True
 
     g = Guard(cfg, Hw(), do_abort)
     watch = CapFallback(g.hw, due=g.self_due) if cfg["heat_yields"] else None
@@ -3474,7 +3484,9 @@ def guard():
         if g.ready and not sent_ready:
             notify("READY=1")
             sent_ready = True
-        publish(t, r)
+        if not publish(t, r) and g.emergency is None:  # its record counts only while it lives: so that, too, takes it back (470)
+            log("guard: its last record cannot be taken back; ending (the stop hook aborts)")
+            return EXIT_ERROR
         if watch is not None and watch.threaded and watch.thread is None:  # nothing would watch over the next observation, which may hang (397)
             log("guard: no thread to watch over it any more; ending (the stop hook aborts)")
             return EXIT_ERROR
@@ -3645,7 +3657,7 @@ def load_ok(running=False):
 
 def load_records_ok(s, g, cinv, ginv, running=False, now=None):
     """The part of load_ok() that waits for nothing: the two records, by the invocations that systemd gave before, at `now`."""
-    guarded = good_guard(g, ginv, now) or (running and g.get("everyday") is True and list(g.get("owes") or ()) == ["heat"] and g.get("invocation") == ginv
+    guarded = (good_guard(g, ginv, now) and (running or not g.get("withdrawn"))) or (running and g.get("everyday") is True and list(g.get("owes") or ()) == ["heat"] and g.get("invocation") == ginv
                                            and is_num(g.get("temp_c")) and is_num(g.get("rpm")) and g["rpm"] >= DEFAULTS["guard_min_rpm"]
                                            and g.get("policy") == s.get("policy") and g.get("emergency") is None and fresh(g, now))
     return bool(cinv is not None and s.get("invocation") == cinv and s.get("mode") == "curve"

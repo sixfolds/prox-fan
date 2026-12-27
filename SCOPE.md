@@ -290,6 +290,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      memory or a forger could write are out of scope from here on, by the word of the reviewer.
    - **Changes of review 78:** a guard or a permanent watcher that cannot publish what it saw takes back its record before that: the file stays, for all that protects, but its time becomes 0, and by such a record nothing starts
      and nothing returns, until the next one is there (470). A record that could not be written leaves no file behind.
+   - **Changes of review 79:** a guard that can neither renew its record nor take it back ends, for a record counts only while its writer lives (470); the permanent watcher then trips, which asks for full
+     speed. The limit of that is accepted: a `/run` that turns read-only between the publication of a start and the next second. A record that was taken back starts no experiment and no load either (471).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
