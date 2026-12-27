@@ -201,6 +201,15 @@ itself, by its own rules and with full speed verified 7 s later: the guard asked
 Such spikes of one or two seconds also come at full fan speed (31 times in an hour, 25 of them a single reading 5 s apart), so they say nothing about the
 curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in a row, and the curve is faster and can be set by the operator.
 
+## Second watched run of revision 14 (2026-12-27)
+
+Two hours at a constant 65 W, begun and ended with full speed verified. The curve ran five times (66 min, 19 min, then 14 to 62 s), gave up five times after 10 s of heat without an answer, and came back
+four times by itself after 5 to 9 minutes at full speed. The fourth return was the last that is allowed in an hour, so the run ended itself. Both independent answers to every end came within 7.1 s of 30; no cycle was lost;
+in 30 s the fan mostly moved 11 RPM. The review accepted the handback and all four returns. Not shown: thirty minutes at lower speeds, everyday work that varies, and the sound.
+
+Much of the heat came from the session's own watcher and keeper, which read a growing folder over and over: at full fan speed the processor fell from 87 C to 49 C and from 66 W to 29 W within 18 s, in which they ended.
+The newer revision lists that folder once; the next run measures it. A stuck program on a guest had been closed during the run.
+
 ## Decisions
 
 - 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.
@@ -216,4 +225,4 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 2. The attended run of up to eight hours approved by review 47, begun 2026-12-26: temperatures at the new low speeds, returns after heat, sound.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
 4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
-   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 80 are made on branch `unattended`; next is review 81. The attended run of the curve began on 2026-12-27.
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 80 are made on branch `unattended`; review 81 left none open and approved unattended use after a clean attended run, with a separate qualification over a real restart.
