@@ -265,6 +265,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      that is answered late, by caps that were due for another one, is an inhibit of its own as well (453). An inhibit counts as written once its name is on the disk too; else the next way to write it is tried (455).
    - **Changes of review 67:** in permanent use every look at the guard on the way to control wants its whole record, with nothing pending or owed (457); once control has begun it may owe something. A watcher that
      is asked to retire tries at once to write the reason of a missed deadline, and every 3 s from then on (456).
+   - **Changes of review 68:** what is still owed and what is still to be written are looked at in one moment before the watcher retires, and the reasons in force once more after that (458). The reason of a missed deadline
+     stays in the inhibit until the operator has read it, once, however many others come after it (459).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

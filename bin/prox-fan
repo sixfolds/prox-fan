@@ -579,6 +579,7 @@ def inhibits(raw=True):
 
 
 NO_REASON = "no reason given"
+MISSED = "cooling not verified in time"  # in the reason of a missed deadline
 
 
 def inhibit_lines(path, text=None):
@@ -616,14 +617,17 @@ def why_blocked():
 def set_inhibit(reason):
     """Prepend a reason, keeping earlier ones, under a short lock. Without the lock (1 s), or if the history cannot be written, the reason gets
     a file of its own, which blocks as well (inhibits): so it replaces nothing. Nobody without the lock ever writes the inhibit itself. True once
-    the file and its name are on the disk: after a power cut it must still be there (455)."""
+    the file and its name are on the disk: after a power cut it must still be there (455). A missed deadline stays until somebody has read it, however many reasons come after it, and is there once
+    however often it was tried (459)."""
     line = f"{now_utc()} {reason}\n"
     try:
         with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock") as held:
             if held:
-                lines = [line[:-1]] + (inhibit_lines(INHIBIT) if os.path.exists(INHIBIT) else [])
-                if len(lines) > 10:  # newest nine, the original reason, and all that nobody has explained
-                    lines = lines[:9] + [x for x in lines[9:-1] if NO_REASON in x] + lines[-1:]
+                lines = inhibit_lines(INHIBIT) if os.path.exists(INHIBIT) else []
+                if MISSED not in reason or all(x.split(" ", 1)[-1] != reason for x in lines):
+                    lines.insert(0, line[:-1])
+                if len(lines) > 10:  # newest nine, the original reason, all that nobody has explained, and every missed deadline
+                    lines = lines[:9] + [x for x in lines[9:-1] if NO_REASON in x or MISSED in x] + lines[-1:]
                 write_sync(INHIBIT, "\n".join(lines) + "\n")
                 sync_dir(INHIBIT)
                 return True

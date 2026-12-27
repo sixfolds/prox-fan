@@ -596,9 +596,6 @@
  "not os.path.exists(f\"{pr.RUN}/tripped\") and pr.inhibited() is None, f\"more -> True, f\"more": [
   "test_review_of_a_stop"
  ],
- "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued): -> if self.may_go(self.ask_at, issued):": [
-  "test_retirement"
- ],
  "load[\"began\"] < at and (load[\"end\"] -> (load[\"end\"]": [
   "test_decided_under_the_load"
  ],
@@ -1120,9 +1117,6 @@
  "        if pf.set_inhibit(m[0]):\n            m[2] = True ->         pf.set_inhibit(m[0])\n        m[2] = True": [
   "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
  ],
- "owed or self.enf.unsaid or ATTENDED and ( -> owed or ATTENDED and (": [
-  "test_no_retirement_by_old_readings_or_at_other_power"
- ],
  "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed ->         if False:\n            self.missed": [
   "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
  ],
@@ -1143,5 +1137,17 @@
  ],
  "        self.enf.leaving = True\n -> ": [
   "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "and self.enf.rests() and -> and not self.enf.owed and": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ " and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"): ->  and self.may_go(self.ask_at, issued):": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"): -> if self.may_go(self.ask_at, issued):": [
+  "test_retirement"
+ ],
+ "return not self.owed and not self.unsaid -> return not self.owed": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
  ]
 }

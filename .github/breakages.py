@@ -214,7 +214,6 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "min(seen) > t0,", "True,"),
  (S, "if got != found or late:", "if late:"),
  (S, "not os.path.exists(f\"{pr.RUN}/tripped\") and pr.inhibited() is None, f\"more", "True, f\"more"),
- (P, "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued):", "if self.may_go(self.ask_at, issued):"),
  (S, "load[\"began\"] < at and (load[\"end\"]", "(load[\"end\"]"),
  (S, "if not at or at[0] > t0 or last < t1:", "if not at:"),
  (S, "    left_by_watcher()\n    need(pr.inhibited() is None, \"inhibited meanwhile\")", "    need(pr.inhibited() is None, \"inhibited meanwhile\")"),
@@ -370,14 +369,17 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "there(rev), rev=rev, owed=", "there(rev), owed="),
  (P, "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} | ", "set() | "),
  (P, "        if pf.set_inhibit(m[0]):\n            m[2] = True", "        pf.set_inhibit(m[0])\n        m[2] = True"),
- (P, "owed or self.enf.unsaid or ATTENDED and (", "owed or ATTENDED and ("),
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if False:\n            self.missed"),
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if self.me == \"watcher\":\n            self.missed"),
  (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if not ATTENDED:\n            self.missed"),
  (P, "        if late:\n            self._miss(d)\n", "        pass\n"),
  (P, "(Capper.RETRY_S if self.leaving else m[3])", "m[3]"),
  (P, "min(2 * m[3], 384)", "Capper.RETRY_S"),
- (P, "        self.enf.leaving = True\n", "")]
+ (P, "        self.enf.leaving = True\n", ""),
+ (P, "and self.enf.rests() and", "and not self.enf.owed and"),
+ (P, " and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"):", " and self.may_go(self.ask_at, issued):"),
+ (P, "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"):", "if self.may_go(self.ask_at, issued):"),
+ (P, "return not self.owed and not self.unsaid", "return not self.owed")]
 
 RUNNER = """
 import io, json, sys, unittest

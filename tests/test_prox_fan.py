@@ -4719,6 +4719,20 @@ class TestRecover(Base):
         self.assertEqual(len(lines), 10)
         self.assertTrue(lines[-1].endswith("first"))
 
+    def test_a_missed_deadline_stays_until_somebody_reads_it(self):
+        """Review 68, 459: a trip before it, many reasons after it, and tried more than once."""
+        missed = [f"watcher: {pf.MISSED}: {x}" for x in ("full start since 1.0", "heat hot since 2.0")]
+        pf.set_inhibit("fan under 800 RPM")
+        for m in missed:
+            pf.set_inhibit(m)
+            for i in range(12):
+                pf.set_inhibit(f"trip {i}")
+            self.assertTrue(pf.set_inhibit(m))
+        got = [x.split(" ", 1)[1] for x in pf.read(pf.INHIBIT).splitlines()]
+        self.assertEqual(got, [f"trip {i}" for i in range(11, 2, -1)] + missed[::-1] + ["fan under 800 RPM"])
+        self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), 0)
+        self.assertFalse(pf.blocked())
+
     def test_a_reason_counts_once_its_name_is_on_the_disk(self):
         """Review 66, 455: the file is in its place, and the folder cannot be synchronized; then the next way is tried."""
         real = pf.sync_dir

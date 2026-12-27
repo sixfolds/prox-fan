@@ -2372,6 +2372,32 @@ class MonitorTest(Base):
             self.run_all(1, watch)
             self.assertFalse(w.enf.leaving)
 
+    def test_a_deadline_missed_while_the_retirement_is_decided(self):
+        """Review 68, 458: the enforcer answers a duty late while the monitor waits for a file; nothing of that duty is on the disk."""
+        now, came = [lambda: None], []
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: now[0]()), mock.patch.object(pr, "inhibited", lambda: "new" if came else None), mock.patch.dict(os.environ, INVOCATION_ID=INV):
+            w, watch = self.process(pr.watch, INV)
+            self.run_all(10, watch)
+            t = self.clock()
+            self.run_all(6, watch)
+            w.ask_at = t
+            pr.pf.write_json_atomic(pr.RUN + "/watch.retire", {"invocation": INV, "inhibit": None, "at": self.clock()})
+            self.assertTrue(w.may_go(t, self.clock()))
+            w.crew.broken = ("record", "inhibit")
+            w.enf.owe("heat", "hot", self.clock() - 31, 30, "95 C")
+            self.assertEqual((pr.duties(), len(w.enf.left)), ([], 1))
+            now[0] = lambda: [w.enf._met(d, "full speed", True) for d in w.enf.left] and None
+            self.assertFalse(w.may_go(t, self.clock()))
+            self.assertEqual((w.enf.left, w.enf.unsaid), ([], True))
+            now[0] = lambda: None
+            self.assertFalse(w.leave("watch"))
+            for m in w.enf.missed.values():
+                m[2] = True  # it is written now
+            self.assertTrue(w.may_go(t, self.clock()))
+            now[0] = lambda: came.append(1)
+            self.assertFalse(w.leave("watch"))  # not by the reasons that the request knew
+            self.assertFalse(pr.retired("watch", INV))
+
     def test_no_retirement_by_old_readings_or_at_other_power(self):
         w, watch = self.process(pr.watch, INV)
         self.run_all(10, watch)
