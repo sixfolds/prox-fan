@@ -265,8 +265,7 @@ def turn_on(hw, curve=True):
             break
         pf.sleep(0.5)
     if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then; if that is not healthy any more, the start itself says why
-        guard = lambda left: pf.healthy_guard(pf.unit_invocation("prox-fan-guard.service", min(pf.SYSTEMCTL_TIMEOUT_S, left)) or "")
-        ready(lambda left: pf.watcher_ready(guard(left)), "prox-fan-watch.service", "the permanent watcher", again=True)
+        ready(watched, "prox-fan-watch.service", "the permanent watcher", again=True)
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
@@ -278,6 +277,16 @@ def turn_on(hw, curve=True):
         raise ValueError("the curve did not start; `fan` shows the state")
     print("The fan curve is on" + ("; it rests at full speed after heat." if resting() else "."))
     return 0
+
+
+def watched(left):
+    """Is the permanent watcher ready for the guard as it is now? Within `left` seconds: after them nothing more is asked."""
+    end = pf.clock() + left
+    inv = pf.unit_invocation("prox-fan-guard.service", min(pf.SYSTEMCTL_TIMEOUT_S, left)) or ""
+    if pf.clock() >= end:
+        return False
+    g = pf.healthy_guard(inv)
+    return pf.clock() < end and pf.watcher_ready(g)
 
 
 def ready(good, unit, what, again=False):
@@ -296,7 +305,8 @@ def ready(good, unit, what, again=False):
     while (left := end - pf.clock()) > 0:
         if good(left) and pf.clock() < end:
             return
-        pf.sleep(min(0.5, max(0, end - pf.clock())))
+        if (left := end - pf.clock()) > 0:
+            pf.sleep(min(0.5, left))
     raise late
 
 

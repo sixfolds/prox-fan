@@ -261,6 +261,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Changes of review 65:** the emergency caps have their threads for both power interfaces of this machine from the start, also for one that is not there yet when the watcher or its reserve begins, and look for
      nothing when they are due (452). A deadline that the permanent watcher itself saw late is an inhibit, tried until it is on the disk: a cooling failure wants a review although the cooling came back, after the
      next boot too (453). The record of the guard must be whole and fresh for a cold start as well, and the second wait of `fan on` asks for nothing once its 45 s are over (448).
+   - **Changes of review 66:** a guard's record that says healthy at 90 C or more counts nowhere, neither for a start nor at any later look on the way to control (448, 454). A deadline of the permanent watcher
+     that is answered late, by caps that were due for another one, is an inhibit of its own as well (453). An inhibit counts as written once its name is on the disk too; else the next way to write it is tried (455).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

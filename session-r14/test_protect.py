@@ -990,6 +990,25 @@ class EnforcerTest(Base):
                     self.run_for(6)
                     self.assertEqual((self.e.left, len(said), self.e.missed), ([], n, {}))
 
+    def test_two_missed_deadlines_and_caps_that_are_verified_late(self):
+        """Review 66, 453: the second duty is overdue and answered in one and the same look, after caps that were due for the first."""
+        self.e, t, said = pr.Enforcer("watcher", self.fan, self.temp, self.capper), self.clock(), []
+        self.capper.works = False
+        with mock.patch.object(pr, "ATTENDED", False), mock.patch.object(pr.pf, "set_inhibit", lambda why: said.append(why) or True):
+            self.e.owe("full", "start", t, 30, "the watch starts")
+            self.e.owe("heat", "hot", t + 1.5, 30, "95 C")
+            self.run_for(31, rpm=1900, temp=95.0)
+            self.assertEqual((len(said), len(self.capper.calls)), (1, 2))
+            for k in (31.05, 32.0, 32.95):
+                self.e.proof.add(5600, t + k, True, t + k, t + k)
+            self.clock.t = t + 33.5
+            self.capper.ok_at = t + 33.2
+            self.e.step()
+            self.assertEqual((self.e.left, len(self.capper.calls)), ([], 2))
+            self.assertEqual([(x in said[0], y in said[-1]) for x, y in (("full start", "heat hot"), (f"due by {t + 30:.1f}", f"due by {t + 31.5:.1f}"))], [(True, True)] * 2)
+            self.run_for(3)
+            self.assertEqual((len(said), self.e.missed), (2, {}))
+
     def test_a_file_that_comes_back_is_removed_again(self):
         """Reviews 53 to 56, 421, 424 and 429: a late write or a removal that failed, in permanent use; and at every end what is answered, and only that."""
         t, late = self.clock(), lambda: pr.owe("full", "x", t, 30, "why")

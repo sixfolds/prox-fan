@@ -654,7 +654,7 @@ class Enforcer:
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
         self.asked, self.said = None, None  # the steps' challenge, and the last one answered
-        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that is tried again, written]
+        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that is tried again, written, how often it was tried]
 
     @property
     def left(self):
@@ -692,16 +692,20 @@ class Enforcer:
         """Is the reason of a missed deadline still not on the disk?"""
         return any(not m[2] for m in list(self.missed.values()))
 
+    def _miss(self, d):
+        """Somebody has to look before anything starts by itself again, after the next boot too, although the cooling may be back by then, or came too late just now (453). Of any process but
+        the permanent watcher that is its stop hook's."""
+        if self.me == "watcher" and not ATTENDED:
+            self.missed.setdefault(d["file"], [f"{self.me}: cooling not verified in time: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']}", -math.inf, False, 0])
+
     def _blame(self, late):
-        """Somebody has to look before anything starts by itself again, after the next boot too, although the cooling may be back by then (453). Tried until it is written; the caps wait for none of it."""
-        for d in late:
-            self.missed.setdefault(d["file"], [f"{self.me}: cooling not verified in time: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']}", -math.inf, False])
+        """Each reason is tried until it is on the disk, less and less often: an attempt may leave a file. The caps wait for none of it. `late`: the files of those not answered yet."""
         for f, m in list(self.missed.items()):
             if m[2]:
-                if all(d["file"] != f for d in late):
+                if f not in late:
                     del self.missed[f]
             elif clock() >= m[1]:
-                m[1] = clock() + Capper.RETRY_S
+                m[1], m[3] = clock() + Capper.RETRY_S * 2 ** min(m[3], 7), m[3] + 1
                 self.capper.crew.send(("inhibit",), self._inhibit, m)
 
     @staticmethod
@@ -775,6 +779,8 @@ class Enforcer:
                     log(f"OWED {d['kind']} by {d['by']:.1f} (taken over): {d['why']}")
 
     def _met(self, d, how, late):
+        if late:
+            self._miss(d)
         with self.lock:
             self.owed.pop(d["file"], None)
             self.rev += 1
@@ -817,7 +823,9 @@ class Enforcer:
         late = [d for d in self.left if now >= due(d)]
         if late:
             self.capper.step("; ".join(f"{d['kind']} {d['name']}: {d['why']}" for d in late)[:400])
-        self._blame(late if self.me == "watcher" and not ATTENDED else [])  # of any other process that is its stop hook's
+        for d in late:
+            self._miss(d)
+        self._blame({d["file"] for d in late})
         self._answer(looked)
         self.beat = clock()
 

@@ -349,7 +349,8 @@ class FanTest(unittest.TestCase):
                 self.assertEqual((self.run_fan("on")[0], ("resume",) in calls, limit), (rc, rc == 0, [45]))
         for ask, first in ((5, 40), (45, None)):  # review 65, 448: nothing is asked for, or started, once the 45 s are over
             with self.subTest(ask=ask):
-                calls, left, t = self.switch(), [], pf.clock()
+                calls, left, t, slept, real = self.switch(), [], pf.clock(), [], pf.sleep
+                pf.sleep = lambda s: slept.append(s) or real(s)
 
                 def never(s):
                     left.append(s)
@@ -358,7 +359,14 @@ class FanTest(unittest.TestCase):
                 with mock.patch.object(pf, "systemctl", lambda *a, **kw: calls.append(kw["timeout"]) or subprocess.CompletedProcess(a, 0, "", "")), self.assertRaisesRegex(ValueError, "not ready"):
                     fan.ready(never, "x.service", "x", again=True)
                 self.assertEqual((pf.clock() - t, calls), (45, [first] if first else []))
-                self.assertGreater(min(left), 0)
+                self.assertGreater(min(left + slept), 0)
+        for slow, asked in (("manager", []), ("guard", ["guard"]), (None, ["guard", "watcher"])):  # review 66: nor are the records read any more
+            with self.subTest(slow=slow):
+                self.switch()
+                did, took = [], lambda who, s: slow == who and pf.sleep(s)
+                with mock.patch.multiple(pf, unit_invocation=lambda u, s: took("manager", s) or "INV", healthy_guard=lambda inv: did.append("guard") or took("guard", 3) or {},
+                                         watcher_ready=lambda g: did.append("watcher") or True):
+                    self.assertEqual((fan.watched(3), did), (slow is None, asked))
         pf.watcher_ready = lambda *a: bool(there)
         self.units = ["prox-fan-watch.service"]
         self.switch(start_rc=1)
@@ -491,7 +499,7 @@ class FanTest(unittest.TestCase):
         real = pf.load_config
         self.addCleanup(setattr, pf, "load_config", real)
         pf.load_config = lambda path=None: real(pf.CONF)
-        good = {"everyday": True, "policy": pf.policy(pf.everyday(real(pf.CONF))), "invocation": "INV", "pid": 1, "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0}
+        good = {"everyday": True, "policy": pf.policy(pf.everyday(real(pf.CONF))), "invocation": "INV", "pid": 1, "healthy": False, "emergency": None, "pending": False, "owes": {}, "full_since": 1.0, "temp_c": 99.0}
         for bad in ({}, {"emergency": "x"}, {"pending": True}, {"owes": {"heat": 1.0}}, {"owes": None}, {"full_since": None}, {"temp_c": 60.0}, {"temp_c": None}, {"invocation": "OTHER"}, {"mono": 1.0 - 1e6}, {"policy": "x"}, {"everyday": False}):
             with self.subTest(bad):
                 self.units, calls = [], self.switch(hw=Hot, healthy=False)

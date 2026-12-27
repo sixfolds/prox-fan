@@ -369,10 +369,12 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "sealed({\"at\": clock(), \"judged\": judged, \"rev\"", "sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\""),
  (P, "there(rev), rev=rev, owed=", "there(rev), owed="),
  (P, "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} | ", "set() | "),
- (P, "late if self.me == \"watcher\" and not ATTENDED else []", "[]"),
- (P, "late if self.me == \"watcher\" and not ATTENDED else []", "late"),
  (P, "        if pf.set_inhibit(m[0]):\n            m[2] = True", "        pf.set_inhibit(m[0])\n        m[2] = True"),
- (P, "owed or self.enf.unsaid or ATTENDED and (", "owed or ATTENDED and (")]
+ (P, "owed or self.enf.unsaid or ATTENDED and (", "owed or ATTENDED and ("),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if False:\n            self.missed"),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if self.me == \"watcher\":\n            self.missed"),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if not ATTENDED:\n            self.missed"),
+ (P, "        if late:\n            self._miss(d)\n", "        pass\n")]
 
 RUNNER = """
 import io, json, sys, unittest

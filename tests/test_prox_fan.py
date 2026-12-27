@@ -2384,6 +2384,7 @@ class TestAlways(FakeTime):
                 ("hot, no word on that", {k: v for k, v in hot.items() if k != "cool"}, {}, 92, pf.Refuse), ("hot, null", dict(hot, cool=None), {}, 92, pf.Refuse), ("hot, a number", dict(hot, cool=0), {}, 92, pf.Refuse),
                 ("cold, no word on that", dict(pending=False, owes={}), {}, 50, pf.Refuse), ("cold and waits", dict(warm, pending=True), {}, 50, pf.Refuse), ("cold and owes", dict(warm, owes={"heat": 1.0}), {}, 50, pf.Refuse),
                 ("cold, other settings", dict(warm, policy="x"), {}, 50, pf.Refuse), ("cold, a slow reading", dict(warm, mono=t - 2.9), {}, 50, pf.Refuse), ("cold, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 50, pf.Refuse),
+                ("hot and healthy, gone after the first look", dict(hot, healthy=True, healthy_since=0.0, pid=-9), {}, 92, pf.Refuse),
                 ("hot and healthy, not at full speed", dict(hot, healthy=True, healthy_since=0.0, full_since=None), {}, 70, pf.Refuse),
                 ("hot and healthy", dict(hot, healthy=True, healthy_since=0.0), {}, 92, pf.Refuse), ("hot, just in time", dict(hot, mono=t - 2.9), {}, 92, pf.NotYet),
                 ("hot, a slow lookup", dict(hot, mono=t - 2.9, pid=-7), {}, 92, pf.Refuse), ("warm, just in time", dict(warm, mono=t - 2.9), {"stock_at": t - 2.9}, 70, pf.NotYet),
@@ -2394,14 +2395,14 @@ class TestAlways(FakeTime):
                     hw.temp = lambda: self.clock.sleep(0.2) or temp
                 self.guard(**guard)
                 self.beat(**beat)
-                real, first = pf.read_json, ["then" in name]
+                real, first, there = pf.read_json, ["then" in name], [True]
 
                 def read(path):
                     if path == pf.GUARD_STATUS and first.pop() if first else False:
                         raise OSError("x")
                     return real(path)
                 with mock.patch.multiple(pf, read_json=read, load_config=lambda *a: dict(self.c0), qualify=lambda *a: [], identity=lambda hw: IDENT, session_left=lambda: None, other_guard=lambda *a: False,
-                                         pid_alive=lambda pid: pid == os.getpid() or pid == -7 and self.clock.sleep(0.2) is None), self.assertRaises(pf.Refuse) as cm:
+                                         pid_alive=lambda pid: pid == os.getpid() or pid == -7 and self.clock.sleep(0.2) is None or pid == -9 and there != [] and there.pop()), self.assertRaises(pf.Refuse) as cm:
                     pf._resume(hw)
                 self.assertIs(type(cm.exception), kind, cm.exception)
                 self.assertFalse(os.path.exists(pf.RESUME_AUTH))
@@ -3267,6 +3268,46 @@ class TestBoost(FakeTime):
                 self.assertNotIn(("set_ovr", False), self.hw.events)
                 self.assertNotIn(("set_manual",), self.hw.events)
                 self.assertNotIn(self.hw.events[did[0]:][:1], ([("set_state", 1)], [("set_state", 2)]))
+
+    def test_a_guard_that_contradicts_itself_admits_nothing(self):
+        """Review 66, 454: healthy at 92 C, at any moment of a start or a return."""
+        def begin(when, gen=1):
+            self.tearDown()
+            self.setUp()
+            self.hw.ovr, self.hw.temp_c, self.hw.fan = True, 50, lambda: 5600 if self.hw.ovr else 4000
+            self.guard()
+            if gen == 1:
+                self.authorise()
+            real, off, seen, torn = pf.Controller._start_readings, self.hw.set_ovr, [], lambda: self.guard(temp_c=92.0, cool=False)
+
+            def readings(ctl, back=False):
+                seen.append(1)
+                if when == "lock" and len(seen) == 2:
+                    torn()
+                return real(ctl, back)
+
+            def set_ovr(on):
+                off(on)
+                if when == "off" and not on:
+                    torn()
+
+            def record(record=pf.record_run, **kw):
+                record(**kw)
+                if when == "published":
+                    torn()
+            if when == "before":
+                torn()
+            self.hw.set_ovr = set_ovr
+            c = pf.Controller(self.hw, dict(self.c0), IDENT, gen)
+            with mock.patch.object(pf.Controller, "_start_readings", readings), mock.patch.object(pf, "record_run", record), self.assertRaises((pf.Refuse, pf.Fault)) as cm:
+                c.start(**({"again": lambda: when == "reserved" and torn() or "n", "guard": "GUARDINV"} if gen > 1 else {}))
+            return cm.exception
+        for when, gen in (("before", 1), ("lock", 1), ("published", 1), ("off", 1), ("before", 2), ("lock", 2), ("reserved", 2), ("published", 2), ("off", 2)):
+            with self.subTest(when=when, gen=gen):
+                e = begin(when, gen)
+                self.assertIs(type(e), pf.Fault if when == "off" else pf.Refuse, e)
+                self.assertEqual([x for x in self.hw.events if x[0] in ("set_manual", "set_state")], [])
+                self.assertIs(self.hw.ovr, when != "off")
 
     def test_heat_does_not_hide_that_the_first_start_saw_no_full_speed(self):
         """Review 64, 451: 80 C and 3,000 RPM in one and the same observation, before or under the lock, and full speed again a moment later."""
@@ -4664,6 +4705,25 @@ class TestRecover(Base):
         lines = pf.read(pf.INHIBIT).splitlines()
         self.assertEqual(len(lines), 10)
         self.assertTrue(lines[-1].endswith("first"))
+
+    def test_a_reason_counts_once_its_name_is_on_the_disk(self):
+        """Review 66, 455: the file is in its place, and the folder cannot be synchronized; then the next way is tried."""
+        real = pf.sync_dir
+        for fails, ok in ((0, True), (1, True), (2, True), (3, False)):
+            with self.subTest(fails=fails):
+                self.tearDown()
+                self.setUp()
+                left = [1] * fails
+
+                def sync(path):
+                    if left:
+                        left.pop()
+                        raise OSError(5, "I/O")
+                    real(path)
+                with mock.patch.object(pf, "sync_dir", sync):
+                    self.assertIs(pf.set_inhibit("why"), ok)
+                self.assertEqual((pf.blocked(), len(pf.inhibits())), (True, min(3, fails + 1)))
+                self.assertTrue(all(pf.read(f).strip().endswith(" why") for f in pf.inhibits()))
 
     def test_a_reason_without_the_lock_replaces_nothing(self):
         """It has a file of its own, which blocks as well."""
