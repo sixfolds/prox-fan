@@ -314,8 +314,8 @@ def record():
     ok("the curve runs by itself with the recorder there", wait(curve, 150) and active("prox-fan-record"))
     ok("the recorder was ready before the watcher began", 0 < int(show("prox-fan-record", "ActiveEnterTimestampMonotonic")) <= int(show("prox-fan-watch", "InactiveExitTimestampMonotonic")))
     pid = show("prox-fan-record", "MainPID")
-    tries = [sh("nsenter", "-t", pid, "-m", "sh", "-c", f"echo 1 > {f}").returncode for f in ("/sys/class/thermal/cooling_device0/cur_state", "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", pf.OWNER, "/etc/prox-fan.json")]
-    ok(f"in its place nobody can write to the fan, the limits, the records or the settings {tries}", all(tries))
+    tries = [sh("nsenter", "-t", pid, "-m", "sh", "-c", f"echo madvise > {f}").returncode for f in ("/sys/kernel/mm/transparent_hugepage/enabled", pf.OWNER, "/etc/prox-fan.json")]  # the stand-ins for the fan and the limits are bound to be written; on the machine they are in /sys itself
+    ok(f"in its place nobody can write to /sys, the records or the settings, outside of it to /sys {tries}", all(tries) and sh("sh", "-c", "echo madvise > /sys/kernel/mm/transparent_hugepage/enabled").returncode == 0)
     time.sleep(15)
     t0 = time.monotonic()
     rc = shutdown()
