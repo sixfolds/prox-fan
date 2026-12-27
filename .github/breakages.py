@@ -368,18 +368,19 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (P, "sealed({\"at\": clock(), \"judged\": judged, \"rev\"", "sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\""),
  (P, "there(rev), rev=rev, owed=", "there(rev), owed="),
  (P, "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} | ", "set() | "),
- (P, "        if pf.set_inhibit(m[0]):\n            m[2] = True", "        pf.set_inhibit(m[0])\n        m[2] = True"),
- (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if False:\n            self.missed"),
- (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if self.me == \"watcher\":\n            self.missed"),
- (P, "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed", "        if not ATTENDED:\n            self.missed"),
  (P, "        if late:\n            self._miss(d)\n", "        pass\n"),
  (P, "(Capper.RETRY_S if self.leaving else m[3])", "m[3]"),
  (P, "min(2 * m[3], 384)", "Capper.RETRY_S"),
  (P, "        self.enf.leaving = True\n", ""),
- (P, "and self.enf.rests() and", "and not self.enf.owed and"),
- (P, " and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"):", " and self.may_go(self.ask_at, issued):"),
- (P, "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"):", "if self.may_go(self.ask_at, issued):"),
- (P, "return not self.owed and not self.unsaid", "return not self.owed")]
+ (P, "and self.enf.rests() == rev and", "and self.enf.rests() is not None and"),
+ (P, "return self.rev if not self.owed and not self.unsaid else None", "return self.rev if not self.owed else None"),
+ (P, "        if inhibited() != known:\n            return False\n", ""),
+ (P, "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued, r.get(\"inhibit\")):", "if self.may_go(self.ask_at, issued, inhibited()):"),
+ (P, "here, full, now = attend_age(), j.proof.at(asked), clock()", "here, full, now = attend_age(), j.proof.at(asked), issued"),
+ (P, "        if pf.set_inhibit(*m[0]):\n            m[2] = True", "        pf.set_inhibit(*m[0])\n        m[2] = True"),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            why =", "        if False:\n            why ="),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            why =", "        if self.me == \"watcher\":\n            why ="),
+ (P, "        if self.me == \"watcher\" and not ATTENDED:\n            why =", "        if not ATTENDED:\n            why =")]
 
 RUNNER = """
 import io, json, sys, unittest

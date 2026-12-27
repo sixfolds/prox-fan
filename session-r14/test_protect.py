@@ -976,7 +976,7 @@ class EnforcerTest(Base):
                 self.setUp()
                 self.e, t, said, broken = pr.Enforcer(me, self.fan, self.temp, self.capper), self.clock(), [], [1, 1]
 
-                def inhibit(why):
+                def inhibit(why, at):
                     return False if broken and broken.pop() else said.append(why) or True
                 with mock.patch.object(pr, "ATTENDED", attended), mock.patch.object(pr.pf, "set_inhibit", inhibit):
                     self.e.owe("full", "start", t, 30, "the watch starts")
@@ -994,7 +994,7 @@ class EnforcerTest(Base):
         """Review 66, 453: the second duty is overdue and answered in one and the same look, after caps that were due for the first."""
         self.e, t, said = pr.Enforcer("watcher", self.fan, self.temp, self.capper), self.clock(), []
         self.capper.works = False
-        with mock.patch.object(pr, "ATTENDED", False), mock.patch.object(pr.pf, "set_inhibit", lambda why: said.append(why) or True):
+        with mock.patch.object(pr, "ATTENDED", False), mock.patch.object(pr.pf, "set_inhibit", lambda why, at: said.append(why) or True):
             self.e.owe("full", "start", t, 30, "the watch starts")
             self.e.owe("heat", "hot", t + 1.5, 30, "95 C")
             self.run_for(31, rpm=1900, temp=95.0)
@@ -2039,7 +2039,7 @@ class MonitorTest(Base):
                                   (pr, "rapl", dict), (pr, "msr", lambda *a: 0), (pr, "manager", lambda: self.units()), (pr, "critical", lambda: ([], [])), (pr, "guest", lambda: 1.0),
                                   (pr, "host", lambda: (14_000_000, 0.0, [])), (pr, "temp", lambda: 50.0), (pr, "zones", lambda: ["z"]), (pr, "attend_age", lambda: 1.0),
                                   (pr, "fan_reading", lambda: (self.fan, self.clock(), self.ovr, self.clock())), (pr.Sampler, "start", lambda s: s), (pr, "caps_bad", lambda: []),
-                                  (pr, "lower", lambda z, i: self.acts.append(("cap", i, self.clock()))), (pr.time, "sleep", lambda s: None), (pr.pf, "notify", lambda m: None), (pr.pf, "set_inhibit", lambda why: True),
+                                  (pr, "lower", lambda z, i: self.acts.append(("cap", i, self.clock()))), (pr.time, "sleep", lambda s: None), (pr.pf, "notify", lambda m: None), (pr.pf, "set_inhibit", lambda why, at=None: True),
                                   (pr.Act, "protect", lambda a, why: self.acts.append((a.me, why, self.clock())))):
             m = mock.patch.object(target, name, new)
             m.start()
@@ -2353,7 +2353,7 @@ class MonitorTest(Base):
         """Review 67, 456: the disk takes nothing until long after the cooling is back, and the next ordinary attempt would come too late."""
         t, broken, said = self.clock(), [1], []
         pr.owe("full", "start", t, 30, "never answered")
-        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None), mock.patch.object(pr.pf, "set_inhibit", lambda why: not broken and (said.append(why) or True)):
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: None), mock.patch.object(pr.pf, "set_inhibit", lambda why, at: not broken and (said.append(why) or True)):
             w, watch = self.process(pr.watch, INV)
             self.fan = 1900
             self.run_all(40, watch)
@@ -2374,8 +2374,8 @@ class MonitorTest(Base):
 
     def test_a_deadline_missed_while_the_retirement_is_decided(self):
         """Review 68, 458: the enforcer answers a duty late while the monitor waits for a file; nothing of that duty is on the disk."""
-        now, came = [lambda: None], []
-        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: now[0]()), mock.patch.object(pr, "inhibited", lambda: "new" if came else None), mock.patch.dict(os.environ, INVOCATION_ID=INV):
+        now, look = [lambda: None], [lambda: None]
+        with mock.patch.multiple(pr, ATTENDED=False, attend_age=lambda: now[0]()), mock.patch.object(pr, "inhibited", lambda: look[0]()), mock.patch.dict(os.environ, INVOCATION_ID=INV):
             w, watch = self.process(pr.watch, INV)
             self.run_all(10, watch)
             t = self.clock()
@@ -2386,17 +2386,31 @@ class MonitorTest(Base):
             w.crew.broken = ("record", "inhibit")
             w.enf.owe("heat", "hot", self.clock() - 31, 30, "95 C")
             self.assertEqual((pr.duties(), len(w.enf.left)), ([], 1))
-            now[0] = lambda: [w.enf._met(d, "full speed", True) for d in w.enf.left] and None
             self.assertFalse(w.may_go(t, self.clock()))
+            for d in w.enf.left:
+                w.enf._met(d, "full speed", True)
             self.assertEqual((w.enf.left, w.enf.unsaid), ([], True))
-            now[0] = lambda: None
             self.assertFalse(w.leave("watch"))
             for m in w.enf.missed.values():
                 m[2] = True  # it is written now
             self.assertTrue(w.may_go(t, self.clock()))
-            now[0] = lambda: came.append(1)
-            self.assertFalse(w.leave("watch"))  # not by the reasons that the request knew
-            self.assertFalse(pr.retired("watch", INV))
+            w.crew.broken = ("record",)
+
+            def late():  # and it is written at once, after the reasons in force were looked at
+                w.enf.owe("heat", "hot", self.clock() - 32, 30, "95 C")
+                for d in w.enf.left:
+                    w.enf._met(d, "full speed", True)
+                w.enf._blame(())
+            now[0] = late
+            self.assertFalse(w.may_go(t, self.clock()))
+            self.assertEqual((w.enf.left, w.enf.unsaid), ([], False))
+            now[0] = lambda: None
+            self.assertTrue(w.may_go(t, self.clock()))
+            for what in (lambda: "new", lambda: setattr(self.clock, "t", self.clock.t + 5.2)):  # another reason; or the same after so long that what was read is too old (460)
+                seen = []
+                look[0] = lambda: what() if seen else seen.append(1)
+                self.assertFalse(w.leave("watch"))
+                self.assertEqual((len(seen), pr.retired("watch", INV)), (1, False))
 
     def test_no_retirement_by_old_readings_or_at_other_power(self):
         w, watch = self.process(pr.watch, INV)

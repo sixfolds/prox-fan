@@ -1114,18 +1114,6 @@
  "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} |  -> set() | ": [
   "test_an_interface_that_comes_later"
  ],
- "        if pf.set_inhibit(m[0]):\n            m[2] = True ->         pf.set_inhibit(m[0])\n        m[2] = True": [
-  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
- ],
- "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed ->         if False:\n            self.missed": [
-  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
- ],
- "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed ->         if self.me == \"watcher\":\n            self.missed": [
-  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
- ],
- "        if self.me == \"watcher\" and not ATTENDED:\n            self.missed ->         if not ATTENDED:\n            self.missed": [
-  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
- ],
  "        if late:\n            self._miss(d)\n ->         pass\n": [
   "test_two_missed_deadlines_and_caps_that_are_verified_late"
  ],
@@ -1138,16 +1126,31 @@
  "        self.enf.leaving = True\n -> ": [
   "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
  ],
- "and self.enf.rests() and -> and not self.enf.owed and": [
+ "and self.enf.rests() == rev and -> and self.enf.rests() is not None and": [
   "test_a_deadline_missed_while_the_retirement_is_decided"
  ],
- " and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"): ->  and self.may_go(self.ask_at, issued):": [
+ "return self.rev if not self.owed and not self.unsaid else None -> return self.rev if not self.owed else None": [
   "test_a_deadline_missed_while_the_retirement_is_decided"
  ],
- "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued) and inhibited() == r.get(\"inhibit\"): -> if self.may_go(self.ask_at, issued):": [
+ "        if inhibited() != known:\n            return False\n -> ": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued, r.get(\"inhibit\")): -> if self.may_go(self.ask_at, issued, inhibited()):": [
   "test_retirement"
  ],
- "return not self.owed and not self.unsaid -> return not self.owed": [
+ "here, full, now = attend_age(), j.proof.at(asked), clock() -> here, full, now = attend_age(), j.proof.at(asked), issued": [
   "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "        if pf.set_inhibit(*m[0]):\n            m[2] = True ->         pf.set_inhibit(*m[0])\n        m[2] = True": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if False:\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if self.me == \"watcher\":\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if not ATTENDED:\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
  ]
 }

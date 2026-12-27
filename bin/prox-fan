@@ -614,17 +614,20 @@ def why_blocked():
     return "\n".join(out)
 
 
-def set_inhibit(reason):
+def set_inhibit(reason, at=None):
     """Prepend a reason, keeping earlier ones, under a short lock. Without the lock (1 s), or if the history cannot be written, the reason gets
     a file of its own, which blocks as well (inhibits): so it replaces nothing. Nobody without the lock ever writes the inhibit itself. True once
-    the file and its name are on the disk: after a power cut it must still be there (455). A missed deadline stays until somebody has read it, however many reasons come after it, and is there once
-    however often it was tried (459)."""
-    line = f"{now_utc()} {reason}\n"
+    the file and its name are on the disk: after a power cut it must still be there (455). A missed deadline stays until somebody has read it, however many reasons come after it (459). `at`: when the
+    reason came up, by who may try it more than once: it is the same line every time, wherever it is, and counts once."""
+    line = f"{at or now_utc()} {reason}\n"
     try:
         with file_lock(INHIBIT_LOCK, 1, False, "inhibit lock") as held:
             if held:
-                lines = inhibit_lines(INHIBIT) if os.path.exists(INHIBIT) else []
-                if MISSED not in reason or all(x.split(" ", 1)[-1] != reason for x in lines):
+                try:
+                    lines = inhibit_lines(INHIBIT)
+                except FileNotFoundError:  # nothing else says that there is none: what cannot be read is never replaced (461)
+                    lines = []
+                if at is None or line[:-1] not in lines:
                     lines.insert(0, line[:-1])
                 if len(lines) > 10:  # newest nine, the original reason, all that nobody has explained, and every missed deadline
                     lines = lines[:9] + [x for x in lines[9:-1] if NO_REASON in x or MISSED in x] + lines[-1:]
@@ -660,12 +663,23 @@ def _look(path):
         return None
 
 
+def may_be(path):
+    """Is it there, or can that not be told?"""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        log(f"cannot look for {path}: {e}")
+    return True
+
+
 def unfinished():
     """What an earlier run or a review left open, by files that outlive a reset: nothing starts before somebody has looked."""
     out = []
-    if os.path.lexists(OPEN):
+    if may_be(OPEN):
         out.append("the last everyday run has no confirmed end: the machine or the controller went down while the curve ran or rested after heat")
-    if os.path.lexists(CLAIMED):
+    if may_be(CLAIMED):
         out.append(f"a review of earlier reasons was not finished ({CLAIMED})")
     return out
 
@@ -1417,7 +1431,7 @@ def carry(hw=None):
 def qualify(hw, cfg, ident):
     """Read-only: why curve control may not run here (empty = qualified). Shared by run, resume and validate."""
     reasons = []
-    if os.path.exists(HB_FAILED):
+    if may_be(HB_FAILED):
         reasons.append(f"unresolved experimental handback: {read(HB_FAILED)}")
     if cfg["levels"] is None:
         reasons.append("no calibrated levels")
@@ -2660,7 +2674,7 @@ def _handback(hw, cfg, st, result):
 def _experiment_pre(hw, cfg, ident):
     if blocked():
         raise Refuse(f"inhibited: {why_blocked()}")
-    if os.path.exists(HB_FAILED):
+    if may_be(HB_FAILED):
         raise Refuse(f"an earlier handback failed: {read(HB_FAILED)}")
     ginv = unit_invocation("prox-fan-guard.service") if cfg["require_guard"] else None  # all answers of the manager first: they may take seconds
     if other_guard(cfg):

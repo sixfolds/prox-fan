@@ -654,7 +654,7 @@ class Enforcer:
         self.copied = lambda: None          # tells the reserve of a duty that is new here
         self.looked = None                  # when the last complete reading of the disk began; one at a time, so no earlier one comes in later
         self.asked, self.said = None, None  # the steps' challenge, and the last one answered
-        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit, when that was tried, written, seconds to the next attempt]
+        self.missed = {}                    # by file, each duty that the permanent watcher saw late: [the reason to inhibit and when it came up, when that was tried, written, seconds to the next attempt]
         self.leaving = False                # this process is asked to retire: there is little time left for that
 
     @property
@@ -694,15 +694,17 @@ class Enforcer:
         return any(not m[2] for m in list(self.missed.values()))
 
     def rests(self):
-        """Nothing is owed, and no reason of a missed deadline is still to be written: of one moment, for a duty that is answered late goes from the one to the other (458)."""
+        """The count of the duties if nothing is owed and no reason of a missed deadline is still to be written, else None: of one moment, for a duty that is answered late goes from the one
+        to the other (458). The same count later: no duty came or was answered in between."""
         with self.lock:
-            return not self.owed and not self.unsaid
+            return self.rev if not self.owed and not self.unsaid else None
 
     def _miss(self, d):
         """Somebody has to look before anything starts by itself again, after the next boot too, although the cooling may be back by then, or came too late just now (453). Of any process but
         the permanent watcher that is its stop hook's."""
         if self.me == "watcher" and not ATTENDED:
-            self.missed.setdefault(d["file"], [f"{self.me}: {pf.MISSED}: {d['kind']} {d['name']} since {d['since']:.1f}, due by {d['by']:.1f}: {d['why']} (invocation {os.environ.get('INVOCATION_ID', '?')[:8]})", -math.inf, False, Capper.RETRY_S / 2])
+            why = f"{self.me}: {pf.MISSED}: {d['kind']} {d['name']} since {d['since']:.3f}, due by {d['by']:.1f}: {d['why']} (invocation {os.environ.get('INVOCATION_ID')})"
+            self.missed.setdefault(d["file"], [(why, pf.now_utc()), -math.inf, False, Capper.RETRY_S / 2])
 
     def _blame(self, late):
         """Each reason is tried until it is on the disk, less and less often, as an attempt may leave a file, but at once when this process is asked to retire (456). The caps wait for none of it. `late`: the files of those not answered yet."""
@@ -716,7 +718,7 @@ class Enforcer:
 
     @staticmethod
     def _inhibit(m):
-        if pf.set_inhibit(m[0]):
+        if pf.set_inhibit(*m[0]):
             m[2] = True
 
     def _record(self, d, fn=None):
@@ -1376,15 +1378,17 @@ class Monitor:
                             grd={k: g.get(k) for k in ("invocation", "mono", "healthy", "emergency", "pending", "yield_request", "caps_due", "full_at", "policy")})))
         return state
 
-    def may_go(self, asked, issued):
+    def may_go(self, asked, issued, known=None):
         """`issued` at most RETIRE_S ago, and at rest, by readings that all began after `asked` and are still fresh: full speed, stock power, no control, load, duty or trip, VM and
-        host well. What may take time comes first; the ages are judged last, by the clock of then."""
-        j = self.judge
+        host well, and no other reason in force than `known`. What may take time comes first, the disk with the reasons too; the ages are judged last, by the clock of then (460)."""
+        j, rev = self.judge, self.enf.rests()
         try:
             owed = duties()
         except OSError:
             return False
-        if j is None or owed or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
+        if j is None or owed or rev is None or ATTENDED and (os.path.exists(f"{RUN}/tripped") or power_mode()[0] != "stock"):
+            return False
+        if inhibited() != known:
             return False
         here, full, now = attend_age(), j.proof.at(asked), clock()
         more = (("power", BEAT_S), ("vm", VM_S), ("host", HOST_S)) if ATTENDED else ()
@@ -1392,7 +1396,7 @@ class Monitor:
                 and (not ATTENDED or j.state == "stock" and j.pbad == 0)
                 and all(j.t0[k] > asked and now - j.at[k] <= most for k, most in (("temp", 3), ("rpm", 3), ("ovr", 3), ("mgr", BEAT_S), *more))
                 and j.ovr is True and j.unwell(here, now) is None
-                and self.enf.rests() and not j.loads and not self.enf.capper.writers() and not self.act.aborting)
+                and self.enf.rests() == rev and not j.loads and not self.enf.capper.writers() and not self.act.aborting)
 
     def leave(self, name):
         """Is an acknowledged retirement asked of this invocation, and possible? Refused RETIRE_S after it was issued,
@@ -1410,7 +1414,7 @@ class Monitor:
             pf.remove(ask)
             return False
         self.enf.leaving = True
-        if inhibited() == r.get("inhibit") and self.may_go(self.ask_at, issued) and inhibited() == r.get("inhibit"):  # the disk first; and a reason that came meanwhile (458)
+        if inhibited() == r.get("inhibit") and self.may_go(self.ask_at, issued, r.get("inhibit")):  # the disk first; it looks there once more
             pf.write_json_atomic(f"{RUN}/{name}.retired", {"invocation": r["invocation"]})
             log("retired")
             settled(self.enf)

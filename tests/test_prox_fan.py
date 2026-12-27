@@ -4720,18 +4720,56 @@ class TestRecover(Base):
         self.assertTrue(lines[-1].endswith("first"))
 
     def test_a_missed_deadline_stays_until_somebody_reads_it(self):
-        """Review 68, 459: a trip before it, many reasons after it, and tried more than once."""
+        """Review 68, 459: a trip before it, many reasons after it, and tried more than once, also beside an attempt that hangs with the lock (review 69)."""
         missed = [f"watcher: {pf.MISSED}: {x}" for x in ("full start since 1.0", "heat hot since 2.0")]
         pf.set_inhibit("fan under 800 RPM")
         for m in missed:
-            pf.set_inhibit(m)
+            pf.set_inhibit(m, "T1")
             for i in range(12):
                 pf.set_inhibit(f"trip {i}")
-            self.assertTrue(pf.set_inhibit(m))
+            self.assertTrue(pf.set_inhibit(m, "T1"))
         got = [x.split(" ", 1)[1] for x in pf.read(pf.INHIBIT).splitlines()]
         self.assertEqual(got, [f"trip {i}" for i in range(11, 2, -1)] + missed[::-1] + ["fan under 800 RPM"])
         self.assertEqual(pf.main(["prox-fan", "clear-inhibit"]), 0)
         self.assertFalse(pf.blocked())
+        real, again = pf.sync_dir, []
+
+        def slow(path):
+            if not again:
+                again.append(1)
+                again.append(pf.set_inhibit(missed[0], "T1"))
+            real(path)
+        with mock.patch.object(pf, "sync_dir", slow):
+            self.assertTrue(pf.set_inhibit(missed[0], "T1"))
+        self.assertEqual((again, len(pf.inhibits()), pf.why_blocked()), ([1, True], 2, "T1 " + missed[0]))
+
+    def test_a_history_that_cannot_be_looked_at_is_never_replaced(self):
+        """Review 69, 461: the disk fails for one look, or one reading, and is well again."""
+        def once(real):
+            left = [1]
+
+            def f(path, *a, **k):
+                if path == pf.INHIBIT and left:
+                    left.pop()
+                    raise OSError(5, "I/O")
+                return real(path, *a, **k)
+            return f
+        for name, where, what in (("look", os, "stat"), ("read", pf, "read")):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                pf.set_inhibit("first")
+                pf.set_inhibit(f"watcher: {pf.MISSED}", "T1")
+                with mock.patch.object(where, what, once(getattr(where, what))):
+                    self.assertTrue(pf.set_inhibit("trip"))
+                self.assertEqual(sorted(x.split(" ", 1)[1] for x in pf.why_blocked().splitlines()), ["first", "trip", f"watcher: {pf.MISSED}"])
+
+    def test_what_cannot_be_looked_for_may_be_there(self):
+        self.assertEqual(pf.unfinished(), [])
+        with mock.patch.object(os, "lstat", mock.Mock(side_effect=OSError(5, "I/O"))):
+            self.assertEqual(len(pf.unfinished()), 2)
+            with self.assertRaisesRegex((pf.Refuse, OSError), "handback|No such file"):
+                pf._experiment_pre(self.hw, pf.validate(cfg()), IDENT)
 
     def test_a_reason_counts_once_its_name_is_on_the_disk(self):
         """Review 66, 455: the file is in its place, and the folder cannot be synchronized; then the next way is tried."""
