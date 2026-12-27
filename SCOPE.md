@@ -280,6 +280,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      fresh after the lookup of its process: one that grew too old meanwhile is a refusal, not worth another try (464). The smoother curve was accepted for an attended run.
    - **Changes of review 73:** such a record must show all that the rule itself asks for: 5 minutes between its two times of full speed, the fan at full speed, the temperature under 75 C and the mean of the
      minute at or under 78 C. Otherwise it is no record of this guard, for the boost too (465).
+   - **Changes of review 74:** the same for all that a record of an everyday guard concludes: a time at full speed needs both its times and a fan at full speed, health needs a temperature under 90 C and a
+     fan speed that a guard accepts. So heat is worth another try only by a record that shows the full speed it speaks of (466). The attended run was approved, with conditions.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

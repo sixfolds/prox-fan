@@ -1366,19 +1366,22 @@ def watcher_ready(g=None):
 
 
 def guard_matches(g, cfg):
-    """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration; and it does not contradict itself: no guard is healthy at guard_abort_c, and none
-    calls the machine cool without all that this means. That is judged by the record alone, wherever a guard is asked for (448, 454, 463, 465)."""
+    """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration; and it does not contradict itself. That is judged by the record alone, wherever a
+    guard is asked for (448, 454, 463, 465, 466)."""
+    if cfg["heat_yields"]:
+        return g.get("everyday") is True and g.get("policy") == policy(cfg) and consistent(g, cfg)
     t = g.get("temp_c")
-    return (g.get("everyday", False) is cfg["heat_yields"] and (not cfg["heat_yields"] or g.get("policy") == policy(cfg))
-            and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"])
-            and not (g.get("cool") is True and not cool_shown(g, cfg)))
+    return g.get("everyday", False) is False and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"])
 
 
-def cool_shown(g, cfg):
-    """The guard record `g` shows what Cooling.done() asks for: RETURN_DWELL_S at full speed, in order and before it was written, and temperatures that fit."""
+def consistent(g, cfg):
+    """What an everyday guard's record concludes fits what the same record says it saw: a time at full speed (Guard._count_full), its health (Guard.tick) and a cool machine (Cooling.done)."""
     since, at, mono, rpm, t, mean = (g.get(k) for k in ("full_since", "full_at", "mono", "rpm", "temp_c", "mean_c"))
-    return (all(map(is_num, (since, at, mono, rpm, t, mean))) and 0 <= since <= at <= mono and at - since >= RETURN_DWELL_S
-            and rpm >= FULL_RPM_MIN and t < cfg["start_max_c"] and mean <= RETURN_MEAN_C)
+    if since is not None and not (all(map(is_num, (since, at, mono, rpm))) and 0 <= since <= at <= mono and rpm >= FULL_RPM_MIN):
+        return False
+    if g.get("healthy") is True and not (is_num(t) and t < cfg["guard_abort_c"] and is_num(rpm) and rpm >= cfg["guard_min_rpm"]):
+        return False
+    return g.get("cool") is not True or (since is not None and at - since >= RETURN_DWELL_S and is_num(t) and t < cfg["start_max_c"] and is_num(mean) and mean <= RETURN_MEAN_C)
 
 
 def whole(g):
@@ -2336,8 +2339,8 @@ def guard_for_start(cfg):
 
 
 def proven(g, cfg, now=None):
-    """Did the guard see full speed less than rpm_timeout_s ago, in the time at full speed that its `cool` is about? Its record may be younger than that observation (463)."""
-    return cool_shown(g, cfg) and (clock() if now is None else now) - g["full_at"] < cfg["rpm_timeout_s"]
+    """Did the guard, by a record that is `consistent` and says cool, see full speed less than rpm_timeout_s ago? Its record may be younger than that observation (463)."""
+    return (clock() if now is None else now) - g["full_at"] < cfg["rpm_timeout_s"]
 
 
 def guard_calm(ginv, cfg):
@@ -2361,7 +2364,7 @@ def guard_admits(ginv, cfg, kept=None):
     try:
         g = read_guard()
         no_emergency(g, ginv)
-        rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {}
+        rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {} and g["full_since"] is not None
         cool, hot = g["cool"], only_hot(g, ginv, cfg)
         now = clock()
         new = 0 <= now - g["mono"] < FRESH_S

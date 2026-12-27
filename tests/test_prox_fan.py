@@ -1411,7 +1411,7 @@ class TestEveryday(FakeTime):
 
     def guard(self, **kw):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None,
-             "everyday": True, "policy": pf.policy(self.c0), "yield_request": False, "healthy_since": 0.0}
+             "everyday": True, "policy": pf.policy(self.c0), "yield_request": False, "healthy_since": 0.0, "temp_c": 50.0, "rpm": 5600}
         pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
 
     def begun(self, verified=True):
@@ -2398,7 +2398,7 @@ class TestAlways(FakeTime):
     def test_only_the_heat_is_worth_another_try(self):
         """Review 63, 448: before anything is submitted, by one record of the guard, and only with a watcher and a reserve at rest.
         Review 64 as well: the record says itself whether the machine is cool, contradicts itself nowhere, and is not too old when everything was read."""
-        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0, cool=False), dict(pending=False, owes={}, cool=False)
+        hot, warm = dict(healthy=False, healthy_since=None, pending=False, owes={}, temp_c=92.0, full_since=1.0, full_at=self.clock.t - 4, cool=False), dict(pending=False, owes={}, cool=False)
         t = self.clock.t
         for name, guard, beat, temp, kind in (
                 ("hot", hot, {}, 92, pf.NotYet), ("warm", warm, {}, 70, pf.NotYet), ("hot, no reserve", hot, {"reserve": False}, 92, pf.Refuse), ("warm, no reserve", warm, {"reserve": False}, 70, pf.Refuse),
@@ -2413,7 +2413,9 @@ class TestAlways(FakeTime):
                 ("cold, other settings", dict(warm, policy="x"), {}, 50, pf.Refuse), ("cold, a slow reading", dict(warm, mono=t - 2.9), {}, 50, pf.Refuse), ("cold, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 50, pf.Refuse),
                 ("hot and healthy, gone after the first look", dict(hot, healthy=True, healthy_since=0.0, pid=-9), {}, 92, pf.Refuse),
                 ("hot and healthy, not at full speed", dict(hot, healthy=True, healthy_since=0.0, full_since=None), {}, 70, pf.Refuse),
-                ("hot, and says cool without a word on full speed", dict(hot, cool=True), {}, 92, pf.Refuse), ("warm, the same", dict(warm, cool=True, full_since=1.0), {}, 76, pf.Refuse),  # review 72, 463
+                ("hot, and says cool without a word on full speed", dict(hot, cool=True, full_at=None), {}, 92, pf.Refuse), ("hot, the fan slow", dict(hot, rpm=3000), {}, 92, pf.Refuse),  # review 74, 466
+                ("hot, just at full speed", dict(hot, rpm=4500), {}, 92, pf.NotYet), ("hot, no fan speed", dict(hot, rpm=None), {}, 92, pf.Refuse), ("hot, full speed at another time", dict(hot, full_at=0.5), {}, 92, pf.Refuse),
+                ("warm, healthy without a temperature", dict(warm, temp_c=None), {}, 70, pf.Refuse), ("warm, healthy without a fan speed", dict(warm, rpm=None), {}, 70, pf.Refuse), ("warm, the same", dict(warm, cool=True, full_since=1.0), {}, 76, pf.Refuse),  # review 72, 463
                 ("warm, too long ago", dict(warm, cool=True, full_since=1.0, full_at=t - 5, temp_c=70.0, rpm=5600, mean_c=70.0), {}, 76, pf.NotYet),
                 ("warm, not for long enough", dict(warm, cool=True, full_since=t - 299.9, full_at=t, temp_c=70.0, rpm=5600, mean_c=70.0), {}, 74, pf.Refuse),  # review 73, 465
                 ("hot and healthy", dict(hot, healthy=True, healthy_since=0.0), {}, 92, pf.Refuse), ("hot, just in time", dict(hot, mono=t - 2.9), {}, 92, pf.NotYet),
@@ -2828,7 +2830,8 @@ class TestBoost(FakeTime):
         """Review 49, 413: only its own good record of a machine that is not cool enough is worth another try."""
         hot, t = {"healthy": False, "temp_c": 96, "full_since": 1.0}, self.clock.t
         for kw, kind in (({"full_at": t - 4.9}, None), ({"full_at": t - 5}, pf.NotYet), ({"full_at": None}, pf.Refuse), ({"full_since": None}, pf.Refuse), ({"full_since": t, "full_at": t - 1}, pf.Refuse),  # review 71, 463
-                         ({"full_since": ...}, pf.Refuse), (dict(hot, full_at=None, cool=True), pf.Refuse), (dict(hot, full_at=None), pf.NotYet),
+                         ({"full_since": ...}, pf.Refuse), (dict(hot, full_at=None, cool=True), pf.Refuse), (dict(hot, full_at=None), pf.Refuse), (dict(hot, rpm=3000), pf.Refuse), (dict(hot, rpm=4500), pf.NotYet), ({"cool": False, "rpm": 3000}, pf.Refuse),  # review 74, 466
+                         ({"cool": False, "temp_c": None}, pf.Refuse), ({"cool": False, "full_since": None}, pf.Refuse),
                          ({"full_since": t - 300}, None), ({"full_since": t - 299.9}, pf.Refuse), (dict(hot, cool=True), pf.Refuse), ({"temp_c": 75.0, "cool": True}, pf.Refuse), ({"temp_c": None, "cool": True}, pf.Refuse),  # review 73, 465
                          ({"mean_c": 78.0}, None), ({"mean_c": 78.1}, pf.Refuse), ({"mean_c": None}, pf.Refuse), ({"rpm": 4400}, pf.Refuse), ({"full_at": t + 1}, pf.Refuse), ({"full_at": t - 5, "cool": None}, pf.Refuse), ({}, None), ({"cool": False}, pf.NotYet), (hot, pf.NotYet), (dict(hot, pending=True), pf.Refuse), (dict(hot, owes={"heat": 1.0}), pf.Refuse), ({"owes": None}, pf.Refuse), ({"cool": None}, pf.Refuse), ({"pending": True}, pf.Refuse), ({"pending": True, "cool": False}, pf.Refuse),
                          ({"owes": {"loss": 1.0}}, pf.Refuse), ({"mono": 1.0}, pf.Refuse), ({"policy": "x"}, pf.Refuse), ({"invocation": "OTHER"}, pf.Refuse), ({"invocation": "OTHER", "emergency": "x"}, pf.Refuse),
@@ -3316,10 +3319,10 @@ class TestBoost(FakeTime):
                 self.assertEqual(len(pf.read_json(pf.RETURNED)["returns"]), 1)  # it stays used
 
     def test_a_guard_that_says_cool_without_showing_it_is_a_refusal(self):
-        """Review 73, 465: 5 minutes that are none, or heat, in the record itself, before the reservation and after it."""
+        """Review 73, 465: 5 minutes that are none, or heat, in the record itself, before the reservation and after it. Review 74, 466: so is heat at a full speed that is none."""
         real = pf.guard_admits
         for nth in (1, 2):
-            for kw in ({"full_since": 1200.0}, {"cool": True, "healthy": False, "temp_c": 96.0}):
+            for kw in ({"full_since": 1200.0}, {"cool": True, "healthy": False, "temp_c": 96.0}, {"healthy": False, "temp_c": 96.0, "rpm": 3000}):
                 with self.subTest(nth, **kw):
                     self.tearDown()
                     self.setUp()
