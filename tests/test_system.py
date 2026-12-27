@@ -4,7 +4,9 @@ hardware is a stand-in: folders bound over /sys and /dev in every unit and for t
 /run/prox-fan and /run/prox-fan-watch and another boot id. Refuses to run on prox.
 
 With the argument `session` instead: a supervised session's own watcher, keeper and steps around the installed controller, over the faults that it makes on purpose
-(review 49, 407)."""
+(review 49, 407).
+
+With the argument `record`: the recorder of a restart beside them, over boots, a shutdown and its own loss."""
 import glob
 import json
 import os
@@ -31,7 +33,8 @@ sys.path.insert(0, REPO + "/session-r14")
 import fixture  # noqa: E402
 
 SESSION = sys.argv[1:] == ["session"]
-UNITS = ("prox-fan-boot", "prox-fan", "prox-fan-guard", "prox-fan-watch")
+RECORD = sys.argv[1:] == ["record"]
+UNITS = ("prox-fan-boot", "prox-fan", "prox-fan-guard", "prox-fan-watch") + (("prox-fan-record",) if RECORD else ())
 SESSION_UNITS = ("s14-watch", "s14-keeper") if SESSION else ()
 BOUND = {"sys/class": "/sys/class", "sys/module": "/sys/module", "sys/devices/system/cpu": "/sys/devices/system/cpu", "dev/cpu": "/dev/cpu", "boot_id": "/proc/sys/kernel/random/boot_id"}
 if SESSION:
@@ -157,7 +160,7 @@ def power_on(ovr="Enabled", meanwhile=lambda: None):
     for i, w in ((0, 65), (1, 175)):
         swap(os.path.relpath(fixture.limit_file(ROOT, i), ROOT), w * fixture.W)
     time.sleep(2)
-    sh("systemctl", "start", "--no-block", "prox-fan-watch.service", "prox-fan-boot.service")
+    sh("systemctl", "start", "--no-block", *(["prox-fan-record.service"] if RECORD else []), "prox-fan-watch.service", "prox-fan-boot.service")
 
 
 def clear():
@@ -185,6 +188,9 @@ with open(REPO + "/install.sh") as f:
 part = text[text.index("# Recovery helper and units first."):text.index("# Verify the installed units")]
 units = next(line for line in text.splitlines() if line.startswith("UNITS="))
 subprocess.run(["bash", "-euc", f"die() {{ echo \"$*\" >&2; exit 1; }}\n{units}\n{part}"], cwd=REPO, check=True)
+if RECORD:  # by the lines at the top of its unit
+    with open(REPO + "/boot/prox-fan-record.service") as f:
+        subprocess.run(["bash", "-euc", "\n".join(line[4:] for line in f if line.startswith("#   install "))], cwd=REPO, check=True)
 os.makedirs(ROOT + "/bin")
 with open(ROOT + "/bin/systemctl", "w") as f:
     f.write(f"#!/bin/sh\n[ \"$1\" = is-system-running ] && [ -e {ROOT}/stopping ] && echo stopping && exit 1\nexec /usr/bin/systemctl \"$@\"\n")
@@ -295,6 +301,64 @@ for a in (("fan", "always", "on"), ("prox-fan", "carry"), ("prox-fan", "returns"
     r = sh(*a)
     ok(f"{' '.join(a)}: {(r.stdout + r.stderr)[-200:]}", r.returncode == 0)
 
+
+
+def record():
+    """Two boots with the recorder, a shutdown, and its loss in the middle."""
+    sys.path.insert(0, REPO + "/boot")
+    import record as rec
+    out = "/var/lib/prox-fan-record"
+    folders = lambda: sorted(glob.glob(out + "/*"))
+    lines = lambda folder, name: [json.loads(x) for x in open(f"{folder}/{name}.jsonl")] if os.path.exists(f"{folder}/{name}.jsonl") else []
+    power_on()
+    ok("the curve runs by itself with the recorder there", wait(curve, 150) and active("prox-fan-record"))
+    ok("the recorder was ready before the watcher began", 0 < int(show("prox-fan-record", "ActiveEnterTimestampMonotonic")) <= int(show("prox-fan-watch", "InactiveExitTimestampMonotonic")))
+    pid = show("prox-fan-record", "MainPID")
+    tries = [sh("nsenter", "-t", pid, "-m", "sh", "-c", f"echo 1 > {f}").returncode for f in ("/sys/class/thermal/cooling_device0/cur_state", "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", pf.OWNER, "/etc/prox-fan.json")]
+    ok(f"in its place nobody can write to the fan, the limits, the records or the settings {tries}", all(tries))
+    time.sleep(15)
+    t0 = time.monotonic()
+    rc = shutdown()
+    ends = {u: int(show(u, "InactiveEnterTimestampMonotonic")) for u in UNITS}
+    ok(f"shutdown: clean, the recorder last, {time.monotonic() - t0:.0f} s: {rc} {ends}", rc == 0 and max(ends, key=ends.get) == "prox-fan-record" and show("prox-fan-record", "Result") == "success" and not inhibited() and full())
+    one = folders()
+    ok(f"one folder {one}", len(one) == 1)
+    files, notes = lines(one[0], "files"), lines(one[0], "notes")
+    ok(f"nothing is missing, and it ended whole {notes}", [n for n in notes if "lack" in n] == [] and notes[-1].get("end") is True)
+    seen, bad = {}, []
+    for f in files:
+        if "text" in f:
+            seen[f["file"]] = f["text"]
+    for tree in rec.TREES:
+        for d, _, names in os.walk(tree):
+            bad += [f"{d}/{n}" for n in names if not n.endswith((".jsonl", ".tmp", ".new")) and os.path.getsize(f"{d}/{n}") < rec.LARGE and seen.get(f"{d}/{n}") != rec.rd(f"{d}/{n}")]
+    ok(f"the last version of every file is kept, that of the watcher's end too {bad}", not bad and "/run/prox-fan-watch/watch.hb" in seen)
+    with open(one[0] + "/run-prox-fan-cycles.jsonl.tail", "rb") as a, open(pf.CYCLES, "rb") as b:
+        ok("every cycle, byte for byte", a.read() == b.read() != b"")
+    versions = lambda name: len({f["text"] for f in files if f["file"].endswith("/" + name) and "text" in f})
+    ok(f"the versions in between: status {versions('status.json')}, guard {versions('guard.json')}, watcher {versions('watch.hb')}", min(map(versions, ("status.json", "guard.json", "watch.hb"))) >= 15)
+    duties = {f["file"] for f in files if "/duty/" in f["file"] and "text" in f}
+    ok(f"duties that are long answered and deleted {duties}", duties and any(not os.path.exists(f) for f in duties))
+    wrote = {os.path.basename(f["file"]) for f in lines(one[0], "writes") if "watched" not in f}
+    ok(f"the writes to the fan {wrote}", {"pwm1_enable", "cur_state"} <= wrote)
+    cpu, fan = lines(one[0], "cpu"), lines(one[0], "fan")
+    ok(f"its own readings until the end {cpu[-1:]} {fan[-1:]}", len(cpu) > 15 and len(fan) > 15 and isinstance(cpu[-1]["temp_c"], float) and fan[-1]["rpm"] > 1000 and fan[-1]["override"] == "Enabled" and fan[-1]["at"] * 1e6 > ends["prox-fan-watch"] - 4e6)
+    facts = lines(one[0], "facts")
+    ok(f"the machine at the start and at the end {[f['when'] for f in facts]}", [facts[0]["when"], facts[-1]["when"]] == ["start", "end"] and "/usr/local/sbin/prox-fan" in facts[0]["programs"] and facts[0]["files"]["/proc/sys/kernel/random/boot_id"] == get("boot_id"))
+    power_on()
+    ok("the next boot: a folder of its own, the first one stays", wait(curve, 150) and len(folders()) == 2 and folders()[0] == one[0])
+    sh("systemctl", "kill", "--signal=KILL", "prox-fan-record.service")
+    ok("its loss does not touch the curve, and it is back", wait(lambda: len(folders()) == 3 and active("prox-fan-record"), 20) and not wait(lambda: not curve(), 10) and not inhibited())
+    keep, rec.MIN_FREE = rec.Keeper(tempfile.mkdtemp()), 1 << 62
+    keep.write([("x.jsonl", b"x")])
+    ok("a disk that is nearly full gets nothing more", keep.full and not os.listdir(keep.folder))
+    ok("and the shutdown after that is clean", shutdown() == 0 and not inhibited() and full())
+
+
+if RECORD:
+    record()
+    print(f"{N} of {N} system checks passed", flush=True)
+    os._exit(0)
 # ---- boots and shutdowns
 for n in (1, 2):
     power_on()

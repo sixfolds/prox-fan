@@ -121,6 +121,17 @@ jobs:
           sudo CI=true PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_system.py session 2>&1 | tee session-system.txt
           grep -Eqx '([1-9][0-9]*) of \1 system checks passed' session-system.txt
 
+  recorder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The recorder of a restart beside the installed units, under a real systemd
+        run: |
+          set -o pipefail
+          sudo CI=true PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_system.py record 2>&1 | tee record.txt
+          grep -Eqx '([1-9][0-9]*) of \1 system checks passed' record.txt
+
   simulation:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

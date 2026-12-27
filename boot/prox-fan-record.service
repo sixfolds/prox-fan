@@ -1,0 +1,34 @@
+# For the restarts of the qualification, and as long after them as the records are wanted; the fan software neither needs it nor waits for its success.
+# As root, from the folder of the package:
+#   install -D -m0644 boot/record.py /usr/local/lib/prox-fan-record/record.py
+#   install -m0644 boot/prox-fan-record.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now prox-fan-record.service
+# Away again: systemctl disable --now prox-fan-record.service, then these two files. The records stay in /var/lib/prox-fan-record.
+[Unit]
+Description=prox-fan: keeps the records of this boot on the disk (only reads)
+# Up before them, and at a shutdown down after them.
+Before=prox-fan-watch.service prox-fan-guard.service prox-fan.service prox-fan-boot.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -B /usr/local/lib/prox-fan-record/record.py
+StateDirectory=prox-fan-record
+StateDirectoryMode=0700
+# At a boot the watcher waits for this one, so not for long.
+TimeoutStartSec=10
+TimeoutStopSec=40
+Restart=on-failure
+RestartSec=2
+# It can write nowhere but in its own folder, not to the fan or the power limits either.
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+MemoryMax=300M
+OOMScoreAdjust=500
+
+[Install]
+WantedBy=multi-user.target
