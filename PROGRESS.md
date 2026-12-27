@@ -210,6 +210,12 @@ in 30 s the fan mostly moved 11 RPM. The review accepted the handback and all fo
 Much of the heat came from the session's own watcher and keeper, which read a growing folder over and over: at full fan speed the processor fell from 87 C to 49 C and from 66 W to 29 W within 18 s, in which they ended.
 The newer revision lists that folder once; the next run measures it. A stuck program on a guest had been closed during the run.
 
+## Third watched run of revision 14 (2026-12-27)
+
+Ended after 34 minutes, because nobody confirmed being there: the fan was handed back cleanly, but the run does not count as a watched one. What it measured counts. The watcher and the keeper now use 3 % and 0.6 % of a core.
+On a quiet machine (about 29 W, 65 C) the fan ran mostly at 1,800 to 2,600 RPM, but swung too much: 368 RPM in 30 s, median, of 300 allowed. Hence a wider hold band at middle speeds and a slower smoothing, tested
+on the recorded temperatures. One or two busy cores alone reach 100 C for some seconds, also at full fan speed; the heat rules stay as they are.
+
 ## Decisions
 
 - 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.

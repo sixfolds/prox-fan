@@ -29,7 +29,7 @@
   ],
   "cycle_log": true,
   "ec_auto_rpm": 1910,
-  "ema_tau_s": 30,
+  "ema_tau_s": 45,
   "floor_s": 3,
   "guard_abort_c": 90,
   "guard_max_w": null,
@@ -82,5 +82,5 @@
   "valid_timeout_s": 5,
   "zero_rpm_reads": 2
  },
- "policy": "79e7078c5f3f6e13"
+ "policy": "7d72b5353d9ecd45"
 }

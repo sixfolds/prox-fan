@@ -296,6 +296,11 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      reads the records, not after, and judges their age last (473). U4 is met since this review; both points are of test commands that everyday use refuses.
    - **Found in the attended run of 2026-12-27:** the watcher and the keeper each used most of a CPU core, to look twice a second for the answer to every deadline that was ever answered in a session, one
      look at the whole folder for each. Now it is one look for all of them. In permanent use there was no such cost: there an answered deadline leaves no file.
+   - **Fewer corrections at middle speeds** (watched run 7, 2026-12-27): at targets of 1,500 to 2,650 RPM the median swing in 30 s was 368 RPM, over the limit of 300. A correction is a whole second of a
+     state, 345 RPM, and the small wandering of target and fan asked for one in half of all windows. Everyday use now smooths the temperature over 45 s instead of 30, and holds a speed within 275 RPM of a
+     target from 2,000 up to 3,000 RPM; elsewhere, and in tests, 220 stays. Over the recorded temperatures with the recorded leftovers of the fan, simulated: all ten medians within 300 (three with 220 and 30 s,
+     four with 275 alone), and the 600 for p95 met in six of ten. The price: after a step from 65 to 80 C the top speed is asked for after 73 s instead of 49. Thermal priority, two readings at 85 C, is as fast
+     as before. The policies are new: `7d72b5353d9ecd45` by hand, `b0fc3c28145204d5` attended with its own return, `d1f4886724004c63` permanent.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
