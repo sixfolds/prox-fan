@@ -143,20 +143,20 @@ guard's temperature rules end control with an inhibit: safe, but the first real 
 The operator's rule stands: heat never lowers power, the fan answers it.
 
 **What.** Heat ends control through the existing end of control, at verified full speed, without an inhibit (a *yield*). The fan stays there
-until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
+until the CPU has been cool for long enough (point 9), or with `fan return off` until an operator types `fan on`. Every real fault still inhibits. All of it hangs on one key, `heat_yields` (default false): without it
 controller and guard keep revision 13's rules (the exceptions are listed below). Review 31 agreed the design with changes (227-237); reviews 32 to 35 read the code and required more (240-287 built since; 288-295 open, below). Review 36 approved the code for planning the session, with one more change (296, built).
 
-**Manual return, not automatic.** Review 31 would allow only one automatic return per arming, and most of its P1s concern the process that
-would make it. It is left out: 230 (proof of a yield), 232 (death of the supervisor) and the hunting part of 237 have no subject here. The operator
-may still ask for it; nothing below stands in its way.
+**Return after heat.** The operator asked for it on 2026-12-26 (review 44 agreed the design with changes: point 9). The stock-power session runs without it.
 
 1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
-   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, thermal priority 70/67 C, two readings, by default),
-   `start_max_c` 65, `hot_c` 80 for 10 s, `crit_c` 95 (two readings), a mandatory guard and no guard power limit (235). Both processes publish the hash of
+   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, by default), thermal priority 85/81 C (two readings),
+   `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 for 5 s (`crit_hold_s`; a test configuration allows one reading only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
-   The curve is the operator's (`fan curve`), by default 45 C 3,000 RPM to 60 C the calibrated top, and at no temperature slower than
-   revision 13's, 45 C 2,200 RPM to 70 C the top. It is part of the policy hash.
-2. **Yield** (`Controller._heat`): `crit_c` (two readings in a row), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 70 C for 30 s
+   The curve is the operator's (`fan curve`), by default 55 C 1,500, 65 C 2,000, 77 C 3,650 and 80 C 4,017 RPM (operator, 2026-12-27; 70 C 2,000, 80 C 3,200 and 86 C 4,017 before): about 80 C under load is its aim, not a promise, since
+   at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
+   **Smoother** (operator, 2026-12-27; no limit is changed by it): while thermal priority holds the top state the target is the top speed too, so afterwards the speed comes down from there at `slew_down_rpm_s` instead of in one drop. A return
+   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, both times of full speed and the guard's own record.
+2. **Yield** (`Controller._heat`): `crit_c` for 5 s by readings that follow each other (at most 2.5 s apart, none lower or missing; review 48), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
 3. **The end of a run** (242): an everyday start records its invocation and nonce before the override goes off, or refuses (249); its end is recorded when its own
@@ -164,13 +164,13 @@ may still ask for it; nothing below stands in its way.
    Only this hook confirms an end, with full speed verified again and no inhibit, and only then does `fan` show heat as the reason. `resume` does not abort a start whose own confirmed end
    is a refusal, a yield or a stop from outside, once the stop hook has left (265, 275). A stop signal is only noted and looked at between two cycles and before each step of a start, so it cannot replace a fault and a start asked to stop takes no further control (263, 283). A test run ends as in revision 13.
 4. **Guard** (`Guard._answer`) replaces the two temperature rules. Two obligations, each 30 s from its first observation, never restarted (228, 229):
-   - *heat* at or above 85 C: answered by verified full speed or 5 s of cooler readings without a gap. A reading that is still hot 10 s after the first makes it ask the controller to yield.
+   - *heat* at or above 90 C: answered by verified full speed or 3 s of cooler readings without a gap (`HEAT_COOL_S`, for the watcher as well; it was 5 s, and spikes a few seconds apart passed for one long heat). A reading that is still hot 10 s after the first makes it ask the controller to yield.
    - *no curve control* (two observations without a live record of a starting or running controller): answered only by verified full speed, three readings at
      4,500 RPM or more, each followed by the override read Enabled. Cooling or a returning controller does not clear it.
    An answer after its 30 s is an emergency all the same (240). Once answered, full speed must stay (233): the override read Disabled is an emergency at once, a slower
    fan after 5 s, an unreadable override after 10 s. The controller publishes its record before it turns the override off, and an `ending` record as soon as it ends.
 5. **Health and readiness** (234, 247, 248): with nobody in control, `healthy` needs the full speed of this very observation, so one bad reading ends a start or a disarm.
-   Heat at verified full speed is neither an emergency nor pending, and does not keep a guard from starting; `healthy` still needs under 85 C. The controller faults when
+   Heat at verified full speed is neither an emergency nor pending, and does not keep a guard from starting; `healthy` still needs under 90 C. The controller faults when
    its guard has an emergency or its records are 5 s apart by their own time, the start included (276). Test and everyday mode refuse each other's guard, whether or not they require one: a guard unit that is not
    known to be down must show its mode by a fresh record of its own (253, 269, 282).
 6. **Power caps as the last resort** (233, 243-246): `cap_power` lowers both limits of every enabled package zone to 30 W. It lowers only what it could read, so it cannot raise
@@ -186,6 +186,112 @@ may still ask for it; nothing below stands in its way.
    that allows it and while the asking process holds the lock of this one request (281); otherwise it goes on, and `fan off` says that the curve is off and the guard stays (262, 264). Its stop hook verifies full speed once more before it acknowledges, with its own caps armed first (277).
 8. **After a reboot** the calibration of this boot is gone and `fan on` refuses. The override is expected to be Enabled then, but a reset while the
    curve runs may leave it Disabled with the firmware's own fan control: check with `fan` (237).
+9. **The boost** (`Run`, `Rest`; `auto_return`, by default on). After a yield the same process goes through the same recovery, but does not end: `recovering` is published before control is
+   released and `boost` only after full speed was verified. In the boost it owns nothing and commands nothing; heat is no fault there. Lost full speed, a silent or changed guard, unreadable
+   sensors or an inhibit are faults as in control. It takes control again, with a new `Controller` and every check of an ordinary start, when at least 5 minutes at verified full speed without a gap, by its own readings and by the guard's (393), have passed, the time-weighted
+   mean of the last complete minute is at or under 78 C (review 49; it was 72 C, which a steady 65 W never reaches, not even at full speed), the last two readings are under `start_max_c`, and neither the guard nor, with `always`, the watcher waits for anything (`Cooling`, 382). Right before the
+   override goes off, full speed is read once more: anything else there is lost cooling, a fault (379). The return is reserved first: at most 4 in any hour and 24 in any day, kept on disk over restarts and boots. A
+   return of an earlier boot is counted as old as this boot, never older; no calendar is asked. Only `prox-fan returns begin`, by hand, begins that record; missing or damaged, it allows nothing (383). Refused for heat, it tries again a minute
+   later; any other refusal (no allowance left, 384, without `always`; changed settings; an unusable record of returns) ends the run as an ordinary yield at full speed, until somebody turns it on. A stop ends it at any stage, also between two
+   commands of one cycle (385). Nothing returns after the process has died. `fan on` gives a machine at work to the curve by the same rule, as the running guard has seen it; one at or under 65 C at once.
+   An attended run has a **lease** (`lease.json` in the run folder, 387, 391): a controller that began with one reads it in every cycle, before every operating write and before a return, and stops when it is over, taken back or gone, or when the attendance that it names was not renewed. A start that was submitted with one never runs without it. The watcher takes it back with every trip and stop.
+   Each start has a number (`gen`), published with every record, so that guard and watcher owe every one of its ends their 30 s, also of a start they never saw or that systemd was already stopping (294); the last word of a run, `stopped`, names its start too (review 47). Each such duty names its start (392).
+
+10. **Always on** (`always`, off by default; `fan always on`). For use with nobody there. NOT approved, not installed.
+   - **A permanent watcher**, `prox-fan-watch.service`: `session-r14/protect.py watch always` from its own copy in `/usr/local/lib/prox-fan`, with its own readings, judgement, 30 s deadlines, abort and
+     power caps, as in the attended session, but without attendance, keeper and session. A silent guest, a busy host or a power state other than stock lowers no power there: with control running the last is a trip to full speed,
+     with an inhibit. It runs whether the curve is on or not, so somebody still looks after the guard has died (243) or a recovery command was killed (290).
+   - **Each supervises the other.** With `always` the controller takes no control unless this watcher reported in the last 3 s and waits for nothing, by a reading of the power limits that began in those 3 s as well (406), and ends as a fault when it was silent for 8 s; the guard raises an emergency when control goes
+     on 4 s longer. The watcher trips on a silent guard or controller. When it dies, its stop hook goes on with its deadlines, and systemd starts it again (396): only the watcher, never the curve, which its
+     end has inhibited. A duty that nobody answered yet stays on the disk and the next watcher takes it over by its own deadline; a hook that still owes something asks for that watcher itself.
+   - **A reserve** (397, 405): the permanent watcher keeps a second process beside it with every thread already started. It does nothing until the watcher is gone, however that happens; from that moment it keeps the deadlines, the old ones
+     on the disk included, and lowers the power when one passes. It aborts and inhibits nothing, which is the stop hook's, and it stays until nothing is owed or a later watcher has a reserve of its own. Without it no start is admitted. The command that
+     retires the watcher waits only as long as the watcher lives.
+   - **Stock power is a condition of a start** (review 46): with `always` neither the first start nor a return is admitted unless the watcher reads the stock limits just then. Other limits lower no power and restore none; the start waits.
+   - **What the watcher owes is told to its reserve** (410): at once and every second through the reserve's own input, so that no deadline depends on a disk. The reserve counts as there only while it answers for every duty, not older than 6 s. When the watcher is
+     gone it goes on with what it was told, by the old deadlines, and a later reserve relieves it only when that one holds all of it.
+   - **Changes of review 49:** a failed temperature reading is no cooler one for the watcher (411) and begins the 10 s at 90 C of the controller anew (412); every age at an acquisition is judged by one clock at the end, after whatever may wait for a disk (406);
+     a return is tried again only if the guard's own good record says that it is not cool enough, and is refused when that record is missing or inconsistent (413); a session counts as left while a job, a process or a restoration of it is there (399); every
+     automatic yield is in the cycle log once, also one that a stop cuts short (403); an end whose start is not named gets its name from the controller's record of its run, for the same deadline (408); a start without a name proves nothing (371).
+   - **Changes of review 50:** the reserve keeps the deadlines it took over from its first moment on; whether the watcher retired, and whether a later one is there, is read
+     beside that and holds up nothing (414), and only a later reserve that spoke within the last seconds relieves it (410). A duty that was answered before its start was
+     known by its whole name gets that name afterwards and is not owed again (408). A start is worth another try only when nothing but the heat stands against it (413). The
+     10 s at 90 C count by the times of the temperatures, over complete observations without a gap, in the controller and in the evidence alike (412). Whatever keeps the
+     units of a session from being listed or read counts as a session that is still there (399).
+   - **Changes of reviews 51 and 52:** the last word of a resting controller that does not say after which start it was is owed for at once, by the time it was seen, and so it is
+     with the reserve as well (418); the record of its run may name it later, whoever is in control by then, or show that it was the one owed for before: then it is withdrawn
+     (408). The first record of a duty never replaces one that is there (416). A start reads the guard's record once for its first decision: one that cannot be read, or is of
+     other settings, is a refusal and no heat (413). An unusable record of returns ends the authority to return at once, also while it is warm (415). The nonce of a run is the one
+     that was used up under the lock (417). A cycle that a failed write made invalid begins the 10 s at 90 C anew (419).
+   - **Changes of review 53:** no duty is ever withdrawn, which replaces the withdrawal above: an end that turns out to be the one owed for before is one more proof of it, by its own
+     deadline, and the full speed that was established goes on being watched meanwhile (420). In permanent use a duty that was answered leaves no file, whatever was still on its way to
+     the disk (421); the last eight answers whose start is not known yet are kept in memory, and the journal says the name, the duty and its answer when it is known (408). An emergency of
+     the guard at any look during a return is a fault, by that look alone, whatever else refuses or was asked for (422, 423). The reserve that owes nothing any more
+     clears up like the watcher and the hook before it ends (421, review 54).
+   - **Changes of review 55:** the files of answered duties go away at once when a process of the permanent watch ends, before it waits for its own writes, and a write that was prepared
+     earlier cannot bring one back (424). A duty that is gone again between the look at the folder and at the file was answered by another process, and is no unreadable one (425). Every
+     look at the guard's record on the way back to the curve goes through no_emergency(), the one of the boost as well (426).
+   - **Changes of review 56,** the first by a design agreed with the reviewer beforehand, which replaces what reviews 53 to 55 added about the files of answered duties. Without the death of
+     a protecting process every deadline holds as before. **When one dies, the others enforce what it owed no later than 6 s after the original deadline.** So a duty about cooling that was
+     taken over leaves at least 6 s for three readings of one's own, and one that was answered already ends there and not in caps (424, 428, 429). The files are best effort: a file of an
+     answered duty that comes back is removed again. The end of a watcher counts from its last complete round of judgement, which its reserve and its heartbeat know (427). A damaged duty,
+     from a file or the pipe, is an unreadable one, due at once, and holds up no other (430). An emergency in any record of the expected guard counts, whatever else is wrong with it (431).
+     Every age before a start is judged after the last lookup (432). A return asks the guard again after its reservation, and once more at the very end (433).
+   - **Changes of review 57:** what the watcher tells its reserve counts from the first reading of a loss that it has not concluded yet (434). Heat that the guard reports after the
+     reservation of a return hides no other refusal (435). The watcher is ready only once it has read what others left on the disk, and an old duty that is found later is answered by the full
+     speed that this process has seen since that duty began (436). Each duty in the pipe names one file, and no other duty does (437).
+   - **Changes of review 58:** a duty folder that cannot be read is not an empty one: no start and no retirement until it was read (436). A name in the pipe is the exact path of its
+     file (437). A loss is owed from the first sign of it, whichever sign is confirmed first (438).
+   - **Changes of review 59:** the reserve keeps every deadline that it is told of from then on, by its own readings and while the watcher is still there: a watcher that stands still delays
+     nothing, and its end begins no new time for what the reserve holds already (439). What the watcher answered is taken back at once, and no start is admitted until the reserve owes
+     nothing either. A damaged time in the pipe or in a record is no time: the last sound one stands (440).
+   - **Changes of review 60:** every line of the pipe carries a digest. One that is not just as the watcher wrote it says nothing and ends nothing, and what came before it stands: this replaces
+     every check of single fields there (430, 437, 440 to 442). Every change of what the watcher owes is counted, and the reserve counts as there only while its last answer is to the count
+     of just then (439).
+   - **Changes of review 61:** what the watcher tells its reserve and its heartbeat is all of one moment: the duties, their count and the judgement (443). Before the override goes off, and at
+     every look of `fan on`, the reserve's own last answer is read as well: by the same watcher's reserve, alive, to the same count, holding nothing and under 6 s old by the clock of the end; and
+     the watcher must have judged a whole round since the guard is well (444).
+   - **Changes of review 62:** a process that has ended counts as gone although its parent has not taken note yet (444). Each decision reads the guard once, after the watcher and its reserve, and
+     takes everything from that one record: an emergency first, then the temperature, the rest and since when it is well (445, 446). A judgement counts only from before the watcher's own report
+     (447).
+   - **Changes of review 63:** before a start is submitted, one record of the guard decides, read after the watcher and its reserve. The heat is worth another try at boot only if these are at rest
+     and that same record shows nothing else (448). `fan on` waits for the watcher also when the guard is not healthy any more, 45 s at most. In permanent use the first start, too, goes on only
+     from full speed that is still there, else it is a fault with an inhibit (449); and a reading of the power limits counts only from before the watcher's own report (450).
+   - **Changes of review 64:** that record of the guard must also say itself whether the machine is cool, must not be healthy and hot at once, and it and the watcher's must still be fresh after the last
+     lookup and the temperature reading; else the start is refused for good (448). The second wait of `fan on` ends 45 s after it began, a new start of the watcher included. In permanent use the start's own
+     readings must show full speed before heat is any reason to try again (451).
+   - **Changes of review 65:** the emergency caps have their threads for both power interfaces of this machine from the start, also for one that is not there yet when the watcher or its reserve begins, and look for
+     nothing when they are due (452). A deadline that the permanent watcher itself saw late is an inhibit, tried until it is on the disk: a cooling failure wants a review although the cooling came back, after the
+     next boot too (453). The record of the guard must be whole and fresh for a cold start as well, and the second wait of `fan on` asks for nothing once its 45 s are over (448).
+   - **Changes of review 66:** a guard's record that says healthy at 90 C or more counts nowhere, neither for a start nor at any later look on the way to control (448, 454). A deadline of the permanent watcher
+     that is answered late, by caps that were due for another one, is an inhibit of its own as well (453). An inhibit counts as written once its name is on the disk too; else the next way to write it is tried (455).
+   - **Changes of review 67:** in permanent use every look at the guard on the way to control wants its whole record, with nothing pending or owed (457); once control has begun it may owe something. A watcher that
+     is asked to retire tries at once to write the reason of a missed deadline, and every 3 s from then on (456).
+   - **Changes of review 68:** what is still owed and what is still to be written are looked at in one moment before the watcher retires, and the reasons in force once more after that (458). The reason of a missed deadline
+     stays in the inhibit until the operator has read it, once, however many others come after it (459).
+   - **Changes of review 69:** the last look at the reasons in force comes before the ages are judged, and no duty may have come or been answered since before it (460). An inhibit that cannot be read is never replaced (461);
+     an open run, an unfinished review or a failed handback that cannot be looked for counts as there.
+   - **Change of review 70:** the 5 minutes at full speed begin anew, for the controller and for the guard, when either had no reading of the fan for `rpm_timeout_s`, also when that was between the decision to return and
+     the check under the lock (462).
+   - **Changes of review 71:** the 5 minutes begin with the first reading of the boost itself (462). The guard's word that the machine is cool counts only while it saw full speed less than `rpm_timeout_s` ago, however new its
+     record is: too long ago is worth another try, as heat is; a record that does not say so is a refusal, and after the return is published either is (463).
+   - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
+     everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
+   - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
+     somebody has looked and cleared it (`prox-fan clear-inhibit`). The same goes for a review of reasons that was not finished (399): its reasons are shown and cleared with the others, once no supervised session is left; and nothing starts for permanent use beside such a session. In a session the review of a fault closes exactly the run that ended in it (407).
+   - **No thread, no start** (291, 345): guard and watcher end before their first reading if a protecting thread cannot be had. The watcher has two started threads for every kind of protecting write, so that a second attempt does not
+     wait for a hung first one, and what no thread can take never runs in the caller's loop. A stop hook without any thread caps the power before it does anything that may wait for the disk, and a guard whose watching thread cannot be replaced ends, so that its hook protects (397). The guard has a fresh time limit for every observation, also after one that hung and after a resolved emergency (288), and an abort that reached
+     neither cooling nor caps comes again by the deadline that is still ahead (289), which is kept to the second even if the observation in between hangs (395).
+   - **A boot.** (a) The watcher's unit runs `prox-fan settle` first: full speed by the BIOS, whatever driver is there; control that was never released, or a run that is still open, means the machine went down in it, and inhibits. It writes the override and nothing else: no fan command, and it does not even look for the driver, which may
+     hang (401). The release is made up for by the next `fan on`, after the review.
+     (b) The watcher proves full speed. (c) `prox-fan-boot.service` runs `fan boot`: `fan on` with all its checks, tried again every minute only while the CPU is too hot, as the controller or the guard itself says so (398); any other refusal ends it, at full speed; so does `fan off` while it waits, and a changed setting (404).
+     It does not run with an inhibit.
+   - **The calibration over boots.** `prox-fan carry`, once by the operator on the calibration's own boot, binds it to the hashes of the calibration and the probe, the machine, its board and its BIOS version and date.
+     Kernel, driver, command pair and the driver's capability are compared afresh at every start. Without `carry` a calibration ends with its boot, as before.
+   - **A shutdown.** By the order of the units the controller ends first (released, full speed verified), then the guard, whose `ExecStop` asks for its clean end only when systemd says the machine is stopping, then the watcher, which retires at rest.
+     Whatever is not at rest goes through its stop hook, which protects and inhibits.
+   - **Records.** The watcher writes every change, else a line every 10 s, into the journal; the controller's cycle records, with the reading that decided each yield (403), are limited to 40 MB; the independent logger (`ui/host.py log`) writes a line every 3 s, for 400 days at most and never into the last 2 GB.
+   - The two units are installed but not enabled; enabling them is the operator's.
 
 **Changed in the test configuration too:** the power caps of 6 and their 30 s; the admission lock; the disarm is taken by the running guard instead of its stop signal handler, needs its live requester and ends with one more look at the fan; any `systemctl stop` of the guard aborts; a stop of the
 controller is looked at between two cycles; the guard's 8 h limit moved from the
@@ -194,13 +300,9 @@ unit into the guard, its start limit is 45 s, and it loads the `msr` module; the
 **Known and accepted:** starting the probe or calibration unit by hand while the curve runs still stops the curve, because `Conflicts=` acts before any check the unit could make. That is a
 clean stop at verified full speed; the experiment then refuses and leaves this boot's results alone (253).
 
-**Needed before unattended use:** something that watches the fan after the guard itself has died. Its stop hook establishes full speed or caps the power, but nothing observes the host after that hook (243).
-Review 35 adds what the same independent process should take over, because it does not depend on the guard's loop, threads or lifetime: an observation that hangs while an earlier cap still hangs (288),
-a cap that is due before the next abort (289), a cap retry that must outlive its command (290), no thread to be had (291). Also open: a disarm request replaced between check and use (292), a stop during the start
-that hides a late acquisition fault or passes one more write (293) or that the guard takes for lost full speed (294), guard health changing during slow manager answers before a probe or calibration (295). In an attended
-session the independent watcher does this, with its own caps.
+**Needed before unattended use** (reviews 34 and 35): the permanent watcher and the rest of 10, built after review 44 against its closed list U1-U11. Reviews 45 to 48 required changes; those of review 48 (371, 394-399, 401-408) are made and not reviewed yet. Built since review 44 as well: 292 (a disarm is taken aside and judged again), 293 (faults before the stop, which is looked at once more between the last two writes), 294 (a start that was over when first seen) and 295 (the guard is judged once more under the hardware lock). 
 
-**Not in this revision:** automatic return, start at boot, a quieter low end, any change to the driver, the control law or the T6 limits. For 217 and 218 the
+**Not in this revision:** any change to the driver, the control law or the T6 limits. For 217 and 218 the
 candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
 
 **Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power, as outlined by reviews 31 and 32: exact files and configuration; a watcher
@@ -228,7 +330,7 @@ to report, not an emergency. A restoration that could still write keeps every la
 
 - **What is owed is kept in each process's own memory**, and shared as `duty/*.json` so that the others take it over. It is due 30 s after the first
   evidence. Neither the disk nor another process can discharge it: each process needs its own three full-speed readings (at least 4,500 RPM, each followed by
-  Enabled), begun after what they answer and complete in time; heat may also be answered by 5 s below 85 C. A missed deadline means the caps. The disk is read in a thread of its own: one that
+  Enabled), begun after what they answer and complete in time; heat may also be answered by 5 s below 90 C. A missed deadline means the caps. The disk is read in a thread of its own: one that
   hangs holds up no deadline that is known. What the guard waits for is taken over by kind (`owes` in its record): cooler readings answer heat, nothing else.
 - **Without a curve there is always either established full speed or a duty to establish it.** A controller that has turned the override off must report a valid
   cycle within 5 s, whatever the override does meanwhile.
@@ -238,7 +340,7 @@ to report, not an emergency. A restoration that could still write keeps every la
 - **Heat never lowers power.** 30 W comes only when the cooling is not verified in time or the power state itself is wrong or unreadable.
 - **A loss is a trip each time it begins**, however soon after the last one, and every minute while it stays. A loss during an abort is followed by another abort.
 - **Stops without a trip** (curve and load end normally, full speed): attendance silent for 15 s, VM 100's guest agent silent for 25 s, the host's memory and
-  pressure unreadable for 10 s, under the memory limit, the VM's CPU pressure too high in three samples, or 85 C for 15 s while control goes on (the heat's own 30 s run on
+  pressure unreadable for 10 s, under the memory limit, the VM's CPU pressure too high in three samples, or 90 C for 15 s while control goes on (the heat's own 30 s run on
   beside it). Not obeyed within 15 s: a trip; that time runs on over a new controller, a queued load and workers that nobody can see, until readings that began after the
   request show the controller ended with no job and no process of either left. The watcher's own record names that controller
   before the stop is made, and no end of it counts as a yield under load any more, whether or not the note about the stop could be written.

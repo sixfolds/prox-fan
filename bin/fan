@@ -2,18 +2,22 @@
 """fan: see what the fan is doing, turn the curve on or off, or change a curve setting.
 
   fan                      current status
-  fan on                   quiet fan curve on, with its guard (the CPU must be at or under 55 C)
+  fan on                   quiet fan curve on, with its guard (the CPU at or under 65 C, or at or under 78 C on average
+                           after five minutes at full speed with the guard on)
   fan off                  curve and guard off; the BIOS holds the fan at full speed
-  fan curve T:RPM ...      set your own everyday curve   fan curve 45:3000 60:4017
+  fan curve T:RPM ...      set your own everyday curve   fan curve 55:1500 65:2000 77:3650 80:4017
+  fan always on|off        start at boot and run with nobody watching? Needs its permanent watcher (used from the next `fan on`)
+  fan return on|off        after heat, does the curve come back by itself? (used from the next `fan on`)
   fan settings             the settings you can change, with their allowed range
   fan set NAME VALUE       change one setting            fan set ema_tau_s 15
   fan help                 this text
 
-Heat turns the curve off by itself: the fan goes to full speed and stays there until the next `fan on`. After a
-fault, `fan on` refuses until the reason has been reviewed.
+Heat that lasts sends the fan to full speed by itself. It rests there for at least five minutes and until the CPU is cool,
+then the curve comes back; with `fan return off` it stays at full speed until the next `fan on`. After a fault, `fan on`
+refuses until the reason has been reviewed.
 
-`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. Only its curve is yours to choose, with
-`fan curve`: never slower than 45:2200 70:<the top level>, and used from the next `fan on`. `fan set` is for the test configuration:
+`fan on` needs one exact set of settings and saves it to /etc/prox-fan.json. Only its curve and its return are yours to choose:
+the curve never slower than 60:<the low level> 75:2000 86:<the top level>, and used from the next `fan on`. `fan set` is for the test configuration:
 it refuses while any prox-fan unit runs, and any change that everyday use is not qualified for. This command never writes
 to the fan, the BIOS override or the power limits itself, and it cannot change safety limits or calibration results. It
 uses the prox-fan installed beside it for every check and every start.
@@ -21,6 +25,7 @@ uses the prox-fan installed beside it for every check and every start.
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -57,8 +62,11 @@ def attempt(fn):
         return None
 
 
+OWN = ("prox-fan-watch.service", "prox-fan-boot.service")  # they read no settings, and the watcher stays when the curve is off
+
+
 def running():
-    """prox-fan and test-session units that are active or queued, or None if systemd did not answer."""
+    """prox-fan and test-session units that are active or queued, or None if systemd did not answer; not those of OWN."""
     # jobs first: a queued start that leaves the queue in between is then seen as an active unit
     j = pf.systemctl("list-jobs", "--no-legend", "--plain")
     r = pf.systemctl("list-units", "--all", "--no-legend", "--plain",
@@ -66,8 +74,8 @@ def running():
     if r is None or r.returncode != 0 or j is None or j.returncode != 0:
         return None
     jobs = [line.split()[1] for line in j.stdout.splitlines() if len(line.split()) > 1]
-    return ([line.split()[0] for line in r.stdout.splitlines() if line.strip()]
-            + [f"{u} (queued)" for u in jobs if u.startswith(("prox-fan", "r11-watch"))])
+    return ([line.split()[0] for line in r.stdout.splitlines() if line.strip() and line.split()[0] not in OWN]
+            + [f"{u} (queued)" for u in jobs if u.startswith(("prox-fan", "r11-watch")) and u not in OWN])
 
 
 def check_idle():
@@ -119,6 +127,14 @@ def status(hw=None):
             control = f"ending, going to full speed ({ctl.get('reason')})"
         elif ctl.get("mode") == "stopped":
             control = "ending; its stop hook checks the full speed once more"
+        elif ctl.get("mode") == "recovering":
+            control = f"heat, going to full speed ({ctl.get('reason')}); it comes back by itself"
+        elif ctl.get("mode") == "boost" and not (ctl.get("valid") is True and ctl.get("ovr") is True and pf.is_num(ctl.get("rpm")) and ctl["rpm"] >= pf.FULL_RPM_MIN):
+            control = f"rest after heat ({ctl.get('reason')}), but full speed is NOT verified: {ctl.get('rpm')} RPM, BIOS override {ctl.get('ovr')}"
+        elif ctl.get("mode") == "boost":
+            control = f"resting at full speed after heat ({ctl.get('reason')}); it comes back by itself when the CPU is cool"
+            if ctl.get("waits") and pf.is_num(ctl.get("not_before")):
+                control += f"\n             {ctl['waits']}: not before {time.strftime('%d %b %H:%M', time.gmtime(time.time() + ctl['not_before'] - pf.clock()))} UTC"
         elif ctl.get("mode") != "curve":
             control = f"starting ({ctl.get('mode')})"
         elif ctl.get("valid") is not True:
@@ -140,6 +156,8 @@ def status(hw=None):
     print(f"Fan          {val(rpm, 'RPM')}")
     print(f"Fan curve    {control}")
     print(f"Guard        {guard}")
+    if attempt(lambda: pf.load_config(pf.CONF)["always"]):
+        print(f"Watcher      {'on' if pf.clock() - pf.watcher() < pf.WATCH_LOST_S else 'NOT reporting; the curve does not run without it'}")
     print(f"CPU power    {val(power, 'W')} (limits: {val(limits[0], 'W')} long, {val(limits[1], 'W')} short)")
     try:
         print(f"Curve set    {show('curve', pf.load_config(pf.CONF)['curve'])}")
@@ -189,13 +207,18 @@ def save(raw):
 
 
 def curve_on(cfg, units):
-    """The everyday curve runs verified, with its own guard, and nothing is queued to change that; judged from one record."""
+    """The everyday curve runs verified, or rests after heat, with its own guard, and nothing is queued to change that; judged from one record."""
     a = pf.systemctl("is-active", "prox-fan.service")
     if (a is None or a.stdout.strip() != "active" or any(u.startswith("prox-fan") and u.endswith("(queued)") for u in units)
-            or not cfg["heat_yields"] or pf.load_ok() != 0 or pf.other_guard(cfg)):
+            or not cfg["heat_yields"] or pf.blocked() or not pf.guard_healthy() or pf.other_guard(cfg)):
         return False
     s = attempt(lambda: live(pf.STATUS, pf.unit_invocation("prox-fan.service")))
-    return s is not None and s.get("mode") == "curve" and s.get("valid") is True and s.get("policy") == pf.policy(cfg)
+    return (s is not None and (s.get("mode"), s.get("ovr")) in (("curve", False), ("boost", True)) and s.get("valid") is True and pf.fresh(s)
+            and s.get("policy") == pf.policy(cfg))
+
+
+def resting():
+    return (attempt(lambda: pf.read_json(pf.STATUS)) or {}).get("mode") == "boost"
 
 
 def turn_on(hw, curve=True):
@@ -209,7 +232,7 @@ def turn_on(hw, curve=True):
         cfg = pf.load_config(pf.CONF)
         if any(u.startswith("prox-fan.service") for u in units):
             if curve_on(cfg, units):
-                print("The fan curve is already on.")
+                print("The fan curve is already on" + ("; it rests at full speed after heat." if resting() else "."))
                 return 0
             raise ValueError("prox-fan is running, but not as the verified everyday curve; `fan` shows the state")
         # everything that would refuse the start, before the config is changed or a guard is started
@@ -218,14 +241,18 @@ def turn_on(hw, curve=True):
         why = pf.qualify(hw, cfg, pf.identity(hw))
         if why:
             raise ValueError("; ".join(why))
-        t = hw.temp()
-        if t > pf.everyday(cfg)["start_max_c"] - 10:
-            raise ValueError(f"CPU at {t:.0f} C; wait until it is at or under {pf.everyday(cfg)['start_max_c'] - 10} C")
         if not (pf.wait_rpm(hw, pf.FULL_RPM_MIN, 10)[0] and hw.get_ovr() is True):
             raise ValueError("the BIOS does not hold the fan at full speed; `prox-fan restore` first")
         if not cfg["heat_yields"]:
             check_idle()
             save(pf.everyday(cfg))
+    if cfg["always"]:
+        why = pf.session_left()
+        if why:
+            raise ValueError(f"{why}; the curve stays off")
+        if pf.owner_state() == "held" and not pf.recover(hw):  # what `settle` left to be done after the review
+            raise ValueError("manual control of the fan could not be given back; the curve stays off")
+        ready(lambda end: pf.watcher_ready(), "prox-fan-watch.service", "the permanent watcher")
     if "prox-fan-guard.service" not in units:
         pf.systemctl("reset-failed", "prox-fan-guard.service")
         r = pf.systemctl("start", "prox-fan-guard.service", timeout=60)
@@ -234,21 +261,83 @@ def turn_on(hw, curve=True):
     end = pf.clock() + 15
     while not pf.guard_healthy():
         if pf.clock() >= end:
-            raise ValueError("the guard is not healthy; the curve stays off")
+            pf.guard_for_start(pf.load_config(pf.CONF))  # refuses, and says whether that is only the heat
+            break
         pf.sleep(0.5)
+    if cfg["always"]:  # it has just begun to watch this guard, and wants to see full speed since then; if that is not healthy any more, the start itself says why
+        ready(watched, "prox-fan-watch.service", "the permanent watcher", again=True)
     if not curve:
         print("The guard is on; the curve is still off.")
         return 0
     rc = pf._resume(hw)
     if rc in (pf.EXIT_REFUSED, pf.EXIT_YIELD):
-        raise ValueError(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
+        warm = rc == pf.EXIT_REFUSED and attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)["warm"]) is True
+        raise (pf.NotYet if warm else ValueError)(f"the curve is off again, the fan at full speed: {attempt(lambda: pf.read_json(pf.EVERYDAY_RUN)['reason'])}")
     if rc != 0:
         raise ValueError("the curve did not start; `fan` shows the state")
-    print("The fan curve is on.")
+    print("The fan curve is on" + ("; it rests at full speed after heat." if resting() else "."))
     return 0
 
 
+def watched(end):
+    """Is the permanent watcher ready for the guard as it is now? From `end` on nothing more is asked."""
+    left = end - pf.clock()
+    if left <= 0:
+        return False
+    inv = pf.unit_invocation("prox-fan-guard.service", min(pf.SYSTEMCTL_TIMEOUT_S, left)) or ""
+    if pf.clock() >= end:
+        return False
+    g = pf.healthy_guard(inv)
+    return pf.clock() < end and pf.watcher_ready(g)
+
+
+def ready(good, unit, what, again=False):
+    """Start `unit`, which does nothing if it runs, and wait until it is `good`, which is told until when that counts. `again`: it was already, so that all of this has 45 s, a start included."""
+    late = ValueError(f"{what} is not ready: it still waits for full speed, or does not read the stock power limits; the curve stays off")
+    end = pf.clock() + 45
+    if not good(end):
+        left = end - pf.clock()
+        if again and left <= 0:
+            raise late
+        r = pf.systemctl("start", unit, timeout=left if again else 100)
+        if r is None or r.returncode != 0:
+            raise ValueError(f"{what} did not start; the curve stays off")
+    if not again:
+        end = pf.clock() + 45  # its own first proof of full speed
+    while pf.clock() < end:
+        if good(end) and pf.clock() < end:
+            return
+        if (left := end - pf.clock()) > 0:
+            pf.sleep(min(0.5, left))
+    raise late
+
+
+def boot(hw):
+    """prox-fan-boot.service: `fan on`, as soon as the CPU is cool enough. Every other refusal ends it, at full speed: then somebody has to look."""
+    began = pf.clock()
+    while True:
+        try:
+            with pf.admission():  # under it every time: what was said meanwhile counts (404)
+                if not pf.load_config(pf.CONF)["always"]:
+                    raise ValueError("`fan always on` first")
+                if os.path.lexists(boot_off()) and not (attempt(lambda: pf.read_json(boot_off())["mono"]) or math.inf) < began:
+                    raise ValueError("`fan off` was asked for")
+                return turn_on(hw)
+        except pf.NotYet as e:
+            print(f"not yet: {e}", flush=True)
+        pf.sleep(60)
+
+
+def boot_off():
+    """When `fan off` was last asked for: a start at boot that is older than that starts nothing any more."""
+    return pf.RUN_DIR + "/boot.off"
+
+
 def turn_off(hw):
+    attempt(lambda: pf.write_json_atomic(boot_off(), {"mono": pf.clock()}))
+    pf.systemctl("stop", "prox-fan-boot.service", timeout=100)  # under the admission lock, so it is only waiting
+    a = pf.systemctl("is-active", "prox-fan-boot.service")
+    waits = a is None or a.stdout.strip() not in ("inactive", "failed", "unknown")
     units = running()
     if units is None:
         raise ValueError("systemd did not answer; nothing stopped")
@@ -265,6 +354,8 @@ def turn_off(hw):
             raise ValueError("the guard did not end cleanly; `fan` shows the state")
     elif not pf.writers_quiet() or not pf.recover(hw):
         raise ValueError("full speed is NOT verified; `fan` shows the state")
+    if waits:
+        raise ValueError("the curve is off, the fan at full speed; but the start at boot did not end: `fan off` again")
     print("The fan curve is off; the fan is at full speed.")
     return 0
 
@@ -284,16 +375,15 @@ def change(key, args):
     return 0
 
 
-def set_curve(args):
-    """The operator's own everyday curve, whatever configuration was there."""
-    curve = parse("curve", args)
+def set_everyday(key, value):
+    """The operator's own everyday curve, or whether it returns after heat, whatever configuration was there."""
     check_idle()
     with pf.file_lock(pf.RUN_DIR + "/config.lock", 2, True, "config lock"):
         cfg = pf.load_config(pf.CONF)
         if cfg["levels"] is None:
             raise ValueError("the fan is not calibrated")
-        save(dict(pf.everyday(cfg), curve=curve))
-    print(f"curve: {show('curve', curve)}\nSaved. Used from the next `fan on`.")
+        save(dict(pf.everyday(cfg), **{key: value}))
+    print(f"{key}: {show(key, value)}\nSaved. Used from the next `fan on`.")
     return 0
 
 
@@ -306,7 +396,13 @@ def main(argv):
             with pf.admission():  # the whole command: no other start or stop in between
                 return turn_on(pf.Hw(), not args) if cmd == "on" else turn_off(pf.Hw())
         if cmd == "curve" and args:
-            return set_curve(args)
+            return set_everyday("curve", parse("curve", args))
+        if cmd == "boot" and not args:
+            return boot(pf.Hw())
+        if cmd == "always" and args in (["on"], ["off"]):
+            return set_everyday("always", args == ["on"])
+        if cmd == "return" and args in (["on"], ["off"]):
+            return set_everyday("auto_return", args == ["on"])
         if cmd == "settings" and not args:
             return settings()
         if cmd == "set" and len(args) >= 2:

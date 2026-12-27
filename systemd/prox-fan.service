@@ -1,6 +1,7 @@
 [Unit]
 Description=prox-fan temperature-driven fan curve (Dell SMM)
-After=systemd-modules-load.service
+# At a shutdown the reverse: the controller ends before the guard, and the guard before the watcher.
+After=systemd-modules-load.service prox-fan-guard.service prox-fan-watch.service
 # Faults and aborts write this file. Start with `prox-fan resume`, never automatically.
 ConditionPathExists=!/var/lib/prox-fan/inhibit
 

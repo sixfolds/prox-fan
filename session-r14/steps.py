@@ -98,6 +98,37 @@ def get(name):
     return rj(f"{E}/state/{name}.json")
 
 
+def a_name(x):
+    return isinstance(x, str) and x != ""
+
+
+def starts():
+    """The record that every `on` of this session kept of its curve, oldest first; one that cannot be read is among them."""
+    return [x for x in (rj(f) or {"controller": "unreadable"} for f in sorted(glob.glob(f"{E}/[0-9][0-9][0-9]-on/control.json"))) if x.get("controller") is not None]
+
+
+def a_yield(y, known):
+    """Of a curve that `on` started (`known`), with what its class was taken from; if it was answered, then by a later start."""
+    c, back, of, under = y["controller"], y["returned"], y["of"], y["under_load"]
+    return (a_name(c) and a_name(y["reason"]) and pf.is_num(y["at"]) and isinstance(under, bool) and isinstance(y["halted"], bool) and (y["tried"] is None or a_name(y["tried"]))
+            and (y["there"] is None or isinstance(y["there"], dict)) and c in known and (back is None or back in known[known.index(c) + 1:])
+            and (of is None or of == "idle" and not under or of == "load" and under and a_name(y["tried"]) and bool(y["there"]) and not y["halted"]))
+
+
+def history_of(name):
+    """What `enter` began and every later step adds to: never taken for empty because it cannot be read."""
+    try:
+        v, kept = pf.read_json(f"{E}/state/{name}.json"), starts()
+        if name == "yields" and isinstance(v["list"], list) and all(a_yield(y, [x["controller"] for x in kept]) for y in v["list"]):
+            return v
+        if name == "control" and (v == {"controller": None} and not kept  # nothing was started yet
+                                  or all(a_name(v[k]) for k in ("controller", "nonce", "guard", "policy")) and pf.is_num(v["mono"]) and kept[-1:] == [v]):
+            return v
+        raise ValueError(f"unusable: {v}")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Stop(f"the history of this session cannot be read ({name}): {e!r}")
+
+
 def archive(src, dst):
     """A verified copy, flushed, that appears whole: source and evidence are on different filesystems. The source stays."""
     with open(src, "rb") as f:
@@ -406,15 +437,14 @@ def merged(files):
     """The lines of all these files, each once, the newest first."""
     out = []
     for f in files:
-        new = [x for x in rd(f).splitlines() if x not in out]
+        new = [x for x in pf.inhibit_lines(f) if x not in out]
         out = sorted(out + new, key=lambda x: x.split(" ", 1)[0], reverse=True) if out and new else out + new
     return out
 
 
 def reasons():
-    """The reasons in force; something for an inhibit without one, which blocks as well."""
-    files = pf.inhibits()
-    return [line.split(" ", 1)[-1] for line in merged(files)] or ["no reason given"] * bool(files)
+    """The reasons in force; a file without one, which blocks as well, is a reason that no step expects."""
+    return [line.split(" ", 1)[-1] for line in merged(pf.inhibits())]
 
 
 def unexplained(found, required, optional=()):
@@ -498,6 +528,25 @@ def everyday():
     return e["config"], e["policy"]
 
 
+def approved_settings():
+    """The settings as saved are exactly the approved ones: what `fan on` would run."""
+    want, policy = everyday()
+    cfg = json.loads(json.dumps(pf.load_config()))
+    need(cfg == want and pf.policy(cfg) == policy, "the settings in use are not the approved everyday settings")
+
+
+def settle_settings():
+    """Before any guard is started: whatever test settings were there, `fan on` would make exactly the approved ones of them, but for the return after
+    heat, which this session does without: so it saves them itself. The original ones come back at the end (put_config)."""
+    want, _ = everyday()
+    cfg = pf.load_config()
+    need(json.loads(json.dumps(dict(pf.everyday(cfg), auto_return=False))) == want, "the curve or another setting is not the approved one")
+    if json.loads(json.dumps(cfg)) != want:
+        need(pf.guard_down(), "a guard runs with other settings")
+        pf.write_json_atomic(pf.CONF, want)
+    approved_settings()
+
+
 def qualified():
     """The machine, its calibration and the settings in use are those of the approval."""
     want, _ = everyday()
@@ -563,16 +612,11 @@ def enter(a):
             os.makedirs(f"{D}/earlier-run", exist_ok=True)
             shutil.move(f"{pr.RUN}/{f}", f"{D}/earlier-run/{f}")
     os.makedirs(f"{pr.RUN}/duty", exist_ok=True)
+    put("control", {"controller": None})
+    put("yields", {"list": []})
     pf.write_sync(f"{pr.RUN}/evidence", E)  # from here on this is the session
     keep("identity.json", dict(ident, model=rd("/sys/class/dmi/id/product_name"), probe=rj(pf.PROBE), calibration=rj(pf.CALIB), owner=owner, last_run=rj(pf.EVERYDAY_RUN)))
-    say("the tests, with their exact totals")
-    for name, folder, cmd, total in tests():
-        r = subprocess.run(cmd, cwd=f"{REPO}/{folder}", capture_output=True, text=True, timeout=1200, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-        keep(f"tests-{name}.txt", r.stdout + r.stderr)
-        lines = (r.stdout + r.stderr).splitlines()
-        need(r.returncode == 0 and any(re.fullmatch(total, x) for x in lines) and "skipped" not in r.stderr, f"tests {name}: not exactly the reviewed total")
-        say(f"  {name}: {next(x for x in lines if re.fullmatch(total, x))}")
-    say("install")
+    say("install")  # the tests ran in CI, on exactly the approved files; none runs on this machine (operator, 2026-12-26)
     config = f"{E}/original-config.json"
     need(archive(pf.CONF, config) == sha(pf.CONF), "the original settings were not kept")
     r = subprocess.run(["bash", "install.sh"], cwd=REPO, capture_output=True, text=True, timeout=900)
@@ -592,17 +636,6 @@ def enter(a):
     established()
     sound(False)
     return "the protection runs; the curve was not started"
-
-
-def tests():
-    """(name, folder, command, the exact line that must appear)"""
-    totals = rj(f"{pr.HERE}/totals.json")
-    ran = lambda k: rf"Ran {totals[k]} tests in .*"
-    return [("controller", ".", ["python3", "-m", "unittest", "tests/test_prox_fan.py"], ran("controller")),
-            ("fan", ".", ["python3", "-m", "unittest", "tests/test_fan.py"], ran("fan")),
-            ("r11", "session-r11", ["python3", "-m", "unittest", "test_r11.py"], ran("r11")),
-            ("scripts", ".", ["bash", "session-r11/test_lib.sh"], f"{totals['scripts']} of {totals['scripts']} script fixture checks passed"),
-            ("session", "session-r14", ["python3", "-m", "unittest", "test_protect.py", "test_steps.py"], ran("session"))]
 
 
 def baseline(_):
@@ -716,6 +749,7 @@ CLAIMED = ".s14-reviewed"  # beside the inhibit file: the reasons a review has t
 def claim_inhibit(found):
     """Take exactly the reasons that were read, in one rename under the writers' lock; one that comes later is a new inhibit."""
     with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
+        need(not os.path.lexists(pf.INHIBIT + CLAIMED), "an earlier review is not finished: `abandon`")
         gather()
         archive(pf.INHIBIT, f"{D}/inhibit")
         os.rename(pf.INHIBIT, pf.INHIBIT + CLAIMED)
@@ -729,11 +763,11 @@ def claim_inhibit(found):
 def gather(*taken):
     """Under the writers' lock: everything in force and in the files `taken` in the one inhibit file, by one replacement or not at all. The single files go
     only once it is seen there. Who writes without the lock adds a file and replaces none (pf.set_inhibit), so nothing is lost to this. One look at the
-    folder: exactly the files that were read go."""
-    files = pf.inhibits()
+    folder: exactly the files that were read go. A file of the last resort (pf.inhibits) stays for the operator."""
+    files = pf.inhibits(raw=False)
     lines = merged([*files, *(f for f in taken if os.path.exists(f))])
     if not lines:
-        return  # an inhibit without a reason stays as it is
+        return
     pf.write_sync(pf.INHIBIT, "\n".join(lines) + "\n")
     need(rd(pf.INHIBIT).splitlines() == lines, f"not all reasons are in force: {lines}")
     for f in files:
@@ -746,9 +780,19 @@ def reinstate(of):
     well: the claim may be gone already."""
     with pf.file_lock(pf.INHIBIT_LOCK, 2, True, "inhibit lock"):
         gather(pf.INHIBIT + CLAIMED, f"{of}/inhibit")
-        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED):  # one without a reason blocks as well
-            os.rename(pf.INHIBIT + CLAIMED, pf.INHIBIT)
         pf.remove(pf.INHIBIT + CLAIMED)
+
+
+def close_run():
+    """An abnormal end leaves its run open on the disk (pf.OPEN), and nothing starts. The review of its reasons closes exactly that one: the last curve of this session, given back (407)."""
+    if not os.path.lexists(pf.OPEN):
+        return
+    o, c = rj(pf.OPEN) or {}, history_of("control")
+    need(c["controller"] is not None and c["nonce"] and (o.get("invocation"), o.get("nonce")) == (c["controller"], c["nonce"]), f"the open run is not the last curve of this session: {o}")
+    released()
+    archive(pf.OPEN, f"{D}/open-run.json")
+    os.remove(pf.OPEN)
+    pf.sync_dir(pf.OPEN)
 
 
 def review(_):
@@ -770,6 +814,7 @@ def review(_):
         os.remove(f"{pr.RUN}/restart.json")
     established()
     sound(False)
+    close_run()
     archive(f"{pr.RUN}/expected.json", f"{D}/expected.json")
     os.remove(pf.INHIBIT + CLAIMED)
     os.remove(f"{pr.RUN}/expected.json")
@@ -817,6 +862,7 @@ class Raise:
         self.z = pr.p("/sys/class/powercap/intel-rapl:0")
         self.token, self.end, self.before = None, None, {k: self.was[k] for k in ("tripped", "inhibit")}
         self.capper = pr.Capper(pr.Crew(pr.zones()))  # its threads are there before anything is written
+        need(self.capper.crew.whole, "not every emergency thread could be started")
 
     @staticmethod
     def noted():
@@ -964,34 +1010,40 @@ def fan_on(*args, last=lambda: None):
     say(text)
     if r.returncode == 0:
         return
-    if re.search(r"^fan: CPU at \d+ ?C; wait until it is (at or )?under 55 ?C$", text, re.M) and rj(pf.EVERYDAY_RUN) == was and show(CTL, "InvocationID", "ActiveState") == unit \
+    if re.search(r"^fan: CPU at \d+ ?C; wait until it is (at or )?under 65 ?C$", text, re.M) and rj(pf.EVERYDAY_RUN) == was and show(CTL, "InvocationID", "ActiveState") == unit \
             and unit["ActiveState"] in ("inactive", "failed") and not os.path.exists(pf.RESUME_AUTH):
         sound(False)
         stock_exact("rapl-too-warm.json")
-        raise Kept("NOT STARTED: over 55 C by the time of the start, nothing was acquired; `on` again")
+        raise Kept("NOT STARTED: over 65 C by the time of the start, nothing was acquired; `on` again")
     raise Stop(f"fan on {' '.join(args)}: exit {r.returncode}: {text[-300:]}")
 
 
 def on(_):
-    want, policy = everyday()
+    _, policy = everyday()
     sound(False)
     account()
     unsettled()
-    before, came = get("control"), get("last-end")
+    before, came = history_of("control"), get("last-end")
     released()
     qualified()
+    settle_settings()
     cool_gate()
     alone = guard_alone()
-    fan_on(last=lambda: admit(False))
+
+    def last():
+        admit(False)
+        approved_settings()
+        need((rj(pf.GUARD_STATUS) or {}).get("policy") == policy and pf.guard_healthy(alone), "the guard does not run the approved settings")
+    fan_on(last=last)
     need(wait(lambda: (lambda x: x["on"] is True and x["ovr"] is False)(state()), 10, 0.5), "the watcher does not see the curve")
     s, g = rj(pf.STATUS), rj(pf.GUARD_STATUS)
     c, u = show(CTL, "InvocationID", "MainPID", "ActiveState"), show(GUARD, "InvocationID", "MainPID", "ActiveState")
     now = {"controller": c["InvocationID"], "nonce": s["nonce"], "guard": u["InvocationID"], "mono": pr.clock(), "policy": policy}
-    need(json.loads(json.dumps(pf.load_config())) == want, "the settings in use are not the approved everyday settings")
+    approved_settings()
     need(s["policy"] == g["policy"] == policy, "controller and guard do not run these settings")
     need(s["invocation"] == now["controller"] and str(s["pid"]) == c["MainPID"] and g["invocation"] == now["guard"] and str(g["pid"]) == u["MainPID"]
          and c["ActiveState"] == u["ActiveState"] == "active", "the records are not of the running units")
-    need(now["nonce"] and now["nonce"] != (before or {}).get("nonce") and now["controller"] != (before or {}).get("controller"), "not a new start")
+    need(now["nonce"] and now["nonce"] != before.get("nonce") and now["controller"] != before["controller"], "not a new start")
     back = (came or {}).get("kind") == "yield"
     need(now["guard"] == alone, "not the guard that was waited for")
     need(not back or now["guard"] == before["guard"], "the guard changed over the yield")
@@ -1004,7 +1056,7 @@ def on(_):
         sleep(2)
     stock_exact("rapl-curve.json")
     if back:
-        put("yields", {"list": [dict(y, returned=now["controller"]) if y["controller"] == came["controller"] else y for y in get("yields")["list"]]})
+        put("yields", {"list": [dict(y, returned=now["controller"]) if y["controller"] == came["controller"] else y for y in history_of("yields")["list"]]})
     put("last-end", {"kind": "none", "controller": None})
     return f"controller {now['controller']} guard {now['guard']} policy {policy}, one minute verified" + (", manual return after a yield" if back else "")
 
@@ -1013,8 +1065,9 @@ def account(stopped=False):
     """The last curve that `on` started, if its end was not seen by a step: verified and listed now, before its record is replaced or a result
     stands without it. A yield belongs to the load of this very start whose workers were there when it was decided; any other was at idle.
     `stopped`: the watcher ended it."""
-    c = get("control")
-    if c is None or (get("last-end") or {}).get("controller") == c["controller"] or state()["on"]:
+    c = history_of("control")
+    history_of("yields")
+    if c["controller"] is None or (get("last-end") or {}).get("controller") == c["controller"] or state()["on"]:
         return
     rec = rj(pf.EVERYDAY_RUN) or {}
     need((rec.get("invocation"), rec.get("nonce")) == (c["controller"], c["nonce"]), f"the last curve left no record of its end: {rec}")
@@ -1031,14 +1084,14 @@ def account(stopped=False):
 
 def running():
     """The curve that `on` started still runs; returns its record."""
-    c, s = get("control"), sound(True)
+    c, s = history_of("control"), sound(True)
     need(s["controller"] == c["controller"] and s["guard"] == c["guard"], "not the controller and guard that `on` started")
     return c
 
 
 def end_cleanly(name):
     """Stop the curve on purpose, everything verified, the guard still there."""
-    c, t0 = get("control"), pr.clock()
+    c, t0 = history_of("control"), pr.clock()
     sh("systemctl", "stop", CTL, timeout=100)
     rec = end_of(c["controller"], name, pf.EXIT_STOPPED)
     full_again(t0)
@@ -1122,7 +1175,7 @@ def sound_or_yield(c):
 
 
 def thermal_errors(recs):
-    """Where thermal priority does not follow its rule: on after two readings in a row at or above 70 C, off after 5 s at or under 67 C, by
+    """Where thermal priority does not follow its rule: on after two readings in a row at or above 85 C, off after 5 s at or under 81 C, by
     the times of the readings themselves (temp_mono), as the controller judges it. No record at all, or a missing one, is an error too."""
     bad, hot, low, high, last = [] if recs else ["no records"], 0, None, False, None
     for n, r in enumerate(recs):
@@ -1133,12 +1186,12 @@ def thermal_errors(recs):
             hot, low, last = 0, None, None
         else:
             gap = last is None or at - last > 2.5
-            if t >= 70:
+            if t >= 85:
                 low, hot = None, 1 if gap else hot + 1
                 high = high or hot >= 2
             else:
                 hot = 0
-                if high and t <= 67:
+                if high and t <= 81:
                     low = at if low is None or gap else low
                     if at - low >= 5:
                         high, low = False, None
@@ -1200,26 +1253,26 @@ def trigger(rec, recs, c):
     if t is None or at is None or not recs or last.get("cycle_seq") != recs[-1]["seq"] + 1 or not 0 < at - (recs[-1].get("obs_mono") or 0) <= 2.5:
         return None
 
-    def held(limit, seconds, when, more=lambda r: True, least=1):
-        """`when`: the time by which the controller's own timer of this rule runs."""
+    def held(limit, seconds, more=lambda r: True, apart=("temp_mono",)):
+        """By the times of the temperatures, as the controller counts. `apart`: the times of which none may be more than 2.5 s after the last one."""
         run = []
         for r in [dict(last, seq=last["cycle_seq"]), *reversed(recs)]:
-            if (r.get("valid") is not True or r.get("temp_c") is None or r.get(when) is None or r["temp_c"] < limit or not more(r)
-                    or (run and (run[-1]["seq"] != r["seq"] + 1 or run[-1][when] - r[when] > 2.5))):
+            if (r.get("valid") is not True or r.get("temp_c") is None or any(r.get(k) is None for k in apart) or r["temp_c"] < limit or not more(r)
+                    or (run and (run[-1]["seq"] != r["seq"] + 1 or any(run[-1][k] - r[k] > 2.5 for k in apart)))):
                 break
             run.append(r)
-        span = run[0][when] - run[-1][when] if run else 0
-        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if span >= seconds and len(run) >= least else None
+        span = run[0]["temp_mono"] - run[-1]["temp_mono"] if run else 0
+        return f"{len(run)} readings in a row over {span:.1f} s at or above {limit} C, the last one included" if run and span >= seconds else None
 
     def says(pattern):
         m = re.fullmatch(pattern, reason)
         return m is not None and int(m[1]) == round(t)
     if says(r"critical (\d+)C"):
-        return held(95, 0, "temp_mono", least=2)
+        return held(95, 5)
     if says(r"(\d+)C >= hot_c: full speed"):
-        return held(80, 10, "obs_mono")
+        return held(90, 10, apart=("temp_mono", "obs_mono"))
     if says(r"(\d+)C: at or above thermal_high_c for 30 s in the top state"):
-        return held(70, 30, "temp_mono", lambda r: r.get("thermal_high") is True and r.get("state") == 2)
+        return held(85, 30, lambda r: r.get("thermal_high") is True and r.get("state") == 2)
     g = last.get("guard_asked") or {}
     if reason == "the guard saw heat without an answer" and (g.get("invocation"), g.get("policy"), g.get("yield_request")) == (c["guard"], c["policy"], True) \
             and -1 <= at - g["mono"] <= 3:
@@ -1256,7 +1309,7 @@ def settle_yield(c, name, since, ran=None, tried=None):
     now = show(CTL, "ActiveState", "InvocationID")
     need(now["ActiveState"] != "active" and now["InvocationID"] in ("", c["controller"]), f"control came back by itself: {now}")
     put("last-end", {"kind": "yield", "controller": c["controller"]})
-    put("yields", {"list": (get("yields") or {"list": []})["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "under_load": under, "returned": None,
+    put("yields", {"list": history_of("yields")["list"] + [{"step": name, "reason": rec["reason"], "controller": c["controller"], "under_load": under, "returned": None,
                                                                           "of": None, "at": rec["last"]["obs_mono"], "there": rec.get("load"), "tried": tried, "halted": halted(c)}]})
     say(f"yield: {rec['reason']}; {why}")
     return rec, under
@@ -1268,7 +1321,7 @@ def belongs(rec, ran, under):
     idle = ran is None or not under and ran["end"] is not None and rec["last"]["obs_mono"] > ran["end"]
     if not under and not idle:
         raise Incomplete(f"no proof that the yield was decided under the load: {ran}")
-    put("yields", {"list": [dict(y, of="idle" if idle else "load", under_load=not idle) if y["controller"] == rec["last"]["invocation"] else y for y in get("yields")["list"]]})
+    put("yields", {"list": [dict(y, of="idle" if idle else "load", under_load=not idle) if y["controller"] == rec["last"]["invocation"] else y for y in history_of("yields")["list"]]})
     if idle:
         raise Failed(f"yielded at idle, not under a load: {rec['reason']}")
 
@@ -1278,13 +1331,25 @@ def ran_of(d, name):
     return rj(f"{d}/ran.json") or load_ran(rj(f"{d}/attempted.json"), name)
 
 
+def its_own(y):
+    """Is the load that was tried before this yield one of the very start that yielded, by both names of that start?"""
+    tried = rj(f"{y['tried']}/attempted.json") or {}
+    names = tried.get("controller"), tried.get("nonce")
+    return all(map(a_name, names)) and names[0] == y["controller"] and any((x.get("controller"), x.get("nonce")) == names for x in starts())
+
+
 def unsettled():
-    """The yields of which it is not known whether they were under a load, tried once more."""
-    for y in (get("yields") or {"list": []})["list"]:
+    """The yields of which it is not known whether they were under a load, tried once more; then all that were, those just found included, by the evidence itself and not by what was written of it (371)."""
+    for y in history_of("yields")["list"]:
         if y["of"] is None:
             need(y["tried"], f"a yield without a class: {y}")
+            if not its_own(y):
+                raise Incomplete(f"no proof that the load tried before it was of the start that yielded: {y}")
             ran = ran_of(y["tried"], "again")
             belongs({"reason": y["reason"], "last": {"invocation": y["controller"], "obs_mono": y["at"]}}, ran, not y["halted"] and under_load(y["at"], ran, y["there"]))
+    for y in history_of("yields")["list"]:
+        if y["of"] == "load" and not (its_own(y) and under_load(y["at"], ran_of(y["tried"], "again"), y["there"])):
+            raise Incomplete(f"no evidence that this yield was under a load: {y}")
 
 
 def halted(c):
@@ -1556,10 +1621,12 @@ def close(_):
     running_now = state()["on"]
     sound(bool(running_now))
     account()
+    settled = False
     with contextlib.suppress(Incomplete):  # then the session is INCOMPLETE below
         unsettled()
-    t0, c = pr.clock(), get("control")
-    if c is not None:
+        settled = True
+    t0, c = pr.clock(), history_of("control")
+    if c["controller"] is not None:
         g = show(GUARD, "InvocationID", "ActiveState")
         need(g == {"InvocationID": c["guard"], "ActiveState": "active"}, f"not the guard that `on` started: {g}")
     ack = guard_off(False)
@@ -1571,9 +1638,9 @@ def close(_):
     sound(False)
     seen = finish("close")
     done = {n: ([v for m, v, _ in history() if m == n] or [None])[-1] for n in ORDER}
-    yields = (get("yields") or {"list": []})["list"]
+    yields = history_of("yields")["list"]
     under_load = [y for y in yields if y["under_load"]]
-    whole = all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] and y["of"] == "load" for y in yields) and ack.endswith("its disarm")
+    whole = settled and all(v == "PASS" for v in done.values()) and under_load and all(y["returned"] and y["of"] == "load" for y in yields) and ack.endswith("its disarm")
     for k, v in done.items():
         say(f"  {k}: {v or 'not run'}")
     return ("the session is PASS in every part" if whole else "closed cleanly; the session as a whole is INCOMPLETE" + ("" if under_load else ": no yield under load was seen"),

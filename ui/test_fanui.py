@@ -332,7 +332,7 @@ class Curve(Base):
     def test_the_ready_curves_are_allowed(self):
         self.slow()
         ready = self.app.get("/api/curves", "")["builtin"]
-        self.assertEqual(sorted(ready), ["Balanced", "Cool", "On the machine now", "Quiet"])
+        self.assertEqual(sorted(ready), ["Balanced", "Cool", "Quiet"])  # no everyday curve was saved there yet
         for name, curve in ready.items():
             self.assertIsNone(self.app.judged(curve)[2], name)
         at = lambda name, t: ui.pf.interp(ready[name], t)

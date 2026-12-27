@@ -18,6 +18,20 @@ Times in UTC. Reviews are by gpt-6.3-astra (read-only, xhigh). No hardware test 
   asked for a stricter 222 test and T9 fixtures (238, 239), made since.
 - **Everyday use at stock power** (same branch): written and tested offline with the changes of review 31, with a manual return to the curve
   (`fan on`). Reviews 32 to 35 of the code required changes; 240-287 are made, 288-295 stay open for unattended use. Review 36 approved the code for planning one attended session, with one small change (296), made. Not installed, never run. An automatic return is the operator's choice and not written.
+- **Watched run at stock power, 2026-12-26 04:32-05:11 UTC** (approved by review 44 for one attended run): the curve ran 12 min at 3,978 RPM and 57.5 C on average
+  (21-39 W, 65/175 W limits), then yielded at 99 C by the old rule of two readings at 95 C; full speed was verified 6 s later. It did not start again: the
+  machine was busier than that run's limit allowed. It ended clean at full speed. Short spikes to 95-100 C come at every fan speed.
+- **About 80 C, always on** (branch `always-on`, not installed): the curve reaches full speed at 86 C, short spikes no longer end it, and it returns by itself.
+  Review 45 accepted these settings for an attended evaluation, set the return at a mean of 72 C, and required changes 293-295, 371, 372 and 379-392. They are
+  made; no review has seen them. Unattended use is not approved.
+- **Watched run of up to 8 h at stock power, since 2026-12-26 06:59 UTC** (approved by review 47): the curve holds a steady 65 W at 82-84 C with the fan near 4,010 RPM. In the first hour
+  bursts of 95-100 C sent it to full speed four times; it came back by itself every time, about 5 min later, without a fault. Two of the first five were the guard's: spikes over 90 C less than 5 s apart passed for one long heat.
+- **Always on, reviews 47 and 48** (branch `unattended`, not installed): both required changes. Those of review 48 are made: critical heat now means 5 s at 95 C instead of three readings, a reserve process keeps the watcher's
+  deadlines when it is gone, and 371, 394-399, 401 and 403-408. A heat now ends for guard and watcher after 3 s of cooler readings, not 5: the recorded busy quarter of an hour then asks once instead of four times. The new heat rule needs a watched run of its own first. Unattended use is not approved.
+- **Review 49** approved one more watched run of up to 8 h, with critical heat after 5 s at 95 C, 3 s of cooler readings and the return at a mean of 78 C instead of 72: at a steady 65 W the fifth
+  heat of the run above kept the fan at full speed for more than an hour, at 73-78 C. For unattended use it requires more changes (371, 399, 403, 406-408, 410-413). They are
+  written, with tests; 407 is a session around the installed controller in GitHub Actions, over its stall, kill and stop, the review and a fresh start. No review has seen them, and they are not part of that watched run.
+- **All tests run in GitHub Actions only** (operator, 2026-12-26), also those that a session used to repeat on the host. The simulation there still has the session settings of revision 13, not these.
 - **Watcher preflight** (review 21, passed): the script (`session-r11/preflight.sh`, sha256
   5d35b76f9d34662f92a54d37345f204b3091a3bb7eaafa4723716b37542ebb57) is
   unchanged and its result still stands for this boot.
@@ -141,6 +155,34 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 41 | CHANGES REQUIRED | the code against that list: 13 of 23 points met, ten open, and two new (365, 366); all made offline |
 | 42 | CHANGES REQUIRED | the same list: 4 of those 12 met, eight open and one new (367, a stop that waited for the log); all made offline |
 | 43 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS | seven of nine met, 360 and 366 open, new 368-370; and one watched run of the everyday curve, ten minutes at most, one start |
+| 44 | CHANGES REQUIRED; WATCHED RUN APPROVED WITH CONDITIONS; three designs agreed with changes | session: 366, 368, 371-375; an hour of the everyday curve with at most six starts; settings for about 80 C; the return after heat; always on. The first three are built, with 292-295 |
+| 45 | CHANGES REQUIRED | the 80 C settings accepted, a return at a mean of 72 C at most; 379-392 in the return, its record and the script of the longer run |
+| 46 | CHANGES REQUIRED | three verdicts: return code, longer attended run, unattended use; attended points made, unattended ones 394-402 made on branch `unattended` |
+| 47 | RETURN CODE APPROVED FOR ATTENDED USE; WATCHED RUN APPROVED | up to eight hours with ordinary work, returns by the software itself; what is left of 294, 371, 383, 386, 391 and new 403 made on branch `unattended` |
+| 48 | CHANGES REQUIRED | unattended use: 371, 394-399, 401-403 and new 404-408; critical heat to be 5 s at 95 C; made |
+| 49 | WATCHED RUN APPROVED WITH CHANGES; unattended use: CHANGES REQUIRED | a heat ends after 3 s of cooler readings, return at a mean of 78 C, both made; 371, 399, 403, 406-408 left and new 410-413 |
+| 50 | CHANGES REQUIRED | unattended use: 371, 403, 406, 407, 411 met; 399, 408, 410, 412, 413 left and new 414, all made; lists what a clean watched run and a boot must show |
+| 51 | CHANGES REQUIRED | unattended use: no P0 or P1 left; 399, 410, 412, 414 met; 408, 413 left and new 415, 416, all made; the attended run of the earlier commit may count for the physical qualification |
+| 52 | CHANGES REQUIRED | unattended use: no P0 or P1; 415, 416 met; 408, 413 left and new 417-419, all made |
+| 53 | CHANGES REQUIRED | unattended use: no P0 or P1; 413, 417-419 met; 408 left and new 420-422, all made |
+| 54 | CHANGES REQUIRED | unattended use: no P0 or P1; 408, 420, 422 met; 421 left for the reserve and new 423, both made |
+| 55 | CHANGES REQUIRED | unattended use: no P0 or P1; 421, 423 met; new 424-426, all made |
+| 56 | CHANGES REQUIRED | unattended use: 425, 426 met; 424 not wholly, new 427-433 (427 and 430 P1); a simpler rule for duties that are taken over agreed with the reviewer, all made |
+| 57 | CHANGES REQUIRED | unattended use: no P0 or P1; 424, 428, 429, 431-433 met; 427 and 430 not fully, new 434-437, all made |
+| 58 | CHANGES REQUIRED | unattended use: no P0 or P1; 427, 434, 435 met; what was left of 430, 436 and 437, and new 438, all made |
+| 59 | CHANGES REQUIRED | unattended use: no P0 or P1; 430, 436-438 met; new 439 and 440, both made |
+| 60 | CHANGES REQUIRED | unattended use: no P0 or P1; 439 and 440 not fully, new 441 and 442, all made |
+| 61 | CHANGES REQUIRED | unattended use: no P0 or P1; 439 to 442 met, new 443 and 444, both made |
+| 62 | CHANGES REQUIRED | unattended use: no P0 or P1; 443 met, 444 not fully, new 445 to 447, all made |
+| 63 | CHANGES REQUIRED | unattended use: no P0 or P1; 444 to 447 met, new 448 to 450, all made |
+| 64 | CHANGES REQUIRED | unattended use: no P0 to P2; 449 and 450 met, the rest of 448 and new 451, all made |
+| 65 | CHANGES REQUIRED | unattended use: 451 met, the rest of 448, new 452 (P1) and 453, all made |
+| 66 | CHANGES REQUIRED | unattended use: no P0 to P2; 452 met, the rest of 448 and 453, new 454 and 455, all made |
+| 67 | CHANGES REQUIRED | unattended use: no P0 to P2; 453 to 455 met, the last of 448, new 456 and 457, all made |
+| 68 | CHANGES REQUIRED | unattended use: no P0 to P2; 448, 457 met, only U8 open: new 458 and 459, both made |
+| 69 | CHANGES REQUIRED | unattended use: no P0 to P2; 456, 458 met, the rest of 459, new 460 and 461, all made |
+| 70 | CHANGES REQUIRED | unattended use: no P0 to P2; 459 to 461 met, only U4 open: new 462, made |
+| 71 | CHANGES REQUIRED | unattended use: no P0 to P2; only U4 open: the rest of 462 and new 463, both made |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -154,11 +196,15 @@ curve. Hence: the guard asks after 10 s of heat, `crit_c` needs two readings in 
 
 - 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.
   The test caps go back only when full fan speed (or the power state itself) cannot be verified.
-- Unattended operation stays out of scope until a supervised session passes.
+- 2026-12-26, operator: ignore short spikes; the curve is the operator's to set and aims at about 80 C under load to begin with; it comes back by itself after heat;
+  the software should always run and always log.
+- 2026-12-27, operator: a smoother curve that gives up less often: 55:1500 65:2000 77:3650 80:4017, a return that begins warm, and no sudden drop after thermal priority. It needs a watched run of its own.
+- Unattended operation stays out of scope until the review has approved it (its closed list U1-U11 in review 44).
 
 ## Next
 
 1. Record the operator's attended listening for the revision 13 T6.
-2. Review of these changes and of the points of review 43, then another watched run.
+2. The attended run of up to eight hours approved by review 47, begun 2026-12-26: temperatures at the new low speeds, returns after heat, sound.
 3. Review of the stock-power session scripts (`session-r14/`, written and tested offline), then that session with the operator's own yes.
-4. The operator's choice whether the curve should also return by itself after heat. Unattended use comes after that.
+4. Unattended use, built on branch `always-on` (SCOPE.md revision 14, point 10): 288-291 and 345, the permanent watcher, start at boot, the calibration over boots and the order of shutdown,
+   with a test of the installed units over simulated boots, shutdowns and losses under a real systemd (`tests/test_system.py`). The points of reviews 46 to 71 are made on branch `unattended`; next is review 72.

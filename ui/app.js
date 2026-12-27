@@ -215,7 +215,7 @@ function verdict(live, s, slow) {
       : {text: s.fan_rpm == null ? "Full speed is set, but the fan speed cannot be read" : "Full speed is set, but the fan is NOT there", bad: true};
     if (hot) {
       v.why = `The CPU got too hot: ${why(c.reason)}.`;
-      v.next = c.mode !== "boost" ? "" : c.waits ? `Waiting: ${c.waits}. Not before ${hm(now.now + c.not_before - c.mono)}.`
+      v.next = v.bad ? "Look at the fan now." : c.mode !== "boost" ? "" : c.waits ? `Waiting: ${c.waits}. Not before ${hm(now.now + c.not_before - c.mono)}.`
         : c.not_before > c.mono ? `The curve comes back in ${ago(c.not_before - c.mono)} at the earliest, once the CPU is cool.` : "The curve comes back as soon as the CPU is cool enough.";
     } else {
       v.why = run?.end != null ? `The curve ended on ${full(at(run))}: ${why(run.reason)}.` : "It is set in the BIOS. No fan curve runs.";
@@ -499,6 +499,7 @@ async function loadCurves() {
   $("presets").replaceChildren(...Object.keys(curves.presets).map(n => el("option", {value: "p" + n}, n)), ...Object.keys(curves.builtin).filter(n => !["Quiet", "Balanced", "Cool"].includes(n)).map(n => el("option", {value: "b" + n}, n)));
   if (picked) $("presets").value = picked;
   $("b-del").disabled = !$("presets").value.startsWith("p");
+  $("b-load").disabled = $("presets").disabled = !$("presets").value;
   styled();
   if (unread) drawCurve(); else if (first) changed(); else { drawCurve(); later(); }
 }

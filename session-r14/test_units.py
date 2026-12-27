@@ -143,6 +143,8 @@ steps.D = steps.E + "/tests"
 os.makedirs(steps.D)
 os.mkdir(steps.E + "/state")
 pr.pf.write_sync(pr.RUN + "/evidence", steps.E)
+pr.pf.write_json_atomic(steps.E + "/state/control.json", {"controller": None})  # as `enter` begins them
+pr.pf.write_json_atomic(steps.E + "/state/yields.json", {"list": []})
 pr.pf.write_json_atomic(pr.pf.OWNER, {"state": "released"})
 with open("/etc/systemd/system/prox-fan.service", "w") as f:  # a curve that only exists
     f.write("[Service]\nExecStart=/bin/sleep 1000\n[Install]\nWantedBy=multi-user.target\n")

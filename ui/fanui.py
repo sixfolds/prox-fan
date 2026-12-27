@@ -414,8 +414,8 @@ class Curves:
     def builtin(self, slow):
         cfg = config(slow)
         out = {} if cfg["levels"] else {"Project default": pf.DEFAULTS["curve"]}  # slower than everyday use allows
-        if slow and slow.get("config") is not None:
-            out["On the machine now"] = pf.everyday(cfg)["curve"] if cfg["levels"] else cfg["curve"]  # what `fan on` would use
+        if slow and slow.get("config") is not None and (cfg["heat_yields"] or not cfg["levels"]):  # else none was saved: `fan on` takes the default of the version there
+            out["On the machine now"] = cfg["curve"]
         if cfg["levels"]:
             lo, hi = sorted(l[1] for l in cfg["levels"])
             out["Quiet"] = pf.everyday_floor(cfg["levels"])  # the slowest that is allowed

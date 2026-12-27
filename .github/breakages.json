@@ -134,28 +134,8 @@
  "elif inv and inv != self.inv: -> elif False:": [
   "test_a_run_between_two_answers_is_owed"
  ],
- "if at is not None and (at <= d[\"by\"] or capped): -> if at is not None:": [
-  "test_a_reading_complete_in_time_but_judged_late",
-  "test_late_cooling_needs_the_caps"
- ],
  "self.proof.at(d[\"since\"]) if -> self.proof.at(0) if": [
   "test_full_speed_in_time"
- ],
- "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left": [
-  "test_a_restarted_process_keeps_what_was_owed",
-  "test_a_store_that_hangs",
-  "test_another_process_discharges_nothing",
-  "test_caps_at_the_deadline_and_not_before",
-  "test_full_speed_in_time",
-  "test_no_retirement_by_old_readings_or_at_other_power",
-  "test_retirement",
-  "test_the_keeper_answers_the_challenge_while_it_stands_by",
-  "test_the_keeper_stands_by_and_takes_over",
-  "test_the_power_after_the_watchers_death",
-  "test_without_a_disk"
- ],
- "due = [d for d in self.left if now >= d[\"by\"]] -> due = self.left if all(now >= d['by'] for d in self.left) else []": [
-  "test_caps_at_the_deadline_and_not_before"
  ],
  "elif d[\"kind\"] == \"heat\" and self.cooler -> elif self.cooler": [
   "test_a_restarted_process_keeps_what_was_owed",
@@ -168,11 +148,8 @@
   "test_the_keeper_stands_by_and_takes_over",
   "test_without_a_disk"
  ],
- "self.at - max(self.since, since) >= 5 -> True": [
+ "self.at - max(self.since, since) >= pf.HEAT_COOL_S -> True": [
   "test_heat_is_answered_by_cooling_down"
- ],
- "else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> else {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
-  "test_an_unreadable_duty_is_due"
  ],
  "x[\"by\"] <= d[\"by\"] for x in self.owed.values() -> True for x in self.owed.values()": [
   "test_stop_hook",
@@ -185,20 +162,11 @@
  "            self.want, start, self.aborting = reason, not self.aborting, True ->             self.want, start, self.aborting = reason if not self.aborting else None, not self.aborting, True": [
   "test_a_loss_during_an_abort_is_followed_by_another"
  ],
- "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if how == \"success exited 0\":": [
-  "test_stop_hook"
- ],
- "if how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
-  "test_stop_hook"
- ],
- "if pf.is_num(h.get(\"mono\")) and h[\"mono\"] + BEAT_S < now: -> if False:": [
-  "test_stop_hook"
- ],
  "self.capper.crew.send((\"store\",), self._look, most=1, here=False) -> try:\n            self._look()\n        except OSError:\n            pass": [
   "test_a_store_that_hangs",
   "test_the_answer_to_the_challenge"
  ],
- "            elif here:\n                self._do(*job) ->             elif here:\n                pass": [
+ "            elif here:\n                self.undone.append(job) ->             elif here:\n                pass": [
   "test_without_the_reserve"
  ],
  "moving=(self.enf.moving or (None, None))[1]) -> moving=None)": [
@@ -214,7 +182,7 @@
  "and rd(zone + \"/enabled\") == \"1\" -> ": [
   "test_a_zone_that_is_off_is_left_alone"
  ],
- "            if lane is not None:\n                lane.put(job) ->             if lane is not None:\n                pass": [
+ "                lane[0] += 1\n                lane[1].put(job) ->                 lane[0] += 1": [
   "test_one_that_blocks_holds_up_only_its_own_kind"
  ],
  "        self.last, self.tries = clock(), self.tries + 1 ->         self.last, self.tries = clock(), self.tries + 1; rapl()": [
@@ -271,9 +239,6 @@
  ],
  "if at - low >= 5: -> if at - low >= 9:": [
   "test_thermal_rule"
- ],
- "run[-1][when] - r[when] > 2.5 -> False": [
-  "test_trigger"
  ],
  "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5 -> False": [
   "test_trigger"
@@ -434,9 +399,6 @@
  "set(self.workers) - set(pf.OWNER_UNITS))}) -> ())})": [
   "test_attendance_and_vm"
  ],
- "why = \"85 C for 15 s and control goes on\" -> pass": [
-  "test_heat"
- ],
  "full is not None and now - full <= 5 -> True": [
   "test_retirement"
  ],
@@ -548,12 +510,8 @@
  "[(began, ra, oa)] -> [(ra, ra, oa)]": [
   "test_a_reading_under_way_answers_nothing"
  ],
- "(\"rpm\", 3), (\"ovr\", 3), (\"power\", -> (\"power\",": [
+ "(\"rpm\", 3), (\"ovr\", 3), (\"mgr\", -> (\"mgr\",": [
   "test_no_retirement_by_old_readings_or_at_other_power"
- ],
- "            if on:\n                self.halted.add(self.inv)\n -> ": [
-  "test_a_stop_is_on_record_before_it_is_made",
-  "test_heat"
  ],
  "        self.halt = reason\n\n ->         self.halt = reason\n        self.dispatch()\n\n": [
   "test_a_stop_is_on_record_before_it_is_made"
@@ -638,9 +596,6 @@
  "not os.path.exists(f\"{pr.RUN}/tripped\") and pr.inhibited() is None, f\"more -> True, f\"more": [
   "test_review_of_a_stop"
  ],
- "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued): -> if self.may_go(self.ask_at, issued):": [
-  "test_retirement"
- ],
  "load[\"began\"] < at and (load[\"end\"] -> (load[\"end\"]": [
   "test_decided_under_the_load"
  ],
@@ -708,6 +663,7 @@
   "test_an_unfinished_review_puts_its_reasons_back"
  ],
  "return pf.why_blocked() if pf.blocked() else None -> return rd(pf.INHIBIT) if os.path.exists(pf.INHIBIT) else None": [
+  "test_an_inhibit_without_a_reason_blocks_as_well",
   "test_an_interrupted_claim_and_a_reason_beside_it",
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
@@ -715,9 +671,6 @@
   "test_admission_by_the_clock_of_now"
  ],
  "if got != found or late: -> if got != found:": [
-  "test_a_reason_written_without_the_lock_is_not_lost"
- ],
- "    files = pf.inhibits()\n    lines = ->     files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines =": [
   "test_a_reason_written_without_the_lock_is_not_lost"
  ],
  "    for f in files:\n        if f != pf.INHIBIT: ->     for f in pf.inhibits():\n        if f != pf.INHIBIT:": [
@@ -751,17 +704,8 @@
   "test_the_power_of_the_last_minute",
   "test_what_was_never_read_has_no_time"
  ],
- "        if not pf.inhibits() and os.path.exists(pf.INHIBIT + CLAIMED): ->         if False:": [
-  "test_an_inhibit_without_a_reason_blocks_as_well"
- ],
  "under = not halted(c) and under_load( -> under = under_load(": [
   "test_a_yield_counts_for_the_load_it_was_decided_under"
- ],
- "span >= seconds and -> True and": [
-  "test_trigger"
- ],
- "and len(run) >= least else -> else": [
-  "test_trigger"
  ],
  "run.get(\"confirmed\") is True and run.get(\"end\") in -> run.get(\"end\") in": [
   "test_who_may_have_had_the_fan_last"
@@ -771,5 +715,442 @@
  ],
  "if self.watts is not None: -> if self.watts is not None or self._read(\"energy\", now, now) or setattr(self, \"energy_to\", now):": [
   "test_energy_has_its_own_time"
+ ],
+ "why = f\"{HOT_C} C for 15 s and control goes on\" -> pass": [
+  "test_heat"
+ ],
+ "            if on or self.rest:\n                self.halted.add(self.inv)\n -> ": [
+  "test_a_stop_is_on_record_before_it_is_made",
+  "test_heat"
+ ],
+ "    files = pf.inhibits(raw=False)\n    lines = ->     files = [pf.INHIBIT] if os.path.exists(pf.INHIBIT) else []\n    lines =": [
+  "test_a_reason_written_without_the_lock_is_not_lost"
+ ],
+ "            self.ended_inv = None  # the same unit is in control again\n -> ": [
+  "test_the_rest_after_heat"
+ ],
+ "if self.rest and (self.on or begun): -> if self.rest and self.on:": [
+  "test_a_return_that_was_over_before_it_was_seen"
+ ],
+ " and not (self.rest and why) -> ": [
+  "test_a_stop_reaches_a_controller_that_rests"
+ ],
+ "for _, _, j in self.parts) / self.SPAN_S, -> for _, _, j in self.parts) / (b - self.parts[0][0]),": [
+  "test_the_power_of_the_last_minute"
+ ],
+ "        \"\"\"The counter gave nothing usable.\"\"\"\n        self.parts = [] ->         \"\"\"The counter gave nothing usable.\"\"\"": [
+  "test_the_power_of_the_last_minute"
+ ],
+ "        raise Stop(f\"the history of this session cannot be read ({name}): {e!r}\") ->         return {\"controller\": None, \"list\": []}": [
+  "test_a_history_that_cannot_be_read_is_no_empty_one"
+ ],
+ "x for x in pf.inhibit_lines(f) if -> x for x in rd(f).splitlines() if": [
+  "test_an_empty_file_is_not_lost_among_reasons"
+ ],
+ "pf.inhibits(raw=False) -> pf.inhibits()": [
+  "test_a_file_of_the_last_resort_stays_for_the_operator"
+ ],
+ "auto_return=False))) == want, \"the curve -> auto_return=False))) != 0, \"the curve": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "        admit(False)\n        approved_settings()\n ->         admit(False)\n": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "need((rj(pf.GUARD_STATUS) or {}).get(\"policy\") == policy and -> need(": [
+  "test_only_the_approved_settings_are_started"
+ ],
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"never\")": [
+  "test_a_return_that_was_over_before_it_was_seen",
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"ending\")": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "if not there and not over: -> if not there:": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "        self._boost(s, clock())  # before ->         # before": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "not (first or nonce == self.nonce) -> False": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "(x[\"kind\"], x[\"name\"], x.get(\"of\")) == (kind, name, of) -> (x[\"kind\"], x[\"name\"]) == (kind, name)": [
+  "test_each_start_has_its_own_duty"
+ ],
+ " and not kept  # ->   #": [
+  "test_no_curve_yet_is_not_believed_after_one"
+ ],
+ " and kept[-1:] == [v] -> ": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ " and c in known and ->  and": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ "back in known[known.index(c) + 1:] -> a_name(back)": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ " and a_name(y[\"tried\"]) and bool(y[\"there\"]) and not y[\"halted\"] -> ": [
+  "test_a_history_that_contradicts_itself"
+ ],
+ "stock=self.judge is not None and self.judge.stock(clock()) -> stock=True": [
+  "test_the_permanent_watcher"
+ ],
+ "if crew.undone and enf.capper.tries == 0: -> if False:": [
+  "test_the_stop_hook_of_the_permanent_watcher"
+ ],
+ "        pf.systemctl(\"start\", \"--no-block\", \"prox-fan-watch.service\") ->         pass": [
+  "test_the_stop_hook_of_the_permanent_watcher"
+ ],
+ "            settled(self.enf)\n -> ": [
+  "test_a_new_permanent_watcher_takes_over_what_is_owed"
+ ],
+ "(mode in (\"ending\", \"stopped\") or not there) -> (mode == \"ending\" or not there)": [
+  "test_a_return_that_systemd_already_stops"
+ ],
+ "        if self.halt is None:\n            self.end_lease()\n -> ": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "def trip(self, key, reason, since):\n        self.end_lease()\n -> def trip(self, key, reason, since):\n": [
+  "test_a_trip_and_a_stop_take_the_lease_back_first"
+ ],
+ "whole = settled and all( -> whole = all(": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "if run and span >= seconds else -> if run else": [
+  "test_trigger"
+ ],
+ "not (its_own(y) and under_load -> not (under_load": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "(its_own(y) and under_load(y[\"at\"], ran_of(y[\"tried\"], \"again\"), y[\"there\"])): -> its_own(y):": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "            if not its_own(y): ->             if False:": [
+  "test_a_yield_of_unknown_class_is_never_passed_over"
+ ],
+ "            s = dict(s, invocation=s.get(\"by\")) ->             pass": [
+  "test_a_first_start_of_which_only_the_last_word_is_seen"
+ ],
+ "            self.unread = v is None ->             self.unread = False": [
+  "test_the_permanent_watcher"
+ ],
+ "stock_at=self.judge and self.judge.t0[\"power\"] -> stock_at=0": [
+  "test_the_permanent_watcher"
+ ],
+ "and clock() - self.at >= 10: -> and True:": [
+  "test_the_permanent_watcher"
+ ],
+ "        if not here:\n            break ->         if False:\n            break": [
+  "test_bye_waits_only_for_a_watcher_that_lives"
+ ],
+ "o.get(\"invocation\"), o.get(\"nonce\")) ==  -> o.get(\"invocation\"), c[\"nonce\"]) == ": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "    released()\n    archive(pf.OPEN ->     archive(pf.OPEN": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "    close_run()\n    archive( ->     archive(": [
+  "test_the_review_of_a_fault_closes_exactly_its_run"
+ ],
+ "need(not os.path.lexists(pf.INHIBIT + CLAIMED), \"an earlier -> need(True, \"an earlier": [
+  "test_a_second_review_takes_nothing_from_the_first"
+ ],
+ "                self.cooler.add(None, at)  # a gap in the cooler readings, as for the Enforcer (411) ->                 pass": [
+  "test_a_failed_reading_is_not_cooler"
+ ],
+ " and set(enf.owed) <= set(r.get(\"owed\") or ()) -> ": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "            if mine is not None and mine.get(\"of\") != of: ->             if False:": [
+  "test_a_name_that_comes_later_changes_no_deadline"
+ ],
+ "return all(map(a_name, names)) and names[0] -> return names[0]": [
+  "test_a_start_without_a_name_proves_nothing"
+ ],
+ "(a_name(c) and a_name(y[\"reason\"]) -> (a_name(y[\"reason\"])": [
+  "test_a_start_without_a_name_proves_nothing"
+ ],
+ "any(run[-1][k] - r[k] > 2.5 for k in apart) -> False": [
+  "test_trigger"
+ ],
+ "held(95, 5) -> held(95, 4)": [
+  "test_trigger"
+ ],
+ "held(90, 10, apart=(\"temp_mono\", \"obs_mono\")) -> held(90, 10)": [
+  "test_trigger"
+ ],
+ "run[0][\"temp_mono\"] - run[-1][\"temp_mono\"] -> run[0][\"obs_mono\"] - run[-1][\"obs_mono\"]": [
+  "test_trigger"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if hook and how == \"success exited 0\":": [
+  "test_stop_hook"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if hook and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_stop_hook"
+ ],
+ "if hook and how == \"success exited 0\" and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))): -> if (not hook or how == \"success exited 0\") and soon(crew, lambda: retired(name, env(\"INVOCATION_ID\"))):": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "    else:\n        owes()\n        act.protect(f\"{name} ended ({how})\")\n ->     act.protect(f\"{name} ended ({how})\")\n    if hook:\n        owes()\n": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ " or not hook and not relieved(enf, seen.get(\"reserve\") or {}): -> :": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "(None, os.environ.get(\"INVOCATION_ID\")) and pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S -> (None, os.environ.get(\"INVOCATION_ID\"))": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "r.get(\"invocation\") not in (None, os.environ.get(\"INVOCATION_ID\")) and  -> ": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "pf.pid_alive(r.get(\"pid\")) and set -> set": [
+  "test_the_reserve_stays_until_a_later_one_is_there"
+ ],
+ "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who -> if False else who": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ "if all(v is None and k != \"invocation\" or v == r.get(k) for k, v in who.items()) else who -> if r.get(\"invocation\") == who[\"invocation\"] else who": [
+  "test_the_name_of_a_start_from_the_record_of_its_run"
+ ],
+ " or self.kept.get(f) -> ": [
+  "test_a_name_that_comes_after_the_answer"
+ ],
+ "\"retired\" in seen or clock() >= now + 2 -> \"retired\" in seen": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "        if not open_ and seen.get(\"retired\"):\n ->         if False:\n": [
+  "test_the_reserve_keeps_the_deadlines_from_the_loss_on"
+ ],
+ "        enf.publish()\n -> ": [
+  "test_what_was_never_published_is_owed_by_the_reserve"
+ ],
+ "crew.send((\"relief\",), lambda: seen.update(reserve=rj(f\"{RUN}/reserve.json\")), most=1, here=False) -> seen.update(reserve=rj(f\"{RUN}/reserve.json\"))": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "crew.send((\"ended\",), lambda: seen.update(retired=retired(name, env(\"INVOCATION_ID\"))), here=False) -> seen.update(retired=retired(name, env(\"INVOCATION_ID\")))": [
+  "test_the_reserve_waits_for_no_disk"
+ ],
+ "return self._whole(self._whole(known, self.said), self.run) -> return self._whole(known, self.said)": [
+  "test_a_name_that_comes_after_the_answer"
+ ],
+ "        self._last_word(clock())\n -> ": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "            end[0] = of = self._learn(end[0])\n ->             end[0] = of = self._of(end[0][\"invocation\"])\n": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "if known[\"gen\"] is None or known[\"gen\"] > last: -> if True:": [
+  "test_a_return_that_nobody_saw"
+ ],
+ "if known[\"gen\"] is None or known[\"gen\"] > last: -> if known[\"gen\"] is not None and known[\"gen\"] > last:": [
+  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+ ],
+ "or self.inv == self.heard or -> or": [
+  "test_the_last_word_after_an_end_that_was_seen"
+ ],
+ "self.est_at, self.heard = False, inv, inv, at, None, inv -> self.est_at = False, inv, inv, at, None": [
+  "test_the_last_word_after_an_end_that_was_seen"
+ ],
+ "self._owe_end(known, now, \"a -> self.est_at = None; self._owe_end(known, now, \"a": [
+  "test_an_end_without_its_name_goes_to_the_reserve_at_once"
+ ],
+ "                self.gone.add(d[\"file\"])\n -> ": [
+  "test_a_file_that_comes_back_is_removed_again"
+ ],
+ "if ATTENDED or None in (d.get(\"of\") or {}).values(): -> if ATTENDED:": [
+  "test_a_name_after_the_answer_in_permanent_use"
+ ],
+ "while len(self.kept) > 8: -> while False:": [
+  "test_what_is_kept_for_a_name_has_an_end"
+ ],
+ "                if not ATTENDED:\n                    continue\n -> ": [
+  "test_a_duty_that_another_process_answers_while_it_is_read"
+ ],
+ "if at is not None and (at <= by or capped): -> if at is not None:": [
+  "test_late_cooling_needs_the_caps"
+ ],
+ "late = [d for d in self.left if now >= due(d)] -> late = self.left": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "late = [d for d in self.left if now >= due(d)] -> late = self.left if all(now >= due(d) for d in self.left) else []": [
+  "test_caps_at_the_deadline_and_not_before"
+ ],
+ "return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 0.0, -> return {\"kind\": \"power\", \"name\": \"unreadable\", \"since\": 0.0, \"by\": 1e18,": [
+  "test_an_unreadable_duty_is_due"
+ ],
+ "        since(judged)\n -> ": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "ANSWER_S, f\"{name} ended: {how}\", taken=True) -> ANSWER_S, f\"{name} ended: {how}\")": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "        settled(enf)\n        return 0\n ->         return 0\n": [
+  "test_the_reserve_leaves_no_duty_behind"
+ ],
+ "        os.link(tmp, path)\n ->         os.replace(tmp, path)\n": [
+  "test_the_first_record_of_a_duty_comes_after_its_name"
+ ],
+ "            if d[\"file\"] in self.gone:  # ->             if False:  #": [
+  "test_a_file_that_comes_back_is_removed_again"
+ ],
+ "        for f in list(enf.gone): ->         for f in list(enf.seen):": [
+  "test_a_file_that_comes_back_is_removed_again"
+ ],
+ "return max(d[\"by\"], d.get(\"grace\", 0)) -> return d[\"by\"]": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "return d if ATTENDED or d[\"kind\"] == \"power\" else -> return d if ATTENDED else": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "return d if ATTENDED or d[\"kind\"] == \"power\" else -> return d if d[\"kind\"] == \"power\" else": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "                    self.owed[d[\"file\"]] = self._taken(d)\n ->                     self.owed[d[\"file\"]] = d\n": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "if (d[\"kind\"] in (\"full\", \"heat\", \"power\") and  -> if (": [
+  "test_a_damaged_duty_holds_up_no_other"
+ ],
+ "                at = self.proof.once(d[\"since\"])\n ->                 pass\n": [
+  "test_an_old_file_that_is_found_during_control"
+ ],
+ "self.last[1] if self.last is not None and self.last[0] >= since else None -> self.last and self.last[1]": [
+  "test_an_old_file_that_is_found_during_control"
+ ],
+ "self.scanned = self.scanned or looked is not None -> self.scanned = True": [
+  "test_an_old_file_that_is_found_during_control"
+ ],
+ "if ATTENDED or self.enf.scanned else None, writers -> if True else None, writers": [
+  "test_what_was_seen_and_not_concluded_yet_is_told"
+ ],
+ "self.enf.judged = j.origin(began) -> self.enf.judged = began": [
+  "test_what_was_seen_and_not_concluded_yet_is_told"
+ ],
+ "        since = self.origin(since) ->         since = since": [
+  "test_two_signs_of_one_loss"
+ ],
+ "    except FileNotFoundError:  # nobody ever left any ->     except OSError:": [
+  "test_a_folder_that_cannot_be_read_is_no_empty_one"
+ ],
+ "        except OSError:\n            return False\n        if j is None or owed ->         except OSError:\n            owed = []\n        if j is None or owed": [
+  "test_no_retirement_by_old_readings_or_at_other_power"
+ ],
+ "    while not ended.is_set():\n        pulse(enf)\n ->     while not ended.is_set():\n": [
+  "test_the_watcher_stands_still_before_a_deadline"
+ ],
+ "for f, d in self.owed.items() if f in told} -> for f, d in list(self.owed.items()) if told.setdefault(f, d)}": [
+  "test_the_watcher_stands_still_before_a_deadline"
+ ],
+ "new = [d for f, d in told.items() if f not in self.seen] -> new = list(told.values())": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "            if not self.beside:\n                self.capper.crew.send((\"record\",), pf.remove, d[\"file\"]) ->             if True:\n                self.capper.crew.send((\"record\",), pf.remove, d[\"file\"])": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "        if not self.beside:\n            self._take() ->         if True:\n            self._take()": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "when = lambda: bool(enf.owed) or not enf.beside -> when = lambda: True": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "when = lambda: bool(enf.owed) or not enf.beside -> when = lambda: bool(enf.owed)": [
+  "test_the_disk_is_the_watchers_while_that_one_is_there"
+ ],
+ "{d[\"file\"]: self._taken(d) for d in new} -> {d[\"file\"]: d for d in new}": [
+  "test_who_takes_over_has_time_for_readings_of_its_own"
+ ],
+ "        raise ValueError(\"a damaged line\") ->         pass": [
+  "test_damage_in_the_pipe"
+ ],
+ "                except Exception as e:  # no such line is the end of the watcher ->                 except KeyError as e:": [
+  "test_damage_in_the_pipe"
+ ],
+ "\"by\": 0.0, \"why\": f, \"of\": None, \"file\": f} -> \"by\": 0.0, \"why\": f, \"file\": f}": [
+  "test_a_duty_that_cannot_be_read_is_told_again_and_again"
+ ],
+ "elif pf.is_num(at) and pf.is_num(j) and j <= at <= now: -> elif pf.is_num(at) and pf.is_num(j):": [
+  "test_a_damaged_judgement_in_the_heartbeat"
+ ],
+ "            self.seen.add(f)\n            self.rev += 1\n ->             self.seen.add(f)\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                    self.seen.add(d[\"file\"])\n                    self.rev += 1\n ->                     self.seen.add(d[\"file\"])\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "            self.owed.pop(d[\"file\"], None)\n            self.rev += 1\n ->             self.owed.pop(d[\"file\"], None)\n": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                and r.get(\"rev\") == rev and self.enf.rev == rev) ->                 and r.get(\"rev\") == rev)": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                and r.get(\"rev\") == rev and self.enf.rev == rev) ->                 and self.enf.rev == rev)": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "reserve=self.reserve and self.reserve.there(rev) -> reserve=True": [
+  "test_the_permanent_watcher"
+ ],
+ "pf.is_num(r.get(\"at\")) and 0 <= clock() - r[\"at\"] < BEAT_S\n                and r.get(\"rev\") == rev -> r.get(\"rev\") == rev": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "                    enf.hold(told[\"owed\"])\n -> ": [
+  "test_what_was_never_published_is_owed_by_the_reserve"
+ ],
+ "pf.is_num(at) and 0 <= at < now -> pf.is_num(at) and at < now": [
+  "test_a_damaged_judgement_in_the_heartbeat"
+ ],
+ "            since(at + BEAT_S if pf.is_num(at) else None) ->             since(None)": [
+  "test_stop_hook"
+ ],
+ "            since(j)\n ->             pass\n": [
+  "test_what_the_watcher_saw_last_and_told_nobody"
+ ],
+ "sealed({\"at\": clock(), \"judged\": judged, \"rev\" -> sealed({\"at\": clock(), \"judged\": self.enf.judged, \"rev\"": [
+  "test_what_is_told_is_of_one_moment"
+ ],
+ "there(rev), rev=rev, owed= -> there(rev), owed=": [
+  "test_the_reserve_is_told_every_duty"
+ ],
+ "{p(f\"/sys/class/powercap/{z}\") for z in QUALIFIED} |  -> set() | ": [
+  "test_an_interface_that_comes_later"
+ ],
+ "        if late:\n            self._miss(d)\n ->         pass\n": [
+  "test_two_missed_deadlines_and_caps_that_are_verified_late"
+ ],
+ "(Capper.RETRY_S if self.leaving else m[3]) -> m[3]": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "min(2 * m[3], 384) -> Capper.RETRY_S": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "        self.enf.leaving = True\n -> ": [
+  "test_a_missed_deadline_is_written_down_before_the_watcher_goes"
+ ],
+ "and self.enf.rests() == rev and -> and self.enf.rests() is not None and": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "return self.rev if not self.owed and not self.unsaid else None -> return self.rev if not self.owed else None": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "        if inhibited() != known:\n            return False\n -> ": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "if inhibited() == r.get(\"inhibit\") and self.may_go(self.ask_at, issued, r.get(\"inhibit\")): -> if self.may_go(self.ask_at, issued, inhibited()):": [
+  "test_retirement"
+ ],
+ "here, full, now = attend_age(), j.proof.at(asked), clock() -> here, full, now = attend_age(), j.proof.at(asked), issued": [
+  "test_a_deadline_missed_while_the_retirement_is_decided"
+ ],
+ "        if pf.set_inhibit(*m[0]):\n            m[2] = True ->         pf.set_inhibit(*m[0])\n        m[2] = True": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if False:\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if self.me == \"watcher\":\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
+ ],
+ "        if self.me == \"watcher\" and not ATTENDED:\n            why = ->         if not ATTENDED:\n            why =": [
+  "test_a_missed_deadline_of_the_permanent_watcher_wants_a_review"
  ]
 }

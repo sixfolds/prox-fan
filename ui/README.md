@@ -58,4 +58,4 @@ open the page, so start it only on a computer you trust.
 
 ## Tests
 
-`python3 -m unittest ui/test_fanui.py`: a pretend machine, nothing leaves the computer.
+`ui/test_fanui.py`, with a pretend machine; they run on GitHub.
