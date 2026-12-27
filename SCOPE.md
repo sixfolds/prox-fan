@@ -155,7 +155,7 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    The curve is the operator's (`fan curve`), by default 55 C 1,500, 65 C 2,000, 77 C 3,650 and 80 C 4,017 RPM (operator, 2026-12-27; 70 C 2,000, 80 C 3,200 and 86 C 4,017 before): about 80 C under load is its aim, not a promise, since
    at high power even full speed cannot hold it. At no temperature is it slower than 60 C the lower level, 75 C 2,000 RPM, 86 C the top (review 44). It is part of the policy hash.
    **Smoother** (operator, 2026-12-27; no limit is changed by it): while thermal priority holds the top state the target is the top speed too, so afterwards the speed comes down from there at `slew_down_rpm_s` instead of in one drop. A return
-   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, both times of full speed and the guard's own record.
+   begins with a smoothed temperature of 86 C (`WARM_C`), or the reading if that is higher, so that work that goes on does not find the fan slowed down. Each return records what admitted it: its temperature, the times of full speed, the record of the guard that allowed it and the last one before the override went off.
 2. **Yield** (`Controller._heat`): `crit_c` for 5 s by readings that follow each other (at most 2.5 s apart, none lower or missing; review 48), `hot_c` held for `hot_hold_s`, complete observations without a break at or above 85 C for 30 s
    with the top state written (236, 250), or the guard's request. Only from verified control and a complete valid observation, and only after every fault of the same
    observation was judged, the guard's included (227, 241); otherwise it is a fault. `run` then ends with status 8 (`SuccessExitStatus`).
@@ -275,6 +275,9 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      the check under the lock (462).
    - **Changes of review 71:** the 5 minutes begin with the first reading of the boost itself (462). The guard's word that the machine is cool counts only while it saw full speed less than `rpm_timeout_s` ago, however new its
      record is: too long ago is worth another try, as heat is; a record that does not say so is a refusal, and after the return is published either is (463).
+   - **Changes of review 72:** a record in which the guard calls the machine cool must give the times at full speed that this is about, wherever a guard is asked for: a warm machine hides that no more,
+     and after the return is published only a null says that the guard has seen the start, not a missing word (463). The guard's word on heat and full speed counts only while its record is still
+     fresh after the lookup of its process: one that grew too old meanwhile is a refusal, not worth another try (464). The smoother curve was accepted for an attended run.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

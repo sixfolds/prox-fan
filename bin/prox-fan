@@ -1366,11 +1366,18 @@ def watcher_ready(g=None):
 
 
 def guard_matches(g, cfg):
-    """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration; and it does not contradict itself: no guard is healthy at guard_abort_c. That is
-    judged by the record alone, wherever a guard is asked for (448, 454)."""
+    """The guard record `g` is of the mode of `cfg`, and in everyday use of exactly its configuration; and it does not contradict itself: no guard is healthy at guard_abort_c, and none
+    calls the machine cool without the times at full speed that this is about. That is judged by the record alone, wherever a guard is asked for (448, 454, 463)."""
     t = g.get("temp_c")
     return (g.get("everyday", False) is cfg["heat_yields"] and (not cfg["heat_yields"] or g.get("policy") == policy(cfg))
-            and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"]))
+            and not (g.get("healthy") is True and is_num(t) and t >= cfg["guard_abort_c"])
+            and not (g.get("cool") is True and not timed(g)))
+
+
+def timed(g):
+    """The guard record `g` says since when and until when it saw full speed, in that order and before it was written."""
+    since, at, mono = g.get("full_since"), g.get("full_at"), g.get("mono")
+    return is_num(since) and is_num(at) and is_num(mono) and 0 <= since <= at <= mono
 
 
 def whole(g):
@@ -1538,14 +1545,15 @@ class Controller:
             warm = self._start_readings(back)  # again under the lock
             if back:
                 self._still_full()
-                warm = guard_admits(ginv, c) or warm
+                self.admitted["compared_at"] = self.full_at
+                warm = guard_admits(ginv, c, self.admitted) or warm
                 if self.held is not None and self.full_at - self.held >= c["rpm_timeout_s"]:  # the boost goes on, and its 5 minutes begin anew (462)
                     warm = warm or "full speed was not watched for a while before the return"
             if warm:
                 self._acquire_check(read_at, ginv, Refuse, warm)
             if back:
                 nonce = again()
-                warm = guard_admits(ginv, c)  # that may have waited for the disk; what is reserved stays used (433)
+                warm = guard_admits(ginv, c, self.admitted)  # that may have waited for the disk; what is reserved stays used (433)
                 if warm:  # the heat hides no other refusal here either (435)
                     self._still_full()
                     self._acquire_check(read_at, ginv, Refuse, warm)
@@ -1637,8 +1645,10 @@ class Controller:
             if ok:
                 self._follow(g, exc)
                 if self.gen > 1 and self.nonce is not None and exc is Refuse:  # a return that is published; a guard that has seen that counts no rest any more (433)
-                    t, resting = g.get("temp_c"), g.get("full_since") is not None
-                    if not (is_num(t) and t < self.cfg["start_max_c"]) or resting and g.get("cool") is not True:
+                    if "full_since" not in g:  # a null says that it has seen it; no word says nothing (463)
+                        raise exc("the guard does not say whether it is still at rest")
+                    t, resting = g.get("temp_c"), g["full_since"] is not None
+                    if not (is_num(t) and t < self.cfg["start_max_c"]) or g.get("cool") is not resting:
                         raise exc("the guard saw it warm again before the return")
             else:
                 hot = "prox-fan-guard record not healthy and fresh during acquisition"
@@ -2325,12 +2335,8 @@ def guard_for_start(cfg):
 
 
 def proven(g, cfg, now=None):
-    """Did the guard see full speed less than rpm_timeout_s ago, in the time at full speed that its `cool` is about? Its record may be younger than that observation (463). False also for a
-    record that does not say so or contradicts itself; `None` instead if it only was too long ago."""
-    at, since = g.get("full_at"), g.get("full_since")
-    if not (is_num(at) and is_num(since) and is_num(g.get("mono")) and 0 <= since <= at <= g["mono"]):
-        return False
-    return True if (clock() if now is None else now) - at < cfg["rpm_timeout_s"] else None
+    """Did the guard see full speed less than rpm_timeout_s ago, in the time at full speed that its `cool` is about? Its record may be younger than that observation (463)."""
+    return timed(g) and (clock() if now is None else now) - g["full_at"] < cfg["rpm_timeout_s"]
 
 
 def guard_calm(ginv, cfg):
@@ -2342,29 +2348,34 @@ def guard_calm(ginv, cfg):
         g = read_guard()
         no_emergency(g, ginv)
         return (good_guard(g, ginv) and g.get("pending") is False and g.get("cool") is True
-                and (not always or judged_since_well(judged, g)) and timely(g, at) and proven(g, cfg) is True)
+                and (not always or judged_since_well(judged, g)) and timely(g, at) and proven(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def guard_admits(ginv, cfg):
+def guard_admits(ginv, cfg, kept=None):
     """The guard's last word on a return: None, or why it is too early, by its own good record that the machine is not cool enough. One that is missing, or is not of a guard at rest, is a
-    refusal, and its emergency a fault (413)."""
+    refusal, and its emergency a fault (413). What it says about heat or full speed counts only while the record itself still does after every lookup (464). `kept`: gets the record
+    that allowed it."""
     try:
         g = read_guard()
         no_emergency(g, ginv)
         rest = good_guard(g, ginv) and guard_matches(g, cfg) and g["pending"] is False and g["owes"] == {}
-        cool = g["cool"]
+        cool, hot = g["cool"], only_hot(g, ginv, cfg)
+        now = clock()
+        new = 0 <= now - g["mono"] < FRESH_S
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"no usable record of the guard: {e!r}")
-    if rest and cool is False or only_hot(g, ginv, cfg):
+    if not new:
+        raise Refuse("the record of the guard is too old")
+    if rest and cool is False or hot:
         return "the guard does not see the machine cool for long enough"
     if not rest or cool is not True:
         raise Refuse("the guard is not at rest")
-    seen = proven(g, cfg)
-    if seen is False:
-        raise Refuse("no usable record of the guard: it does not say when it saw full speed")
-    return None if seen else "the guard has not seen full speed for a while"
+    if not proven(g, cfg, now):
+        return "the guard has not seen full speed for a while"
+    if kept is not None:
+        kept["allowed"] = g
 
 
 class Run:
@@ -3601,12 +3612,8 @@ def cool_start(hw, cfg, g, at=None):
     if cfg["heat_yields"]:
         if g is None or not guard_matches(g, cfg) or not whole(g):
             raise Refuse("prox-fan-guard is not running healthy with these settings")
-        if g.get("cool") is True and t < cfg["start_max_c"]:
-            seen = proven(g, cfg)
-            if seen:
-                return
-            if seen is False:
-                raise Refuse("prox-fan-guard is not running healthy with these settings: it does not say when it saw full speed")
+        if g.get("cool") is True and t < cfg["start_max_c"] and proven(g, cfg):
+            return
     raise NotYet(f"CPU at {t:.0f}C; wait until it is under {cfg['start_max_c'] - 10}C" + (
             f"\nor at or under {RETURN_MEAN_C}C on average, by the guard, after {RETURN_DWELL_S // 60} minutes at full speed" if cfg["heat_yields"] else ""))
 

@@ -2332,7 +2332,7 @@ class TestAlways(FakeTime):
     begun, sec, ends = TestEveryday.begun, TestEveryday.sec, TestEveryday.ends
 
     def guard(self, **kw):
-        TestEveryday.guard(self, **dict({"pending": False, "owes": {}, "cool": True}, **kw))
+        TestEveryday.guard(self, **dict({"pending": False, "owes": {}, "cool": True, "full_since": 0.0, "full_at": kw.get("mono", time.monotonic())}, **kw))
 
     def setUp(self):
         super().setUp()
@@ -2407,6 +2407,8 @@ class TestAlways(FakeTime):
                 ("cold, other settings", dict(warm, policy="x"), {}, 50, pf.Refuse), ("cold, a slow reading", dict(warm, mono=t - 2.9), {}, 50, pf.Refuse), ("cold, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 50, pf.Refuse),
                 ("hot and healthy, gone after the first look", dict(hot, healthy=True, healthy_since=0.0, pid=-9), {}, 92, pf.Refuse),
                 ("hot and healthy, not at full speed", dict(hot, healthy=True, healthy_since=0.0, full_since=None), {}, 70, pf.Refuse),
+                ("hot, and says cool without a word on full speed", dict(hot, cool=True), {}, 92, pf.Refuse), ("warm, the same", dict(warm, cool=True, full_since=1.0), {}, 76, pf.Refuse),  # review 72, 463
+                ("warm, too long ago", dict(warm, cool=True, full_since=1.0, full_at=t - 5), {}, 76, pf.NotYet),
                 ("hot and healthy", dict(hot, healthy=True, healthy_since=0.0), {}, 92, pf.Refuse), ("hot, just in time", dict(hot, mono=t - 2.9), {}, 92, pf.NotYet),
                 ("hot, a slow lookup", dict(hot, mono=t - 2.9, pid=-7), {}, 92, pf.Refuse), ("warm, just in time", dict(warm, mono=t - 2.9), {"stock_at": t - 2.9}, 70, pf.NotYet),
                 ("warm, a slow reading", dict(warm, mono=t - 2.9), {}, 70, pf.Refuse), ("warm, a slow reading, old limits", warm, {"stock_at": t - 2.9}, 70, pf.Refuse)):
@@ -2692,7 +2694,7 @@ class TestBoost(FakeTime):
         g = {"invocation": "GUARDINV", "pid": os.getpid(), "mono": time.monotonic(), "healthy": True, "emergency": None, "everyday": True,
              "policy": pf.policy(self.c0), "yield_request": False, "pending": False, "owes": {}, "steady": 0.0, "cool": True, "temp_c": 50.0, "full_since": 0.0, "healthy_since": 0.0,
              "full_at": kw.get("mono", time.monotonic())}
-        pf.write_json_atomic(pf.GUARD_STATUS, dict(g, **kw))
+        pf.write_json_atomic(pf.GUARD_STATUS, {k: v for k, v in dict(g, **kw).items() if v is not ...})  # `...`: not there
 
     def go(self, temp, until=3000, each=lambda t: None, fan=None, guard=lambda t: {}, returns=True):
         """pf.run() with the real loop. `temp(t)`, `guard(t)`: by the seconds since the curve was first verified, of which `each` is told as well."""
@@ -2772,6 +2774,8 @@ class TestBoost(FakeTime):
         self.assertEqual(last, [2, 1500])
         a = rec["rests"][0]["admitted"]
         self.assertEqual((a["temp_c"], a["rpm"], a["guard"]["cool"], a["guard"]["invocation"]), (50, 5600, True, "GUARDINV"))
+        self.assertEqual((a["allowed"]["cool"], a["allowed"]["invocation"]), (True, "GUARDINV"))
+        self.assertTrue(a["held"] <= a["compared_at"] <= a["full_at"])
         self.assertTrue(0 <= a["full_at"] - a["held"] < 5 and 0 <= self.offs[1] - a["read_at"] < 3, a)
 
     def test_a_return_to_work_that_goes_on_keeps_the_top_speed(self):
@@ -2817,7 +2821,7 @@ class TestBoost(FakeTime):
         """Review 49, 413: only its own good record of a machine that is not cool enough is worth another try."""
         hot, t = {"healthy": False, "temp_c": 96, "full_since": 1.0}, self.clock.t
         for kw, kind in (({"full_at": t - 4.9}, None), ({"full_at": t - 5}, pf.NotYet), ({"full_at": None}, pf.Refuse), ({"full_since": None}, pf.Refuse), ({"full_since": t, "full_at": t - 1}, pf.Refuse),  # review 71, 463
-                         ({"full_at": t + 1}, pf.Refuse), ({"full_at": t - 5, "cool": None}, pf.Refuse), ({}, None), ({"cool": False}, pf.NotYet), (hot, pf.NotYet), (dict(hot, pending=True), pf.Refuse), (dict(hot, owes={"heat": 1.0}), pf.Refuse), ({"owes": None}, pf.Refuse), ({"cool": None}, pf.Refuse), ({"pending": True}, pf.Refuse), ({"pending": True, "cool": False}, pf.Refuse),
+                         ({"full_since": ...}, pf.Refuse), (dict(hot, full_at=None), pf.Refuse), (dict(hot, full_at=None, cool=False), pf.NotYet), ({"full_at": t + 1}, pf.Refuse), ({"full_at": t - 5, "cool": None}, pf.Refuse), ({}, None), ({"cool": False}, pf.NotYet), (hot, pf.NotYet), (dict(hot, pending=True), pf.Refuse), (dict(hot, owes={"heat": 1.0}), pf.Refuse), ({"owes": None}, pf.Refuse), ({"cool": None}, pf.Refuse), ({"pending": True}, pf.Refuse), ({"pending": True, "cool": False}, pf.Refuse),
                          ({"owes": {"loss": 1.0}}, pf.Refuse), ({"mono": 1.0}, pf.Refuse), ({"policy": "x"}, pf.Refuse), ({"invocation": "OTHER"}, pf.Refuse), ({"invocation": "OTHER", "emergency": "x"}, pf.Refuse),
                          ({"healthy": False}, pf.Refuse), ({"emergency": "x"}, pf.Fault), (None, pf.Refuse)):
             with self.subTest(kw):
@@ -3283,9 +3287,10 @@ class TestBoost(FakeTime):
                 self.assertEqual((c.nonce, self.hw.writes()), (None, []))
 
     def test_the_guard_sees_it_warm_again_after_the_return_was_published(self):
-        """Review 56, 433: a guard that has seen this start counts no rest any more, and that is no refusal."""
+        """Review 56, 433: a guard that has seen this start counts no rest any more, and that is no refusal. Review 72, 463: only a null says so."""
         real = pf.Controller._still_full
-        for kw, rc_, offs in (({"full_at": 1.0}, pf.EXIT_YIELD, 1), ({"full_at": None}, pf.EXIT_YIELD, 1), ({"cool": False}, pf.EXIT_YIELD, 1), ({"temp_c": 84.0}, pf.EXIT_YIELD, 1), ({"temp_c": None}, pf.EXIT_YIELD, 1), ({"cool": False, "full_since": None}, pf.EXIT_STOPPED, 2)):
+        for kw, rc_, offs in (({"full_at": 1.0}, pf.EXIT_YIELD, 1), ({"full_at": None}, pf.EXIT_YIELD, 1), ({"cool": False}, pf.EXIT_YIELD, 1), ({"temp_c": 84.0}, pf.EXIT_YIELD, 1), ({"temp_c": None}, pf.EXIT_YIELD, 1), ({"cool": False, "full_since": None}, pf.EXIT_STOPPED, 2),
+                              ({"full_since": ..., "full_at": 1.0}, pf.EXIT_YIELD, 1), ({"full_since": ..., "cool": False}, pf.EXIT_YIELD, 1), ({"full_since": None}, pf.EXIT_YIELD, 1)):
             with self.subTest(kw):
                 self.tearDown()
                 self.setUp()
@@ -3299,6 +3304,33 @@ class TestBoost(FakeTime):
                 with mock.patch.object(pf.Controller, "_still_full", still):
                     rc, rec = self.go(self.heat, until=900)
                 self.assertEqual((rc, len(self.offs), len(did), os.path.exists(pf.INHIBIT)), (rc_, offs, 2, False), rec["reason"])
+                self.assertEqual(len(pf.read_json(pf.RETURNED)["returns"]), 1)  # it stays used
+
+    def test_a_record_of_the_guard_that_grows_old_meanwhile_is_a_refusal(self):
+        """Review 72, 464: the look for its process takes 0.2 s, and a new record is there right after it. That is no matter of heat, before the reservation and after it."""
+        real = pf.guard_admits
+        for nth, kw in ((1, {}), (2, {}), (1, {"cool": False}), (2, {"cool": False}), (1, {"healthy": False, "temp_c": 96.0, "cool": False})):
+            with self.subTest(nth, **kw):
+                self.tearDown()
+                self.setUp()
+                looks = []
+
+                def admits(*a):
+                    looks.append(1)
+                    if len(looks) != nth:
+                        return real(*a)
+                    self.guard(**dict({"mono": self.clock.t - 2.9, "full_at": self.clock.t - 4.9}, **kw))
+
+                    def alive(pid):
+                        self.clock.t += 0.2
+                        self.guard()
+                        return True
+                    with mock.patch.object(pf, "pid_alive", alive):
+                        return real(*a)
+                with mock.patch.object(pf, "guard_admits", admits):
+                    rc, rec = self.go(self.heat, until=900)
+                self.assertEqual((rc, len(self.offs), len(looks), len(pf.read_json(pf.RETURNED)["returns"])), (pf.EXIT_YIELD, 1, nth, nth - 1), rec["reason"])
+                self.assertIn("the record of the guard is too old", rec["reason"])
 
     def test_an_emergency_and_a_stop_during_a_return_end_the_run_as_a_fault(self):
         """Review 53, 422."""
@@ -3633,7 +3665,9 @@ class TestCoolStart(FakeTime):
                                ("an older guard", 66, {"cool": None}, None), ("an old record", 66, {"cool": False, "mono": self.clock.t - 3}, None), ("other settings", 66, {"policy": "x"}, None), ("one that waits", 66, {"cool": False, "pending": True}, None),
                                ("one that owes", 66, {"cool": False, "owes": {"heat": 1.0}}, None),
                                ("full speed just in time", 74, {"full_at": self.clock.t - 4.9}, True), ("full speed long ago", 74, {"full_at": self.clock.t - 5}, False),  # review 71, 463
-                               ("no word on full speed", 74, {"full_at": None}, None), ("one that contradicts itself", 74, {"full_since": self.clock.t + 1}, None)):
+                               ("no word on full speed", 74, {"full_at": None}, None), ("one that contradicts itself", 74, {"full_since": self.clock.t + 1}, None),
+                               ("no word on full speed, and warm", 76, {"full_at": None}, None), ("one that contradicts itself at the limit", 75, {"full_since": self.clock.t + 1}, None),  # review 72, 463
+                               ("full speed long ago, and warm", 76, {"full_at": self.clock.t - 5}, False)):
             with self.subTest(name):
                 self.hw.temp_c = t
                 rec = None if g is None else dict({"everyday": True, "policy": pf.policy(c0), "cool": True, "pending": False, "owes": {}, "mono": self.clock.t, "full_since": 0.0, "full_at": self.clock.t}, **g)
