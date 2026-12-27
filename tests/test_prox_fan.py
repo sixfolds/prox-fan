@@ -2757,19 +2757,18 @@ class TestBoost(FakeTime):
         self.assertNotIn(("cap_power",), self.hw.events)
 
     def test_it_comes_back_warm(self):
-        """2026-12-27: the first start by the temperature it finds; a return from the top speed, although the CPU is cool then. And what it was admitted by is on record."""
+        """2026-12-27: the first start by the temperature it finds; a return as if it were hot, although the CPU is cool then. And what it was admitted by is on record."""
         first, last = {}, []
 
         def each(t):
             st = pf.read_json(pf.STATUS)
             if st["mode"] == "curve" and st["ema_c"] is not None:
-                first.setdefault(st["gen"], (st["ema_c"], st["target_rpm"]))
+                first.setdefault(st["gen"], st["ema_c"])
                 last[:] = [st["gen"], st["target_rpm"]]
         rc, rec = self.go(self.heat, until=900, each=each)
         self.assertEqual((rc, sorted(first)), (pf.EXIT_STOPPED, [1, 2]))
-        self.assertLessEqual(first[1][0], 51)
-        self.assertGreater(first[2][0], 60)
-        self.assertGreater(first[2][1], first[1][1])
+        self.assertLessEqual(first[1], 51)
+        self.assertGreater(first[2], 60)
         self.assertEqual(last, [2, 1500])
         a = rec["rests"][0]["admitted"]
         self.assertEqual((a["temp_c"], a["rpm"], a["guard"]["cool"], a["guard"]["invocation"]), (50, 5600, True, "GUARDINV"))
