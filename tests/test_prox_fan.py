@@ -2509,7 +2509,7 @@ class TestAlways(FakeTime):
         with mock.patch.object(pf, "guard_admits", lambda *a: (real(*a), self.beat(reserve=False))[0]), self.assertRaisesRegex(pf.Refuse, "permanent watcher"):
             pf.Controller(self.hw, dict(self.c0), IDENT).start(again=lambda: self.fail("asked"), guard="GUARDINV")
         self.assertEqual(self.hw.writes(), [])
-        self.guard(**dict(rest, cool=True, temp_c=50.0))  # and after the reservation (435)
+        self.guard(**dict(rest, cool=True, temp_c=50.0, full_since=0.0, full_at=self.clock.t))  # and after the reservation (435)
         self.beat()
 
         def again():
