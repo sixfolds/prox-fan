@@ -269,6 +269,8 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      stays in the inhibit until the operator has read it, once, however many others come after it (459).
    - **Changes of review 69:** the last look at the reasons in force comes before the ages are judged, and no duty may have come or been answered since before it (460). An inhibit that cannot be read is never replaced (461);
      an open run, an unfinished review or a failed handback that cannot be looked for counts as there.
+   - **Change of review 70:** the 5 minutes at full speed begin anew, for the controller and for the guard, when either had no reading of the fan for `rpm_timeout_s`, also when that was between the decision to return and
+     the check under the lock (462).
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until

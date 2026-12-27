@@ -1492,6 +1492,7 @@ class Controller:
         self.started_at = self.manual_at = None
         self.valid_at = now
         self.policy, self.ginv, self.guard_mono = policy(cfg), None, None
+        self.held = None  # a return: when the boost last saw full speed
         self.heat = self.th_run_since = self.th_run_at = self.crit_since = self.crit_at = self.hot_at = self.hot_obs = None
 
     def start(self, auth_max_age_s=60, again=None, guard=None):
@@ -1536,6 +1537,8 @@ class Controller:
             if back:
                 self._still_full()
                 warm = guard_admits(ginv, c) or warm
+                if self.held is not None and clock() - self.held >= c["rpm_timeout_s"]:  # the boost goes on, and its 5 minutes begin anew (462)
+                    warm = warm or "full speed was not watched for a while before the return"
             if warm:
                 self._acquire_check(read_at, ginv, Refuse, warm)
             if back:
@@ -2183,6 +2186,15 @@ class Cooling:
 
     def __init__(self, below, since=None):
         self.below, self.since, self.temps = below, since, []
+        self.held = since  # the last observation of the fan
+
+    def hold(self, full, at, gap):
+        """An observation of the fan that was complete at `at`, in full speed or not. The time at full speed has no gap: it begins anew also when the one before was `gap` seconds ago (462)."""
+        if not full or self.held is not None and at - self.held >= gap:
+            self.since = None
+        if full and self.since is None:
+            self.since = at
+        self.held = at
 
     def add(self, t, at):
         self.temps = [] if t is None else (self.temps + [(at, t)])[-130:]
@@ -2251,10 +2263,7 @@ class Rest:
         except (OSError, ValueError):
             pass
         now = clock()
-        if not (self.on is True and self.rpm is not None and self.rpm >= FULL_RPM_MIN):
-            self.cooling.since = None  # the 5 minutes are those of full speed without a gap, as the guard counts them
-        elif self.cooling.since is None:
-            self.cooling.since = self.rpm_ok_at
+        self.cooling.hold(self.on is True and self.rpm is not None and self.rpm >= FULL_RPM_MIN, self.rpm_ok_at, c["rpm_timeout_s"])  # as the guard counts them
         if self.on is False:
             raise Fault("full speed lost: FanCtrlOvrd Disabled")
         if self.low_since is not None and now - self.low_since >= 5:
@@ -2447,12 +2456,12 @@ class Run:
                 log(f"boost: {rest.waits}; again in {left / 60:.0f} min")
                 continue
             try:
-                return self.again(why)
+                return self.again(why, rest.cooling.held)
             except NotYet as e:
                 log(f"boost: not yet: {e}")
                 rest.later()
 
-    def again(self, why):
+    def again(self, why, held):
         """One attempt to take control again, by the authority of the start of this run and by nothing else. None once the curve is back."""
         new = None
 
@@ -2468,7 +2477,7 @@ class Run:
             if load_config() != self.cfg:
                 raise Refuse("the settings were changed")
             new = Controller(self.hw, self.cfg, identity(self.hw), self.gen + 1)
-            new.guard_mono = self.ctl.guard_mono
+            new.guard_mono, new.held = self.ctl.guard_mono, held
             notify("WATCHDOG=1")
             new.start(again=reserve, guard=self.ctl.ginv)
         except NotYet:
@@ -3145,7 +3154,7 @@ class Guard:
         if controlled:
             self.full_n = 0  # what was read before or during control proves nothing about its end
         self.cooling.add(t, self.temp_ok_at)
-        self.cooling.since = (self.cooling.since or self.rpm_ok_at) if self.full_n >= 3 else None
+        self.cooling.hold(self.full_n >= 3, self.rpm_ok_at, self.cfg["rpm_timeout_s"])
         # the controller gives up by itself when the watcher is silent; this is for one that does not
         self.watch_at = max(self.watch_at, watcher()) if controlled and self.cfg["always"] else now
         if why is None and now - self.watch_at >= WATCH_LOST_S + 4:

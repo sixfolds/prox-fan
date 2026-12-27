@@ -2950,8 +2950,8 @@ class TestBoost(FakeTime):
                 self.assertEqual((rc, len(self.offs)), (pf.EXIT_STOPPED, 1))
 
     def test_its_five_minutes_are_without_a_gap(self):
-        """Review 46, 393: a slow or unknown reading, too short for a fault, begins them anew."""
-        for name, slow, op in (("slow", 3000, None), ("override unknown", 5600, "get_ovr"), ("speed unknown", 5600, "rpm")):
+        """Review 46, 393: a slow or unknown reading, too short for a fault, begins them anew; and review 70, 462, a time without any reading, while the guard went on."""
+        for name, slow, op in (("slow", 3000, None), ("override unknown", 5600, "get_ovr"), ("speed unknown", 5600, "rpm"), ("none", 5600, "stall")):
             with self.subTest(name):
                 self.tearDown()
                 self.setUp()
@@ -2959,13 +2959,36 @@ class TestBoost(FakeTime):
 
                 def each(t):
                     self.hw.fail.clear()
-                    if 290 < t < 293:
+                    if 200 < t < 203 if op == "stall" else 290 < t < 293:
+                        for _ in range(11 if op == "stall" else 0):
+                            self.clock.t += 1
+                            self.guard()
                         bad.append(self.clock.t)
-                        if op:
+                        if op and op != "stall":
                             self.hw.fail[op] = OSError("x")
                 rc, rec = self.go(self.heat, until=1500, each=each, fan=lambda: slow if bad and self.clock.t - bad[0] < 2 else 5600 if self.hw.ovr else 4000)
                 self.assertEqual((rc, len(self.offs), os.path.exists(pf.INHIBIT)), (pf.EXIT_STOPPED, 2, False))
                 self.assertTrue(300 <= self.offs[1] - bad[-1] <= 312, self.offs[1] - bad[-1])
+
+    def test_a_return_that_hangs_before_it_takes_control_begins_them_anew(self):
+        """Review 70, 462: 4 s are no gap, 6 s are one, and nothing is reserved then."""
+        real = pf.return_wait
+        for took, again in ((4, False), (6, True)):
+            with self.subTest(took=took):
+                self.tearDown()
+                self.setUp()
+                at = []
+
+                def hangs():
+                    if not at:
+                        at.append(self.clock.t)
+                        self.clock.t += took
+                        self.guard()
+                    return real()
+                with mock.patch.object(pf, "return_wait", hangs):
+                    rc, rec = self.go(self.heat, until=1500)
+                self.assertEqual((rc, len(self.offs), len(pf.read_json(pf.RETURNED)["returns"])), (pf.EXIT_STOPPED, 2, 1))
+                self.assertTrue(300 <= self.offs[1] - at[0] <= 372 if again else self.offs[1] - at[0] <= 10, self.offs[1] - at[0])
 
     def test_lost_full_speed_in_a_boost_is_a_fault(self):
         gone = []
@@ -3500,6 +3523,12 @@ class TestCooling(unittest.TestCase):
                 self.assertIs(self.cooling(temps).done(), ok)
         self.assertIs(self.cooling([60] * 400, since=None).done(), False)
         self.assertIs(pf.Cooling(75, 0.0).done(), False)
+        c = pf.Cooling(75, 0.0)  # review 70, 462
+        got = []
+        for full, at in ((True, 4), (True, 9), (True, 13), (False, 15), (True, 16), (True, 17)):
+            c.hold(full, at, 5)
+            got.append(c.since)
+        self.assertEqual(got, [0.0, 9, 9, None, 16, 16])
         c = self.cooling([60] * 301)
         c.add(None, 301.0)
         self.assertEqual((c.done(), c.mean()), (False, None))
@@ -3588,6 +3617,11 @@ class TestEverydayGuard(FakeTime):
         self.assertFalse(self.g.cooling.done())
         self.run_g(20)
         self.assertTrue(self.g.cooling.done())
+        since = self.g.cooling.since
+        for more, anew in ((3, False), (5, True)):  # review 70, 462: a pause of its own
+            self.clock.t += more
+            self.run_g(1)
+            self.assertIs(self.g.cooling.since > since, anew)
 
     def setUp(self):
         super().setUp()
