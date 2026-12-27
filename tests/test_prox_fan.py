@@ -3327,19 +3327,22 @@ class TestBoost(FakeTime):
 
     def test_a_break_that_the_real_guard_saw_is_not_hidden_by_the_start(self):
         """Review 77, 469: between its word that allows the return and the last look before the override goes off, the guard misses a reading of the fan or reads it slow; by the control that it sees
-        then it is healthy again."""
+        then it is healthy again. Review 78, 470: or it sees one that it cannot publish, and its word before that is still there."""
         self.addCleanup(self.__dict__.pop, "guard", None)
         real_record, real_still = pf.record_run, pf.Controller._still_full
-        for name, first, last in (("no break", None, None), ("missed", {"side_effect": OSError("x")}, None), ("slow", {"return_value": 3000}, None), ("slow when it saw the start", None, {"return_value": 3000})):
+        missed, slow, warm = ("rpm", {"side_effect": OSError("x")}), ("rpm", {"return_value": 3000}), ("temp", {"return_value": 75})
+        for name, first, last, lost in (("no break", None, None, None), ("missed", missed, None, None), ("slow", slow, None, None), ("slow when it saw the start", None, slow, None),
+                                        ("warm, and told nobody", None, None, warm), ("missed, and told nobody", None, None, missed)):
             with self.subTest(name):
                 self.tearDown()
                 self.setUp()
                 g, told, did = pf.Guard(dict(self.c0), self.hw, lambda why: self.fail(why)), [], []
 
-                def look(rpm=None, **kw):
-                    with mock.patch.object(self.hw, "rpm", **rpm) if rpm else contextlib.nullcontext():
+                def look(what=None, **kw):
+                    with mock.patch.object(self.hw, what[0], **what[1]) if what else contextlib.nullcontext():
                         told[:] = [pf.guard_record(g, "GUARDINV", *g.tick())]
-                    pf.write_json_atomic(pf.GUARD_STATUS, told[0])
+                    with contextlib.suppress(OSError):  # as the guard does
+                        pf.renew(pf.GUARD_STATUS, told[0])
                 self.guard = look
                 self.hw.ovr, self.hw.temp_c, self.hw.fan = True, 50, 5600
                 for _ in range(4):
@@ -3360,13 +3363,45 @@ class TestBoost(FakeTime):
                         self.clock.t += 1.05
                         look(last)
                         did.append((told[0]["healthy"], told[0]["cool"], told[0]["full_since"], told[0]["emergency"]))
+                        if lost:
+                            self.clock.t += 1
+                            with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")):
+                                look(lost)
+                            self.assertEqual((told[0]["rest"], told[0]["emergency"], pf.read_json(pf.GUARD_STATUS)["healthy"]), (None, None, True))
                 with mock.patch.object(pf, "record_run", record), mock.patch.object(pf.Controller, "_still_full", still):
                     rc, rec = self.go(self.heat, until=900)
                 self.assertEqual(did, [(True, True), (True, False, None, None)])
                 self.assertEqual((rc, len(self.offs), len(pf.read_json(pf.RETURNED)["returns"]), os.path.exists(pf.INHIBIT)),
-                                 (pf.EXIT_YIELD, 1, 1, False) if first or last else (pf.EXIT_STOPPED, 2, 1, False), rec["reason"])
-                if first or last:
-                    self.assertIn("the rest was interrupted for the guard", rec["reason"])
+                                 (pf.EXIT_YIELD, 1, 1, False) if first or last or lost else (pf.EXIT_STOPPED, 2, 1, False), rec["reason"])
+                if first or last or lost:
+                    self.assertIn("not healthy and fresh" if lost else "the rest was interrupted for the guard", rec["reason"])
+
+    def test_a_word_of_the_guard_that_could_not_be_renewed_starts_nothing(self):
+        """Review 78, 470: until the next one is there. What protects still reads it, and control goes on by its own deadline."""
+        for kw, kind in (({}, type(None)), ({"healthy": False, "temp_c": 96.0}, str)):
+            with self.subTest(kw):
+                self.guard(**kw)
+                self.assertIs(type(pf.guard_admits("GUARDINV", self.c0)), kind)
+                rec = pf.read_json(pf.GUARD_STATUS)
+                with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+                    pf.renew(pf.GUARD_STATUS, {"never": "there"})
+                self.assertEqual([f for f in os.listdir(os.path.dirname(pf.GUARD_STATUS)) if f.endswith(".tmp")], [])
+                self.assertEqual(pf.read_guard(), dict(rec, withdrawn=True))
+                self.assertFalse(pf.guard_calm("GUARDINV", self.c0))
+                with self.assertRaisesRegex(pf.Refuse, "not at rest"):
+                    pf.guard_admits("GUARDINV", self.c0)
+                self.assertFalse(pf.at_rest(pf.read_guard()))
+                pf.renew(pf.GUARD_STATUS, rec)
+                self.assertIs(type(pf.guard_admits("GUARDINV", self.c0)), kind)
+        pf.remove(pf.GUARD_STATUS)
+        with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaisesRegex(OSError, "full"):  # nor is there anything to take back
+            pf.renew(pf.GUARD_STATUS, {})
+        self.assertFalse(os.path.exists(pf.GUARD_STATUS))
+        watch_beat(self.clock.t)  # the same of the permanent watcher, which stays there
+        self.assertTrue(pf.watcher_ready())
+        with mock.patch.object(pf.os, "fsync", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+            pf.renew(pf.WATCH_RUN + "/watch.hb", {})
+        self.assertEqual((pf.watcher_ready(), pf.watcher()), (False, self.clock.t))
 
     def test_a_guard_that_counts_no_full_speed_is_no_matter_of_heat(self):
         """Review 75, 467: healthy, the fan slow, and the first reading of a return is too warm. With full speed in the record the return only waits."""

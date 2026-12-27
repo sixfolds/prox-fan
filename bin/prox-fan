@@ -272,11 +272,27 @@ def write(path, value):
 def write_json_atomic(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"  # unique: several processes write these records
-    with open(tmp, "w") as f:
-        json.dump(obj, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:  # once a second on a full /run, these would add up
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def renew(path, rec):
+    """write_json_atomic() for a record that a start is allowed by. If it fails, the one before is no word for a start any more, for its writer has seen more since: its time becomes 0, which needs
+    no space (470). It stays for all that protects: what is due, when full speed was seen, and control that goes on until its writer was silent for too long."""
+    try:
+        write_json_atomic(path, rec)
+    except OSError:
+        with contextlib.suppress(OSError):  # there may be none
+            os.utime(path, (0, 0))
+        raise
 
 
 def write_sync(path, text):
@@ -300,7 +316,10 @@ def sync_dir(path):
 
 def read_json(path):
     with open(path) as f:
-        return json.load(f)
+        obj = json.load(f)
+        if path in (GUARD_STATUS, WATCH_RUN + "/watch.hb") and isinstance(obj, dict) and os.fstat(f.fileno()).st_mtime == 0:  # renew(); of the file that was read, whatever replaces it meanwhile
+            obj["withdrawn"] = True
+        return obj
 
 
 def remove(path):
@@ -1354,7 +1373,7 @@ def watcher_rests():
         if not os.path.exists(WATCH_RUN + "/power.json"):
             h, r = read_json(WATCH_RUN + "/watch.hb"), read_json(WATCH_RUN + "/reserve.json")
             if (all(is_num(x) for x in (h["mono"], h["judged"], h["stock_at"], r["at"])) and 0 <= h["judged"] <= h["mono"] and 0 <= h["stock_at"] <= h["mono"] and max(h["mono"], r["at"]) <= clock()
-                    and h["owed"] == 0 and h["writers"] == 0 and h["aborting"] is False and h["stock"] is True and h["reserve"] is True
+                    and not h.get("withdrawn") and h["owed"] == 0 and h["writers"] == 0 and h["aborting"] is False and h["stock"] is True and h["reserve"] is True
                     and r["invocation"] == h["invocation"] and r["rev"] == h["rev"] and r["owed"] == [] and pid_alive(h["pid"]) and pid_alive(r["pid"])):
                 return min(h["mono"], h["stock_at"], r["at"] + RESERVE_LOST_S - FRESH_S), h["judged"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -1396,8 +1415,8 @@ def consistent(g, cfg):
 
 
 def whole(g):
-    """The guard record `g` says that nothing is pending or owed, and one way or the other whether the machine is cool."""
-    return g.get("pending") is False and g.get("owes") == {} and type(g.get("cool")) is bool
+    """The guard record `g`, its last word, says that nothing is pending or owed, and one way or the other whether the machine is cool."""
+    return not g.get("withdrawn") and g.get("pending") is False and g.get("owes") == {} and type(g.get("cool")) is bool
 
 
 def at_rest(g):
@@ -1547,7 +1566,7 @@ class Controller:
             try:  # one record, read once, decides: one that cannot be read is no heat, whatever the next one says (413)
                 g = read_guard()
                 emergency = g["invocation"] == ginv and g["emergency"]
-                good = not emergency and good_guard(g, ginv) and guard_matches(g, c) and (at_rest(g) or not (c["always"] or again is not None))
+                good = not emergency and good_guard(g, ginv) and guard_matches(g, c) and not g.get("withdrawn") and (at_rest(g) or not (c["always"] or again is not None))
             except (OSError, ValueError, KeyError, TypeError) as e:
                 raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
             if emergency and again is not None:
@@ -1661,7 +1680,7 @@ class Controller:
             try:
                 ok = good_guard(g, ginv) and guard_matches(g, self.cfg)
                 if exc is Refuse:  # under control it may well owe something (457)
-                    ok = ok and (whole(g) or not self.cfg["always"]) and (self.nonce is not None or at_rest(g) or not (self.cfg["always"] or self.gen > 1))
+                    ok = ok and not g.get("withdrawn") and (whole(g) or not self.cfg["always"]) and (self.nonce is not None or at_rest(g) or not (self.cfg["always"] or self.gen > 1))
             except (KeyError, TypeError, AttributeError):
                 ok = False
             if ok:
@@ -2327,7 +2346,7 @@ class Rest:
 def only_hot(g, inv, cfg):
     """The heat alone keeps the guard `inv` from being healthy, by its own fresh record: it has full speed, waits for nothing and has no emergency."""
     try:
-        return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and g["healthy"] is False and g["emergency"] is None and g["pending"] is False and g["owes"] == {}
+        return (inv is not None and g["invocation"] == inv and fresh(g) and guard_matches(g, cfg) and not g.get("withdrawn") and g["healthy"] is False and g["emergency"] is None and g["pending"] is False and g["owes"] == {}
                 and (whole(g) or not cfg["always"]) and is_num(g["full_since"]) and is_num(g["temp_c"]) and g["temp_c"] >= cfg["guard_abort_c"])
     except (KeyError, TypeError):
         return False
@@ -2347,7 +2366,7 @@ def guard_for_start(cfg):
     try:
         g = read_guard()
         hot, good = only_hot(g, inv, cfg), good_guard(g, inv)
-        fits = guard_matches(g, cfg) and (at_rest(g) or not cfg["always"])
+        fits = guard_matches(g, cfg) and not g.get("withdrawn") and (at_rest(g) or not cfg["always"])
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Refuse(f"prox-fan-guard is not running healthy, by no usable record: {e!r}")
     if not good and not hot or not fits:
@@ -2379,7 +2398,7 @@ def guard_calm(ginv, cfg):
         at, judged = watcher_rests() if always else (None, None)
         g = read_guard()
         no_emergency(g, ginv)
-        return (good_guard(g, ginv) and guard_matches(g, cfg) and g.get("pending") is False and g.get("cool") is True
+        return (good_guard(g, ginv) and guard_matches(g, cfg) and whole(g) and g["cool"] is True
                 and (not always or judged_since_well(judged, g)) and timely(g, at) and proven(g, cfg))
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -3434,7 +3453,7 @@ def guard():
         if now - g.said_at >= GUARD_LOST_S:
             g.steady = now
         try:
-            write_json_atomic(GUARD_STATUS, guard_record(g, me, t, r))
+            renew(GUARD_STATUS, guard_record(g, me, t, r))
             g.said_at = now
         except OSError as e:
             log(f"guard: status: {e}")

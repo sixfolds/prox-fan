@@ -1212,7 +1212,7 @@ def pulse(enf):
 # ---- the two processes
 
 def beat(name, **more):
-    pf.write_json_atomic(f"{RUN}/{name}.hb", dict(more, invocation=os.environ["INVOCATION_ID"], mono=clock(), pid=os.getpid()))
+    pf.renew(f"{RUN}/{name}.hb", dict(more, invocation=os.environ["INVOCATION_ID"], mono=clock(), pid=os.getpid()))
 
 
 def beat_age(name):
