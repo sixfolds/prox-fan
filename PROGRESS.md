@@ -220,7 +220,7 @@ on the recorded temperatures. One or two busy cores alone reach 100 C for some s
 
 Two hours, attended, ended by its time; everything was handed back and the original settings restored byte for byte. The virtual machine answered every ping. The curve ran four times: 6, 7 and 2 minutes while the
 machine was used, each ended by heat (twice 10 s at 90 C, once 5 s at 95 C), then 88 minutes without a break at about 2,080 RPM and 64 C. It came back three times by itself after 5 minutes at full speed.
-Between bursts of heat the fan now swings by 109 RPM in 30 s, median, so the wider hold band works. The bursts themselves, 2 to 4 s of one busy core, sent it to the top 28 times: too often for the limits, and no help,
+Between bursts of heat the fan now swings by 65 RPM in 30 s, median, so the wider hold band works. The bursts themselves, 2 to 4 s of one busy core, sent it to the top 28 times: too often for the limits, and no help,
 since they are as hot at full fan speed. Hence five hot readings instead of two before the top state. Not shown: thirty minutes within the limits, and the sound.
 
 ## Decisions

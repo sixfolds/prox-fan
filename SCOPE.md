@@ -302,9 +302,11 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
      four with 275 alone), and the 600 for p95 met in six of ten; with its single readings over 94 C not cut, one median is 302. The price: after a step from 65 to 80 C the top speed is asked for after 73 s instead of 49. Thermal priority was as fast
      as before.
    - **Short bursts no longer take thermal priority** (watched run 8, 2026-12-28): on a quiet machine one busy core reaches 85 to 100 C for 2 to 4 s, at full fan speed as well. Two such readings sent the fan from 2,000 to
-     4,017 RPM, 28 times in 88 minutes, and alone made the swing miss its limits; between them it was 109 RPM, median. Everyday use now asks for `thermal_enter_n` 5 readings in a row, the most that is accepted: 2 of those 28
+     4,017 RPM, 28 times in 88 minutes, and alone made the swing miss its limits; between them it was 65 RPM, median, and in the later half hours the median was within its limit even with them. Everyday use now asks for `thermal_enter_n` 5 readings in a row, the most that is accepted: 2 of those 28
      are left. Under heavy work (run 4 and 6) the share of time in the top state falls, by the recorded readings, from 96 to 92 % and from 80 to 59 %; the curve decides the rest. The price: heat that lasts gets the top state 3 s later, about 1,000 RPM behind for
      as long. The heat rules are unchanged and do not wait for it: 5 s at 95 C and 10 s at 90 C still end control at full speed, and so do 30 s at 85 C in the top state, which now begin up to 3 s later.
+     Simulated over the 88 minutes with three fans: 18 half hours, all with tracking and median within the limits, 14 with the 600 for p95; the other four are of the first half hour, just after the machine had been used (3), and one with the
+     recorded leftovers of the fan (704).
      The policies are new: `43feae96d36dfedc` by hand, `de84a07f477847c9` attended with its own return, `e7ef19dbcbe2f0e4` permanent.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
