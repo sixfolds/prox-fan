@@ -259,16 +259,16 @@ class JudgementTest(StepsBase):
     def test_thermal_rule(self):
         def run(temps, highs):
             return steps.thermal_errors([cycle(i, t, float(i), h) for i, (t, h) in enumerate(zip(temps, highs))])
-        temps = [60, 86, 60, 86, 87] + [80] * 6 + [60] * 5
-        good = [False] * 4 + [True] * 6 + [False] * 6
+        temps = [60] + [86] * 4 + [60] + [86, 87, 86, 87, 86] + [80] * 6 + [60] * 5
+        good = [False] * 10 + [True] * 6 + [False] * 6
         self.assertEqual(run(temps, good), [])
-        self.assertNotEqual(run(temps, good[:10] + [True] + good[11:]), [])  # one cycle late
+        self.assertNotEqual(run(temps, good[:16] + [True] + good[17:]), [])  # one cycle late
         self.assertNotEqual(steps.thermal_errors([]), [])
         whole = [cycle(i, t, float(i), h) for i, (t, h) in enumerate(zip(temps, good))]
         self.assertEqual(steps.thermal_errors(whole[:2] + whole[3:])[0], {"seq": 2, "missing": True})
-        self.assertNotEqual(run(temps, [False] * 16), [])
-        self.assertNotEqual(run(temps, [False] * 4 + [True] * 12), [])
-        self.assertNotEqual(run([60, 86, 60, 60, 60], [False, True, True, True, True]), [])  # one reading is not heat
+        self.assertNotEqual(run(temps, [False] * 22), [])
+        self.assertNotEqual(run(temps, [False] * 10 + [True] * 12), [])
+        self.assertNotEqual(run([60, 86, 86, 86, 86, 60], [False] * 4 + [True] * 2), [])  # four readings are a burst, not heat
 
     def test_what_the_abort_after_the_killed_guard_explains(self):
         abort, r, f = "abort: guard ended: signal killed KILL", "FanCtrlOvrd turned on outside prox-fan", "inhibit file present"
@@ -316,7 +316,7 @@ class JudgementTest(StepsBase):
         pr.pf.write_json_atomic(pr.pf.GUARD_STATUS, {"invocation": GINV, "emergency": None, "mono": self.clock()})
         last = {"invocation": INV, "nonce": "n", "policy": "p", "mode": "curve", "valid": True, "temp_c": 96.0, "obs_mono": 50.0, "temp_mono": 50.0, "cycle_seq": 6, "thermal_high": True}
         rec, listed = {"nonce": "n", "reason": "critical 96C", "last": last, "cycle_log": {"seq": 5, "dropped": 0, "errors": 0}, "load": {"from": 50.1, "to": 50.1, "by": {"u": ["1:7"]}}}, []
-        recs = [cycle(n, 96.0, 44.0 + n, n > 1) for n in range(1, 6)]
+        recs = [cycle(n, 96.0, 44.0 + n, n > 4) for n in range(1, 6)]
         self.each = self.record
         self.entry()
         steps.put("yields", {"list": []})

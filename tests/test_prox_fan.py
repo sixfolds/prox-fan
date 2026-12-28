@@ -1541,7 +1541,9 @@ class TestEveryday(FakeTime):
     def test_thermal_priority_for_30_s_yields_only_while_it_is_hot(self):
         c = self.begun()
         self.hw.temp_c = 86
-        self.sec(c, 2)
+        self.sec(c, 4)
+        self.assertFalse(c.th_high)
+        self.sec(c)
         self.assertTrue(c.th_high)
         self.hw.temp_c = 82  # priority held (over 81), but no longer hot
         self.sec(c, 60)
@@ -1564,9 +1566,9 @@ class TestEveryday(FakeTime):
                 self.sec(c, 200)
                 self.assertLessEqual(abs(self.hw.rpm() - max(curve[0][1], 1100)), 300)  # RampFan ends at 1,100
                 self.hw.temp_c = 86
-                self.sec(c, 2)
+                self.sec(c, 5)
                 self.assertTrue(c.th_high)
-                self.sec(c, 18)
+                self.sec(c, 15)
                 self.assertGreaterEqual(self.hw.rpm(), 3700)
                 self.hw.temp_c = 83  # held
                 self.sec(c, 300)
@@ -1584,12 +1586,12 @@ class TestEveryday(FakeTime):
         self.assertEqual(c.target, 1500)
         self.hw.temp_c, seen = 86, []
         for t in range(60):
-            if t == 3:
+            if t == 6:
                 self.hw.temp_c = 50
             self.sec(c)
             seen.append((c.th_high, c.target))
         held = [x for high, x in seen if high]
-        after = [x for high, x in seen[2:] if not high]
+        after = [x for high, x in seen[5:] if not high]
         self.assertTrue(len(held) >= 5 and set(held) == {4000}, seen)
         self.assertEqual(after[:3], [3950, 3900, 3850])
         self.assertLessEqual(max(a - b for a, b in zip(after, after[1:])), 50)
@@ -1620,7 +1622,7 @@ class TestEveryday(FakeTime):
             self.hw.temp_c = t
             self.sec(c)
             high += c.th_high
-        self.assertTrue(0 < high < 100, high)
+        self.assertEqual(high, 0)  # no burst in it has five readings; two were enough until watched run 8
         self.hw.temp_c = 99  # after these two it goes on
         self.clock.t += 0.01
         self.sec(c, 3)
@@ -1927,6 +1929,7 @@ class TestEveryday(FakeTime):
 
     def test_the_30_s_count_only_complete_observations_in_the_top_state(self):
         c = self.begun()
+        c.cfg["thermal_enter_n"] = 2  # five seconds without a speed are a fault of their own
         self.hw.temp_c = 50
         while c.cur_state != 1:
             self.sec(c)
@@ -2762,7 +2765,7 @@ class TestHoldBand(FakeTime):
             self.sec(c)
             hot = hot + 1 if t >= 85 else 0
             low = low + 1 if high and t <= 81 else 0
-            high = (high or hot >= 2) and low < 6  # six readings: five seconds
+            high = (high or hot >= self.c0["thermal_enter_n"]) and low < 6  # six readings: five seconds
             self.assertEqual(c.th_high, high, (len(rec), t))
             if c.verified:
                 rec.append((self.hw.firmware_rpm(), c.target))
@@ -2794,6 +2797,20 @@ class TestHoldBand(FakeTime):
                         self.assertLessEqual(med, 300)
             if cut == 94:
                 self.assertGreaterEqual(sum(p95 <= 600 for _, _, p95 in got.values()), 6, got)
+
+    def test_the_recorded_bursts_leave_the_fan_calm(self):
+        """Watched run 8 (session-r14/bursts-1hz.txt): 88 minutes on the curve on a quiet machine, a busy core now and then. With two readings thermal priority sent the fan to the top 28 times and the
+        swing missed its limits in every half hour looked at."""
+        with open(os.path.join(HERE, "../session-r14/bursts-1hz.txt")) as f:
+            seen = [int(x) for x in f]
+        for at in (0, 700, 1400, 2100, 2800, 3460):
+            for cls, fan in ((Fan7, {}), (Fan7, {"resid": 1}), (RecordedFan, {})):
+                c, rec = self.drive(lambda n, g: seen[at + n], cls, fan)
+                worst, med, p95 = TestRevision12.judge(rec)
+                tops = sum(b[1] == 4017 and a[1] < 4017 for a, b in zip(rec, rec[1:]))
+                print(f"hold band, recorded bursts from {at} {cls.__name__} {fan}: {worst:.1%} / {med:.1f} / {p95}, top asked for {tops} times")
+                with self.subTest(at, cls=cls.__name__, fan=fan):
+                    self.assertTrue(worst <= 0.15 and med <= 300 and p95 <= 600, (worst, med, p95))
 
     def test_harder_fans_and_bursts_still_track(self):
         """Characterisation, not a pass of the swing limits: a fan that wanders all the time, one that drifts up at low speed, and bursts, where thermal priority surges it on purpose."""
@@ -2873,7 +2890,7 @@ class TestHoldBand(FakeTime):
         self.hw.temp_c = 65
         self.sec(c, 400)
         self.hw.temp_c = 85
-        self.sec(c)
+        self.sec(c, 4)
         self.assertFalse(c.th_high)
         self.sec(c)
         self.assertEqual((c.th_high, c.target, c.cur_state), (True, 4017, 2))

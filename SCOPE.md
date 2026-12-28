@@ -149,7 +149,7 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
 **Return after heat.** The operator asked for it on 2026-12-26 (review 44 agreed the design with changes: point 9). The stock-power session runs without it.
 
 1. **One configuration.** `heat_yields` is accepted only with exactly `everyday()`: this calibration, revision 13's session control settings
-   (`ema_tau_s` 30, shortfall 0.75; hold 220, ramp 345, by default), thermal priority 85/81 C (two readings),
+   (shortfall 0.75; ramp 345) but for `ema_tau_s` 45 and, from 2,000 up to 3,000 RPM, a hold band of 275 instead of 220 (below), thermal priority 85/81 C (five readings, below),
    `start_max_c` 75, `hot_c` 90 for 10 s, `crit_c` 95 for 5 s (`crit_hold_s`; a test configuration allows one reading only), a mandatory guard and no guard power limit (235). Both processes publish the hash of
    what they run (`policy`); control starts and continues only with a guard of the same policy. Probe and calibration refuse it.
    The curve is the operator's (`fan curve`), by default 55 C 1,500, 65 C 2,000, 77 C 3,650 and 80 C 4,017 RPM (operator, 2026-12-27; 70 C 2,000, 80 C 3,200 and 86 C 4,017 before): about 80 C under load is its aim, not a promise, since
@@ -299,8 +299,13 @@ controller and guard keep revision 13's rules (the exceptions are listed below).
    - **Fewer corrections at middle speeds** (watched run 7, 2026-12-27): at targets of 1,500 to 2,650 RPM the median swing in 30 s was 368 RPM, over the limit of 300. A correction is a whole second of a
      state, 345 RPM, and the small wandering of target and fan asked for one in half of all windows. Everyday use now smooths the temperature over 45 s instead of 30, and holds a speed within 275 RPM of a
      target from 2,000 up to 3,000 RPM; elsewhere, and in tests, 220 stays. Over the recorded temperatures with the recorded leftovers of the fan, simulated: all ten medians within 300 (three with 220 and 30 s,
-     four with 275 alone), and the 600 for p95 met in six of ten; with its single readings over 94 C not cut, one median is 302. The price: after a step from 65 to 80 C the top speed is asked for after 73 s instead of 49. Thermal priority, two readings at 85 C, is as fast
-     as before. The policies are new: `7d72b5353d9ecd45` by hand, `b0fc3c28145204d5` attended with its own return, `d1f4886724004c63` permanent.
+     four with 275 alone), and the 600 for p95 met in six of ten; with its single readings over 94 C not cut, one median is 302. The price: after a step from 65 to 80 C the top speed is asked for after 73 s instead of 49. Thermal priority was as fast
+     as before.
+   - **Short bursts no longer take thermal priority** (watched run 8, 2026-12-28): on a quiet machine one busy core reaches 85 to 100 C for 2 to 4 s, at full fan speed as well. Two such readings sent the fan from 2,000 to
+     4,017 RPM, 28 times in 88 minutes, and alone made the swing miss its limits; between them it was 109 RPM, median. Everyday use now asks for `thermal_enter_n` 5 readings in a row, the most that is accepted: 2 of those 28
+     are left. Under heavy work (run 4 and 6) the share of time in the top state falls, by the recorded readings, from 96 to 92 % and from 80 to 59 %; the curve decides the rest. The price: heat that lasts gets the top state 3 s later, about 1,000 RPM behind for
+     as long. The heat rules are unchanged and do not wait for it: 5 s at 95 C and 10 s at 90 C still end control at full speed, and so do 30 s at 85 C in the top state, which now begin up to 3 s later.
+     The policies are new: `43feae96d36dfedc` by hand, `de84a07f477847c9` attended with its own return, `e7ef19dbcbe2f0e4` permanent.
    - **An allowance that is used up is waited for** (U4 as amended by review 46): with `always` the run stays in the boost, writes and reserves nothing, and asks again when both limits, 4 in an hour and 24 in a day, let it; then
      everything is checked afresh. `fan` shows why and until when. An attended run ends there, as before (384).
    - **A run is open on the disk** (`everyday-open.json`, 400) from before the override goes off until its own stop hook has confirmed its end. After a power cut or a reset it is still there: `settle` inhibits, and no start is admitted until
@@ -329,7 +334,7 @@ clean stop at verified full speed; the experiment then refuses and leaves this b
 **Needed before unattended use** (reviews 34 and 35): the permanent watcher and the rest of 10, built after review 44 against its closed list U1-U11. Reviews 45 to 48 required changes; those of review 48 (371, 394-399, 401-408) are made and not reviewed yet. Built since review 44 as well: 292 (a disarm is taken aside and judged again), 293 (faults before the stop, which is looked at once more between the last two writes), 294 (a start that was over when first seen) and 295 (the guard is judged once more under the hardware lock). 
 
 **Not in this revision:** any change to the driver, the control law or the T6 limits. For 217 and 218 the
-candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware has now passed with 30 and 220, so they are kept.
+candidate `ema_tau_s` 40 (and `ramp_hold_rpm` 230) removes the demonstrated cases in the simulation; the hardware passed the test configuration with 30 and 220, which keeps them. Everyday use has its own (45; 275 at middle speeds) since watched run 7.
 
 **Qualification, after a code review and the operator's own yes (scripts not written):** one attended session at stock power, as outlined by reviews 31 and 32: exact files and configuration; a watcher
 that knows stock power, stays to the end and has its own caps; `fan on`; idle on the curve 30 min with the T6 limits and listening; 4, then 16 threads for at most the existing load time each, each classified as completed, yielded,

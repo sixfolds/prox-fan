@@ -93,7 +93,7 @@ M = [  # what is judged, who answers, the caps, the two processes, the steps' ju
  (S, "g.get(\"owes\") == {} and", ""),
  (S, "if abs(b - a) > 2.0:", "if b - a > 2.0:"),
  (S, "for at, t in seen if 0 <= at < 60]", "for at, t in seen if at < 60]"),
- (S, "high = high or hot >= 2", "high = high or hot >= 1"),
+ (S, "high = high or hot >= 5", "high = high or hot >= 4"),
  (S, "if at - low >= 5:", "if at - low >= 9:"),
  (S, "not 0 < at - (recs[-1].get(\"obs_mono\") or 0) <= 2.5", "False"),
  (S, "for r in [dict(last, seq=last[\"cycle_seq\"]), *reversed(recs)]:", "for r in reversed(recs):"),

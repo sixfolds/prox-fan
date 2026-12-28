@@ -74,7 +74,7 @@
   "start_max_c": 75,
   "step_hyst_rpm": 100,
   "temp_timeout_s": 3,
-  "thermal_enter_n": 2,
+  "thermal_enter_n": 5,
   "thermal_high_c": 85,
   "thermal_release_c": 81,
   "thermal_release_s": 5,
@@ -82,5 +82,5 @@
   "valid_timeout_s": 5,
   "zero_rpm_reads": 2
  },
- "policy": "7d72b5353d9ecd45"
+ "policy": "43feae96d36dfedc"
 }
