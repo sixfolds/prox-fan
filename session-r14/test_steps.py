@@ -265,7 +265,7 @@ class JudgementTest(StepsBase):
         self.assertNotEqual(run(temps, good[:16] + [True] + good[17:]), [])  # one cycle late
         self.assertNotEqual(steps.thermal_errors([]), [])
         whole = [cycle(i, t, float(i), h) for i, (t, h) in enumerate(zip(temps, good))]
-        self.assertEqual(steps.thermal_errors(whole[:2] + whole[3:])[0], {"seq": 2, "missing": True})
+        self.assertEqual(steps.thermal_errors(whole[:2] + whole[3:])[:1], [{"seq": 2, "missing": True}])
         self.assertNotEqual(run(temps, [False] * 22), [])
         self.assertNotEqual(run(temps, [False] * 10 + [True] * 12), [])
         self.assertNotEqual(run([60, 86, 86, 86, 86, 60], [False] * 4 + [True] * 2), [])  # four readings are a burst, not heat
