@@ -2801,7 +2801,6 @@ class TestHoldBand(FakeTime):
     def test_the_recorded_bursts_leave_the_fan_calm(self):
         """Watched run 8 (session-r14/bursts-1hz.txt): 88 minutes on the curve on a quiet machine, a busy core now and then. With two readings thermal priority sent the fan to the top 28 times and the
         swing missed its limits in every half hour looked at. All but the first half hour, when the machine had just been in use, now meet all three limits with a fan that follows the fit."""
-        got = {}
         with open(os.path.join(HERE, "../session-r14/bursts-1hz.txt")) as f:
             seen = [int(x) for x in f]
         for at in (0, 700, 1400, 2100, 2800, 3460):
@@ -2810,12 +2809,10 @@ class TestHoldBand(FakeTime):
                 worst, med, p95 = TestRevision12.judge(rec)
                 tops = sum(b[1] == 4017 and a[1] < 4017 for a, b in zip(rec, rec[1:]))
                 print(f"hold band, recorded bursts from {at} {cls.__name__} {fan}: {worst:.1%} / {med:.1f} / {p95}, top asked for {tops} times")
-                got[at, cls.__name__, *fan] = p95
                 with self.subTest(at, cls=cls.__name__, fan=fan):
                     self.assertTrue(worst <= 0.15 and med <= 300, (worst, med, p95))
-                    if at and not fan:
+                    if at > 700 or at and not fan:  # the 14 cases that met it when five readings were chosen, each by itself (review 85)
                         self.assertLessEqual(p95, 600)
-        self.assertGreaterEqual(sum(x <= 600 for x in got.values()), 14, got)  # as it was when five readings were chosen
 
     def test_harder_fans_and_bursts_still_track(self):
         """Characterisation, not a pass of the swing limits: a fan that wanders all the time, one that drifts up at low speed, and bursts, where thermal priority surges it on purpose."""
