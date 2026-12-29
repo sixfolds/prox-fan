@@ -192,6 +192,11 @@ exploratory case (60 C with 5 s at 70 C every 2 min) mostly exceeds the limits: 
 | 78 | CHANGES REQUIRED | unattended use: no P0 to P2, 469 met; only U4 open: new 470, made |
 | 79 | CHANGES REQUIRED | unattended use: no P0 to P2; a rest of 470 and new 471 (experiments), both made |
 | 80 | CHANGES REQUIRED; a second, shorter attended run APPROVED WITH CONDITIONS | unattended use: no P0 to P2, 470 and 471 met; new 472 and 473 (experiments and loads only), both made |
+| 81 | unattended use APPROVED AFTER A CLEAN ATTENDED RUN | nothing open in the closed list; a start at boot needs a separate qualification over real restarts |
+| 82 | attended run APPROVED WITH CONDITIONS | the wider hold band and the slower smoothing; no P0 to P3 |
+| 83, 84 | the recorder for the restarts: CHANGES REQUIRED, then APPROVED | branch `restart-recorder`; permanent control may begin by hand without a restart |
+| 85 | attended run APPROVED WITH CONDITIONS | five readings; run 4 judged: quiet operation not met, protection met; 474 (wording), made; 475 (script of a run), not needed any more |
+| 86 | PERMANENT CONTROL ON THE CURRENT BOOT APPROVED | without another attended run; not yet for a start at boot |
 | 24 | APPROVE WITH CONDITIONS | `fan`: no defects left; status once installed with the operator's yes, `fan set` after the supervised session |
 
 ## First watched run of revision 14 (2026-12-26)
@@ -216,6 +221,22 @@ Ended after 34 minutes, because nobody confirmed being there: the fan was handed
 On a quiet machine (about 29 W, 65 C) the fan ran mostly at 1,800 to 2,600 RPM, but swung too much: 368 RPM in 30 s, median, of 300 allowed. Hence a wider hold band at middle speeds and a slower smoothing, tested
 on the recorded temperatures. One or two busy cores alone reach 100 C for some seconds, also at full fan speed; the heat rules stay as they are.
 
+## Fourth watched run of revision 14 (2026-12-28)
+
+Two hours, attended, ended by its time; everything was handed back and the original settings restored byte for byte. The virtual machine answered every ping. The curve ran four times: 6, 7 and 2 minutes while the
+machine was used, each ended by heat (twice the guard saw 90 C and no lasting answer to it for 10 s, with cooler readings in between; once 5 s at 95 C), then 88 minutes without a break at about 2,080 RPM and 64 C. It came back three times by itself after 5 minutes at full speed.
+Between bursts of heat the fan now swings by 65 RPM in 30 s, median, so the wider hold band works. The bursts themselves, 2 to 4 s of one busy core, sent it to the top 28 times: too often for the limits. Such bursts
+were also seen at full fan speed, though under another load. Hence five hot readings instead of two before the top state. Not shown: thirty minutes within the limits, and the sound.
+
+## Fifth watched run of revision 14 (2026-12-29)
+
+Begun with the operator there; ended by the supervising session after 45 of 65 minutes, for want of an answer in between. The machine worked at its power limit of 65 W all the time. The curve ran three times, 34 minutes together, at 80 to 82 C on
+average (single readings up to 100 C) and about 4,000 RPM, moving 11 to 13 RPM in 30 s, median. The guard ended the first two for heat; both times the curve came back by itself after 5 minutes at full speed. Every answer came within 7 s of 30, and
+the original settings were restored byte for byte. The operator called the sound steady and not too loud, but many devices in the room make it hard to tell them apart. Not shown: lower speeds with five readings.
+
+The operator arranges no more quiet time: the machine is used as it is. Review 86 finds that what is missing concerns comfort and qualification, and approved permanent control for the current boot, begun by hand with the operator there for the start; the quiet half
+hour is then taken from the ordinary records. It has not begun at the time of writing. Starting at boot still needs its own qualification over real restarts.
+
 ## Decisions
 
 - 2026-12-24, operator: when hot, the fan speeds up and stock power is kept; heat never lowers the power limit.
@@ -223,7 +244,8 @@ on the recorded temperatures. One or two busy cores alone reach 100 C for some s
 - 2026-12-26, operator: ignore short spikes; the curve is the operator's to set and aims at about 80 C under load to begin with; it comes back by itself after heat;
   the software should always run and always log.
 - 2026-12-27, operator: a smoother curve that gives up less often: 55:1500 65:2000 77:3650 80:4017, a return that begins warm, and no sudden drop after thermal priority. It needs a watched run of its own.
-- Unattended operation stays out of scope until the review has approved it (its closed list U1-U11 in review 44).
+- 2026-12-29, operator: no work is paused for a test; the software is finished on the machine as it is.
+- Unattended operation stays out of scope until the review has approved it (its closed list U1-U11 in review 44): approved for the current boot in review 86, not yet for a start at boot.
 
 ## Next
 
