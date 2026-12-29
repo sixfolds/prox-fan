@@ -233,7 +233,7 @@
  "for at, t in seen if 0 <= at < 60] -> for at, t in seen if at < 60]": [
   "test_settled_at_30_w"
  ],
- "high = high or hot >= 2 -> high = high or hot >= 1": [
+ "high = high or hot >= 5 -> high = high or hot >= 4": [
   "test_a_yield_counts_for_the_load_it_was_decided_under",
   "test_thermal_rule"
  ],

@@ -183,7 +183,7 @@ def everyday(cfg):
     return dict(DEFAULTS, **{k: cfg[k] for k in CALIBRATED}, heat_yields=True, auto_return=cfg["auto_return"] if own else True, always=cfg["always"], ema_tau_s=45,
                 curve=cfg["curve"] if own else [[55, max(lo, 1500)], [65, max(lo, 2000)], [77, min(hi, 3650)], [80, hi]], shortfall_ratio=0.75,
                 start_max_c=75, hot_c=90, hot_hold_s=10, crit_c=95, crit_hold_s=5, guard_abort_c=90,
-                thermal_high_c=85, thermal_release_c=81)
+                thermal_high_c=85, thermal_enter_n=5, thermal_release_c=81)  # five: one busy core reaches 100 C for 2 to 4 s at any fan speed (watched run 8)
 
 
 def everyday_floor(levels):

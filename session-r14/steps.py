@@ -1175,7 +1175,7 @@ def sound_or_yield(c):
 
 
 def thermal_errors(recs):
-    """Where thermal priority does not follow its rule: on after two readings in a row at or above 85 C, off after 5 s at or under 81 C, by
+    """Where thermal priority does not follow its rule: on after five readings in a row at or above 85 C, off after 5 s at or under 81 C, by
     the times of the readings themselves (temp_mono), as the controller judges it. No record at all, or a missing one, is an error too."""
     bad, hot, low, high, last = [] if recs else ["no records"], 0, None, False, None
     for n, r in enumerate(recs):
@@ -1188,7 +1188,7 @@ def thermal_errors(recs):
             gap = last is None or at - last > 2.5
             if t >= 85:
                 low, hot = None, 1 if gap else hot + 1
-                high = high or hot >= 2
+                high = high or hot >= 5
             else:
                 hot = 0
                 if high and t <= 81:
